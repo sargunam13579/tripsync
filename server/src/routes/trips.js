@@ -4,11 +4,11 @@ const { optimizeStopOrder } = require('../services/meetingPointAlgorithm');
 
 const router = express.Router();
 
-// Generate unique 6-character trip code
+// Generate unique 6-character alphanumeric trip code (A-Z, 0-9 only)
 function generateTripCode() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = 'TRIP-';
-  for (let i = 0; i < 4; i++) {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let code = '';
+  for (let i = 0; i < 6; i++) {
     code += chars.charAt(Math.floor(Math.random() * chars.length));
   }
   return code;
@@ -16,7 +16,7 @@ function generateTripCode() {
 
 function getTripMembers(tripId) {
   return db.prepare(`
-    SELECT tm.role, u.id, u.name, u.avatar, ls.lat, ls.lng, ls.speed, ls.battery_level, ls.is_online, ls.sharing_active, ls.last_updated
+    SELECT tm.role, u.id, u.name, u.avatar, u.age, u.gender, ls.lat, ls.lng, ls.speed, ls.battery_level, ls.is_online, ls.sharing_active, ls.last_updated
     FROM trip_members tm
     JOIN users u ON tm.user_id = u.id
     LEFT JOIN location_sessions ls ON (ls.trip_id = tm.trip_id AND ls.user_id = u.id)
@@ -41,13 +41,15 @@ router.post('/create', (req, res) => {
       maxMembers,
       userId,
       userName,
-      userAvatar
+      userAvatar,
+      userAge,
+      userGender
     } = req.body;
     if (!name || !destination || !userId) {
       return res.status(400).json({ error: 'Name, destination, and userId are required.' });
     }
 
-    db.ensureGuestUser(userId, userName, userAvatar);
+    db.ensureGuestUser(userId, userName, userAvatar, userAge, userGender);
 
     const tripId = 'trip-' + Date.now();
     const tripCode = generateTripCode();
@@ -82,13 +84,13 @@ router.post('/create', (req, res) => {
 // Join Trip by Trip Code
 router.post('/join', (req, res) => {
   try {
-    const { tripCode, userId, userName, userAvatar, lat, lng, fallbackTrip } = req.body;
+    const { tripCode, userId, userName, userAvatar, userAge, userGender, lat, lng, fallbackTrip } = req.body;
     if (!tripCode || !userId) {
       return res.status(400).json({ error: 'Trip code and userId are required.' });
     }
 
     const cleanCode = tripCode.trim().toUpperCase();
-    db.ensureGuestUser(userId, userName, userAvatar);
+    db.ensureGuestUser(userId, userName, userAvatar, userAge, userGender);
 
     let trip = db.prepare('SELECT * FROM trips WHERE trip_code = ?').get(cleanCode);
     if (!trip && fallbackTrip && fallbackTrip.name && fallbackTrip.destination) {
@@ -173,13 +175,7 @@ router.get('/:tripId', (req, res) => {
     const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId);
     if (!trip) return res.status(404).json({ error: 'Trip not found.' });
 
-    const members = db.prepare(`
-      SELECT tm.role, u.id, u.name, u.avatar, ls.lat, ls.lng, ls.speed, ls.battery_level, ls.is_online, ls.sharing_active, ls.last_updated
-      FROM trip_members tm
-      JOIN users u ON tm.user_id = u.id
-      LEFT JOIN location_sessions ls ON (ls.trip_id = tm.trip_id AND ls.user_id = u.id)
-      WHERE tm.trip_id = ?
-    `).all(tripId);
+    const members = getTripMembers(tripId);
 
     const stops = db.prepare('SELECT * FROM trip_stops WHERE trip_id = ? ORDER BY stop_order ASC').all(tripId);
     const messages = db.prepare('SELECT * FROM messages WHERE trip_id = ? ORDER BY created_at ASC LIMIT 100').all(tripId);

@@ -79,13 +79,17 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
         )}
 
-        {/* Profile Icon (opens Profile & Settings) */}
+        {/* Profile Icon (opens Profile & Settings Page) */}
         <button
           onClick={onOpenPreferences}
-          className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700/80 flex items-center justify-center text-indigo-300 transition-colors active:scale-95 shrink-0"
+          className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700/80 flex items-center justify-center text-indigo-300 overflow-hidden transition-colors active:scale-95 shrink-0"
           title={user?.name || 'Profile & Settings'}
         >
-          <UserIcon className="w-4 h-4" />
+          {user?.avatar ? (
+            <img src={user.avatar} alt={user.name} className="w-full h-full object-cover" />
+          ) : (
+            <UserIcon className="w-4 h-4" />
+          )}
         </button>
       </div>
     </header>

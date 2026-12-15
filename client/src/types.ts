@@ -3,6 +3,8 @@ export interface User {
   name: string;
   email: string;
   avatar: string;
+  age?: number | null;
+  gender?: string;
 }
 
 export interface UserPreferences {
@@ -39,6 +41,8 @@ export interface TripMember {
   id: string;
   name: string;
   avatar: string;
+  age?: number | null;
+  gender?: string;
   role: 'admin' | 'member';
   lat?: number;
   lng?: number;

@@ -602,9 +602,9 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 </p>
                 <input
                   type="text"
-                  placeholder="TRIP-XXXX"
+                  placeholder="A7K9P2"
                   value={joinCodeInput}
-                  onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                  onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-center text-lg font-mono font-bold text-indigo-400 tracking-wider focus:outline-none"
                 />
                 {scanError && (

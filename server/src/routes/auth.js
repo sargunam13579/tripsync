@@ -119,13 +119,13 @@ router.get('/me', (req, res) => {
   }
 });
 
-// Update Preferences
+// Update Preferences & Profile
 router.put('/preferences', (req, res) => {
   try {
-    const { userId, userName, userAvatar, travelMode, avoidTolls, avoidHighways, budgetTier, dietaryPreference, stayPreference, voiceName, units } = req.body;
+    const { userId, userName, userAvatar, age, gender, travelMode, avoidTolls, avoidHighways, budgetTier, dietaryPreference, stayPreference, voiceName, units } = req.body;
     if (!userId) return res.status(400).json({ error: 'User ID required.' });
 
-    db.ensureGuestUser(userId, userName, userAvatar);
+    db.ensureGuestUser(userId, userName, userAvatar, age, gender);
 
     db.prepare(`
       INSERT INTO user_preferences (user_id, travel_mode, avoid_tolls, avoid_highways, budget_tier, dietary_preference, stay_preference, voice_name, units)

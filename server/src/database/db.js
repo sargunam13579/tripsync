@@ -21,6 +21,8 @@ function initSchema() {
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       avatar TEXT,
+      age INTEGER,
+      gender TEXT DEFAULT '',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -225,19 +227,39 @@ function initSchema() {
 
 initSchema();
 
-db.ensureGuestUser = function ensureGuestUser(userId, userName, userAvatar) {
+// Safe column migrations for existing databases
+try { db.exec('ALTER TABLE users ADD COLUMN age INTEGER'); } catch {}
+try { db.exec("ALTER TABLE users ADD COLUMN gender TEXT DEFAULT ''"); } catch {}
+
+db.ensureGuestUser = function ensureGuestUser(userId, userName, userAvatar, userAge, userGender) {
   if (!userId) return;
   const cleanName = (userName && String(userName).trim()) || 'Traveler';
   const safeEmail = `${String(userId).replace(/[^a-zA-Z0-9._-]/g, '_')}@guest.tripsync.app`;
   const avatarUrl =
     userAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(cleanName)}`;
-  const existingUser = db.prepare('SELECT id, name FROM users WHERE id = ?').get(userId);
+  const parsedAge = userAge !== undefined && userAge !== null && userAge !== '' ? parseInt(userAge, 10) : null;
+  const cleanAge = Number.isFinite(parsedAge) && parsedAge > 0 ? parsedAge : null;
+  const cleanGender = userGender ? String(userGender).trim() : '';
+
+  const existingUser = db.prepare('SELECT id, name, avatar, age, gender FROM users WHERE id = ?').get(userId);
   if (!existingUser) {
     db.prepare(
-      'INSERT OR IGNORE INTO users (id, name, email, password_hash, avatar) VALUES (?, ?, ?, ?, ?)'
-    ).run(userId, cleanName, safeEmail, 'guest-no-auth', avatarUrl);
-  } else if (userName && String(userName).trim() && existingUser.name !== cleanName) {
-    db.prepare('UPDATE users SET name = ?, avatar = ? WHERE id = ?').run(cleanName, avatarUrl, userId);
+      'INSERT OR IGNORE INTO users (id, name, email, password_hash, avatar, age, gender) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(userId, cleanName, safeEmail, 'guest-no-auth', avatarUrl, cleanAge, cleanGender);
+  } else {
+    const nextName = userName && String(userName).trim() ? cleanName : existingUser.name;
+    const nextAvatar = userAvatar ? userAvatar : existingUser.avatar;
+    const nextAge = cleanAge !== null ? cleanAge : existingUser.age;
+    const nextGender = userGender !== undefined ? cleanGender : existingUser.gender;
+    if (
+      nextName !== existingUser.name ||
+      nextAvatar !== existingUser.avatar ||
+      nextAge !== existingUser.age ||
+      nextGender !== existingUser.gender
+    ) {
+      db.prepare('UPDATE users SET name = ?, avatar = ?, age = ?, gender = ? WHERE id = ?')
+        .run(nextName, nextAvatar, nextAge, nextGender, userId);
+    }
   }
 };
 

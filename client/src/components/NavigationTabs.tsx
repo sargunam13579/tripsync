@@ -1,7 +1,7 @@
 import React from 'react';
 import { Map, Users, Bot, Wallet, MessageSquare } from 'lucide-react';
 
-export type TabType = 'map' | 'group' | 'ai' | 'expenses' | 'chat' | 'sos';
+export type TabType = 'map' | 'group' | 'ai' | 'expenses' | 'chat' | 'sos' | 'profile';
 
 interface NavigationTabsProps {
   activeTab: TabType;

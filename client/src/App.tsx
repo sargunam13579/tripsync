@@ -9,7 +9,7 @@ import { AIAssistantModal } from './components/AIAssistantModal';
 import { ExpenseManager } from './components/ExpenseManager';
 import { GroupChat } from './components/GroupChat';
 import { SOSModule } from './components/SOSModule';
-import { PreferencesModal } from './components/PreferencesModal';
+import { ProfilePage } from './components/ProfilePage';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
 import {
   User,
@@ -96,8 +96,8 @@ export function App() {
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [userSpeed, setUserSpeed] = useState<number>(0);
 
-  // Modals state
-  const [showPreferencesModal, setShowPreferencesModal] = useState(false);
+  // Modals & Navigation History state
+  const [previousTab, setPreviousTab] = useState<TabType>('map');
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
   const [pendingInvite, setPendingInvite] = useState<{
     code: string;
@@ -232,14 +232,9 @@ export function App() {
       return;
     } catch {}
 
-    const codeMatch = trimmed.match(/TRIP-[A-Z0-9]{4,}/i);
-    if (codeMatch) {
-      setPendingInvite({ code: codeMatch[0].toUpperCase() });
-      return;
-    }
-
-    if (/^[A-Z0-9-]{4,12}$/i.test(trimmed)) {
-      setPendingInvite({ code: trimmed.toUpperCase() });
+    const alphanumericOnly = trimmed.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (alphanumericOnly.length >= 4 && alphanumericOnly.length <= 12) {
+      setPendingInvite({ code: alphanumericOnly });
     }
   }, []);
 
@@ -382,27 +377,31 @@ export function App() {
     };
   }, [activeTrip?.id, user?.id, loadTripDetails]);
 
-  const handleSavePreferences = async (nextPrefs: UserPreferences, nextUserName?: string) => {
+  const handleSaveProfileAndPreferences = async (
+    profile: { name: string; age: number | null; gender: string; avatar: string },
+    nextPrefs: UserPreferences
+  ) => {
     setPreferences(nextPrefs);
-    let activeUser = user;
-    if (nextUserName && nextUserName.trim() && nextUserName.trim() !== user.name) {
-      const cleanName = nextUserName.trim();
-      activeUser = {
-        ...user,
-        name: cleanName,
-        avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(cleanName)}`
-      };
-      setUser(activeUser);
-      try {
-        localStorage.setItem(DEVICE_USER_KEY, JSON.stringify(activeUser));
-      } catch {}
-    }
-    if (!activeUser) return;
+    const activeUser: User = {
+      ...user,
+      name: profile.name.trim() || 'Traveler',
+      age: profile.age,
+      gender: profile.gender,
+      avatar:
+        profile.avatar ||
+        `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(profile.name.trim() || 'Traveler')}`
+    };
+    setUser(activeUser);
+    try {
+      localStorage.setItem(DEVICE_USER_KEY, JSON.stringify(activeUser));
+    } catch {}
     try {
       await api.put('/auth/preferences', {
         userId: activeUser.id,
         userName: activeUser.name,
         userAvatar: activeUser.avatar,
+        age: activeUser.age,
+        gender: activeUser.gender,
         travelMode: nextPrefs.travel_mode,
         avoidTolls: nextPrefs.avoid_tolls,
         avoidHighways: nextPrefs.avoid_highways,
@@ -473,7 +472,9 @@ export function App() {
         destLng: destCoords.lng,
         userId: user.id,
         userName: user.name,
-        userAvatar: user.avatar
+        userAvatar: user.avatar,
+        userAge: user.age,
+        userGender: user.gender
       });
       if (res.data?.trip) {
         localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
@@ -511,6 +512,8 @@ export function App() {
         userId: user.id,
         userName: user.name,
         userAvatar: user.avatar,
+        userAge: user.age,
+        userGender: user.gender,
         lat: userLocation?.lat,
         lng: userLocation?.lng
       });
@@ -577,6 +580,8 @@ export function App() {
         userId: user.id,
         userName: user.name,
         userAvatar: user.avatar,
+        userAge: user.age,
+        userGender: user.gender,
         lat: userLocation?.lat,
         lng: userLocation?.lng,
         fallbackTrip: invite.name
@@ -867,7 +872,10 @@ export function App() {
         activeTrip={activeTrip}
         isOnline={isOnline}
         batteryLevel={batteryLevel}
-        onOpenPreferences={() => setShowPreferencesModal(true)}
+        onOpenPreferences={() => {
+          if (activeTab !== 'profile') setPreviousTab(activeTab);
+          setActiveTab('profile');
+        }}
         onOpenAnalytics={() => setShowAnalyticsModal(true)}
       />
 
@@ -999,6 +1007,15 @@ export function App() {
             }}
           />
         )}
+
+        {activeTab === 'profile' && (
+          <ProfilePage
+            user={user}
+            preferences={preferences}
+            onSaveProfile={handleSaveProfileAndPreferences}
+            onBack={() => setActiveTab(previousTab === 'profile' ? 'map' : previousTab)}
+          />
+        )}
       </main>
 
       {/* Mobile Bottom Native Tab Bar (hidden when soft keyboard is open) */}
@@ -1012,15 +1029,6 @@ export function App() {
       )}
 
       {/* Global Modals */}
-      {showPreferencesModal && (
-        <PreferencesModal
-          preferences={preferences}
-          userName={user.name}
-          onSave={handleSavePreferences}
-          onClose={() => setShowPreferencesModal(false)}
-        />
-      )}
-
       {showAnalyticsModal && (
         <TripAnalyticsModal activeTrip={activeTrip} onClose={() => setShowAnalyticsModal(false)} />
       )}
