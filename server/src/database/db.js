@@ -1,0 +1,228 @@
+const Database = require('better-sqlite3');
+const path = require('path');
+const fs = require('fs');
+
+const dbDir = path.join(__dirname, '../../data');
+if (!fs.existsSync(dbDir)) {
+  fs.mkdirSync(dbDir, { recursive: true });
+}
+
+const dbPath = path.join(dbDir, 'tripsync.db');
+const db = new Database(dbPath);
+
+// Enable WAL mode for better performance
+db.pragma('journal_mode = WAL');
+
+function initSchema() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      avatar TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS user_preferences (
+      user_id TEXT PRIMARY KEY,
+      travel_mode TEXT DEFAULT 'driving',
+      avoid_tolls INTEGER DEFAULT 0,
+      avoid_highways INTEGER DEFAULT 0,
+      budget_tier TEXT DEFAULT 'medium',
+      dietary_preference TEXT DEFAULT 'all',
+      stay_preference TEXT DEFAULT 'hotel',
+      voice_name TEXT DEFAULT 'Nexus',
+      units TEXT DEFAULT 'km',
+      language TEXT DEFAULT 'en',
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS trips (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      start_location TEXT,
+      start_lat REAL,
+      start_lng REAL,
+      destination TEXT NOT NULL,
+      dest_lat REAL,
+      dest_lng REAL,
+      date_time TEXT,
+      description TEXT,
+      trip_type TEXT DEFAULT 'road_trip',
+      max_members INTEGER DEFAULT 10,
+      trip_code TEXT UNIQUE NOT NULL,
+      owner_id TEXT NOT NULL,
+      status TEXT DEFAULT 'active',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(owner_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS trip_members (
+      trip_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      role TEXT DEFAULT 'member',
+      joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (trip_id, user_id),
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS location_sessions (
+      trip_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      lat REAL,
+      lng REAL,
+      speed REAL DEFAULT 0,
+      battery_level REAL DEFAULT 100,
+      is_online INTEGER DEFAULT 1,
+      sharing_active INTEGER DEFAULT 1,
+      last_updated DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (trip_id, user_id),
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS trip_stops (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL,
+      stop_order INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT DEFAULT 'attraction',
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      address TEXT,
+      scheduled_time TEXT,
+      notes TEXT,
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS places (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      subcategory TEXT,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      address TEXT,
+      rating REAL DEFAULT 4.5,
+      price_level INTEGER DEFAULT 2,
+      opening_hours TEXT DEFAULT '09:00 - 22:00',
+      phone TEXT,
+      photos TEXT,
+      amenities TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS place_reviews (
+      id TEXT PRIMARY KEY,
+      place_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      rating REAL NOT NULL,
+      comment TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS saved_places (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      place_id TEXT NOT NULL,
+      notes TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      text TEXT NOT NULL,
+      attachment_type TEXT,
+      attachment_data TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS polls (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL,
+      creator_id TEXT NOT NULL,
+      creator_name TEXT NOT NULL,
+      question TEXT NOT NULL,
+      options TEXT NOT NULL,
+      is_active INTEGER DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS poll_responses (
+      poll_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      option_index INTEGER NOT NULL,
+      PRIMARY KEY (poll_id, user_id),
+      FOREIGN KEY(poll_id) REFERENCES polls(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS expenses (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL,
+      payer_id TEXT NOT NULL,
+      payer_name TEXT NOT NULL,
+      amount REAL NOT NULL,
+      category TEXT DEFAULT 'food',
+      description TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS expense_shares (
+      expense_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      share_amount REAL NOT NULL,
+      PRIMARY KEY (expense_id, user_id),
+      FOREIGN KEY(expense_id) REFERENCES expenses(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS settlements (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL,
+      from_user_id TEXT NOT NULL,
+      from_name TEXT NOT NULL,
+      to_user_id TEXT NOT NULL,
+      to_name TEXT NOT NULL,
+      amount REAL NOT NULL,
+      settled_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS emergency_contacts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      relationship TEXT,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS sos_events (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      status TEXT DEFAULT 'active',
+      triggered_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      resolved_at DATETIME
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_trip_code ON trips(trip_code);
+    CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
+    CREATE INDEX IF NOT EXISTS idx_stops_trip ON trip_stops(trip_id);
+  `);
+}
+
+initSchema();
+
+module.exports = db;

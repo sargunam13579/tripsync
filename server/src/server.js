@@ -1,0 +1,63 @@
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const cors = require('cors');
+const path = require('path');
+const fs = require('fs');
+require('dotenv').config();
+
+const authRoutes = require('./routes/auth');
+const tripRoutes = require('./routes/trips');
+const placeRoutes = require('./routes/places');
+const expenseRoutes = require('./routes/expenses');
+const aiRoutes = require('./routes/ai');
+const sosRoutes = require('./routes/sos');
+const analyticsRoutes = require('./routes/analytics');
+const setupSockets = require('./sockets/socketHandler');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST', 'PUT', 'DELETE']
+  }
+});
+
+// Middleware
+app.use(cors());
+app.use(express.json());
+
+// API Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/trips', tripRoutes);
+app.use('/api/places', placeRoutes);
+app.use('/api/expenses', expenseRoutes);
+app.use('/api/ai', aiRoutes);
+app.use('/api/sos', sosRoutes);
+app.use('/api/analytics', analyticsRoutes);
+
+// Health check endpoint
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', app: 'Group Trip Navigation API', time: new Date() });
+});
+
+// Setup Real-time Sockets
+app.set('io', io);
+setupSockets(io);
+
+// Serve built frontend in production when client/dist exists
+const clientDistPath = path.join(__dirname, '../../client/dist');
+if (fs.existsSync(path.join(clientDistPath, 'index.html'))) {
+  app.use(express.static(clientDistPath));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) return next();
+    res.sendFile(path.join(clientDistPath, 'index.html'));
+  });
+}
+
+// Start Server
+const PORT = process.env.PORT || 5000;
+server.listen(PORT, () => {
+  console.log(`🚀 Group Trip Navigation Server running on port ${PORT}`);
+});

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+*.db
+*.db-shm
+*.db-wal
+client/android/.gradle/
+client/android/app/build/
+client/android/build/
+client/android/local.properties
+.DS_Store

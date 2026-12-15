@@ -1,0 +1,1032 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
+import { Navbar } from './components/Navbar';
+import { NavigationTabs, TabType } from './components/NavigationTabs';
+import { MapView } from './components/MapView';
+import { GroupDashboard } from './components/GroupDashboard';
+import { AIAssistantModal } from './components/AIAssistantModal';
+import { ExpenseManager } from './components/ExpenseManager';
+import { GroupChat } from './components/GroupChat';
+import { SOSModule } from './components/SOSModule';
+import { PreferencesModal } from './components/PreferencesModal';
+import { TripAnalyticsModal } from './components/TripAnalyticsModal';
+import {
+  User,
+  UserPreferences,
+  Trip,
+  TripMember,
+  TripStop,
+  Place,
+  MeetingPoint,
+  Message,
+  Poll,
+  Expense,
+  Settlement,
+  EmergencyContact,
+  AIResponse
+} from './types';
+import { api, getSocket } from './services/api';
+import { watchAccurateLocation } from './utils/gps';
+import {
+  geocodeLocation,
+  getLocalTripBundles,
+  createLocalTripBundle,
+  updateLocalTripBundle,
+  deleteLocalTripBundle,
+  computeExpenseSummary
+} from './utils/localStore';
+
+const ACTIVE_TRIP_KEY = 'tripsync_active_trip_id';
+const DEVICE_USER_KEY = 'tripsync_device_user';
+
+function getOrCreateDeviceUser(): User {
+  try {
+    const raw = localStorage.getItem(DEVICE_USER_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.id && parsed?.name) return parsed;
+    }
+  } catch {}
+  const suffix = Math.random().toString(36).slice(2, 8);
+  const created: User = {
+    id: `usr-${Date.now().toString(36)}-${suffix}`,
+    name: 'Traveler',
+    email: `traveler-${suffix}@tripsync.app`,
+    avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=TripSync-${suffix}`
+  };
+  try {
+    localStorage.setItem(DEVICE_USER_KEY, JSON.stringify(created));
+  } catch {}
+  return created;
+}
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<TabType>('map');
+  const [user, setUser] = useState<User>(() => getOrCreateDeviceUser());
+
+  const [preferences, setPreferences] = useState<UserPreferences>({
+    travel_mode: 'driving',
+    avoid_tolls: false,
+    avoid_highways: false,
+    budget_tier: 'medium',
+    dietary_preference: 'all',
+    stay_preference: 'hotel',
+    voice_name: 'Nexus',
+    units: 'km'
+  });
+
+  const [userTrips, setUserTrips] = useState<(Trip & { role?: string; member_count?: number })[]>([]);
+  const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
+  const [groupMembers, setGroupMembers] = useState<TripMember[]>([]);
+  const [stops, setStops] = useState<TripStop[]>([]);
+  const [places, setPlaces] = useState<Place[]>([]);
+  const [meetingPoints, setMeetingPoints] = useState<MeetingPoint[]>([]);
+  const [activeMeetingPoint, setActiveMeetingPoint] = useState<MeetingPoint | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [polls, setPolls] = useState<Poll[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [settlements, setSettlements] = useState<Settlement[]>([]);
+  const [totalExpense, setTotalExpense] = useState<number>(0);
+  const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
+  const [sosBanner, setSosBanner] = useState<{ userName: string; lat: number; lng: number } | null>(null);
+
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [batteryLevel, setBatteryLevel] = useState(94);
+  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [userSpeed, setUserSpeed] = useState<number>(0);
+
+  // Modals state
+  const [showPreferencesModal, setShowPreferencesModal] = useState(false);
+  const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
+  const [pendingInvite, setPendingInvite] = useState<{
+    code: string;
+    name?: string;
+    start?: string;
+    dest?: string;
+    dlat?: number;
+    dlng?: number;
+  } | null>(null);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+
+  // Detect soft keyboard open/close on mobile so bottom tabs stay hidden under keyboard
+  useEffect(() => {
+    let maxHeight = window.innerHeight;
+    const checkKeyboard = () => {
+      const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+      if (vh > maxHeight) maxHeight = vh;
+      const shrunk = maxHeight - vh > 120;
+      setIsKeyboardOpen(shrunk);
+    };
+
+    window.addEventListener('resize', checkKeyboard);
+    window.visualViewport?.addEventListener('resize', checkKeyboard);
+    return () => {
+      window.removeEventListener('resize', checkKeyboard);
+      window.visualViewport?.removeEventListener('resize', checkKeyboard);
+    };
+  }, []);
+
+  const applyPreferencesFromDB = (prefs: any) => {
+    if (!prefs || !prefs.user_id) return;
+    setPreferences({
+      user_id: prefs.user_id,
+      travel_mode: prefs.travel_mode || 'driving',
+      avoid_tolls: !!prefs.avoid_tolls,
+      avoid_highways: !!prefs.avoid_highways,
+      budget_tier: prefs.budget_tier || 'medium',
+      dietary_preference: prefs.dietary_preference || 'all',
+      stay_preference: prefs.stay_preference || 'hotel',
+      voice_name: prefs.voice_name || 'Nexus',
+      units: prefs.units || 'km'
+    });
+  };
+
+  const refreshExpenses = useCallback(async (tripId: string) => {
+    try {
+      const res = await api.get(`/expenses/balances/${tripId}`);
+      if (res.data) {
+        setExpenses(res.data.expenses || []);
+        setSettlements(res.data.settlements || []);
+        setTotalExpense(res.data.totalExpense || 0);
+      }
+    } catch {}
+  }, []);
+
+  const loadTripDetails = useCallback(
+    async (tripId: string) => {
+      try {
+        const res = await api.get(`/trips/${tripId}`);
+        if (res.data?.trip) {
+          setActiveTrip(res.data.trip);
+          setGroupMembers(res.data.members || []);
+          setStops(res.data.stops || []);
+          setMessages(res.data.messages || []);
+          setPolls(res.data.polls || []);
+          localStorage.setItem(ACTIVE_TRIP_KEY, tripId);
+          await refreshExpenses(tripId);
+          return;
+        }
+      } catch {}
+
+      const localBundle = getLocalTripBundles().find((b) => b.trip.id === tripId);
+      if (localBundle) {
+        setActiveTrip(localBundle.trip);
+        setGroupMembers(localBundle.members);
+        setStops(localBundle.stops);
+        setMessages(localBundle.messages);
+        setPolls(localBundle.polls);
+        setExpenses(localBundle.expenses);
+        const summary = computeExpenseSummary(localBundle.expenses, localBundle.members);
+        setTotalExpense(summary.totalExpense);
+        setSettlements(summary.settlements);
+        localStorage.setItem(ACTIVE_TRIP_KEY, tripId);
+      }
+    },
+    [refreshExpenses]
+  );
+
+  const loadUserContext = useCallback(
+    async (u: User) => {
+      try {
+        const [tripsRes, contactsRes] = await Promise.all([
+          api.get(`/trips/user/${u.id}`).catch(() => ({ data: { trips: null } })),
+          api.get(`/sos/contacts/${u.id}`).catch(() => ({ data: { contacts: [] } }))
+        ]);
+        const serverTrips = tripsRes.data?.trips;
+        const localTrips = getLocalTripBundles().map((b) => b.trip);
+        const tripsList = Array.isArray(serverTrips) && serverTrips.length > 0 ? serverTrips : localTrips;
+        setUserTrips(tripsList);
+        if (contactsRes.data?.contacts) {
+          setEmergencyContacts(contactsRes.data.contacts);
+        }
+
+        const savedTripId = localStorage.getItem(ACTIVE_TRIP_KEY);
+        const targetTripId =
+          savedTripId && tripsList.some((t: Trip) => t.id === savedTripId)
+            ? savedTripId
+            : tripsList[0]?.id;
+        if (targetTripId) {
+          await loadTripDetails(targetTripId);
+        }
+      } catch {}
+    },
+    [loadTripDetails]
+  );
+
+  const parseInviteFromUrl = useCallback((rawInput: string) => {
+    const trimmed = (rawInput || '').trim();
+    if (!trimmed) return;
+    try {
+      const parsed = new URL(trimmed);
+      const code = parsed.searchParams.get('code') || parsed.searchParams.get('join');
+      if (!code) return;
+      setPendingInvite({
+        code: code.trim().toUpperCase(),
+        name: parsed.searchParams.get('name') || undefined,
+        start: parsed.searchParams.get('start') || undefined,
+        dest: parsed.searchParams.get('dest') || undefined,
+        dlat: parsed.searchParams.get('dlat') ? parseFloat(parsed.searchParams.get('dlat')!) : undefined,
+        dlng: parsed.searchParams.get('dlng') ? parseFloat(parsed.searchParams.get('dlng')!) : undefined
+      });
+      return;
+    } catch {}
+
+    const codeMatch = trimmed.match(/TRIP-[A-Z0-9]{4,}/i);
+    if (codeMatch) {
+      setPendingInvite({ code: codeMatch[0].toUpperCase() });
+      return;
+    }
+
+    if (/^[A-Z0-9-]{4,12}$/i.test(trimmed)) {
+      setPendingInvite({ code: trimmed.toUpperCase() });
+    }
+  }, []);
+
+  // Load trip context, places, deep-link invite & battery on mount (no auth required)
+  useEffect(() => {
+    loadUserContext(user).then(() => {
+      try {
+        if (window.location.search) {
+          parseInviteFromUrl(window.location.href);
+        }
+      } catch {}
+    });
+
+    let listenerHandle: any = null;
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.getLaunchUrl()
+        .then((res) => {
+          if (res?.url) parseInviteFromUrl(res.url);
+        })
+        .catch(() => {});
+      CapacitorApp.addListener('appUrlOpen', (event) => {
+        if (event?.url) parseInviteFromUrl(event.url);
+      })
+        .then((h) => {
+          listenerHandle = h;
+        })
+        .catch(() => {});
+    }
+
+    api
+      .get('/places/search')
+      .then((res) => {
+        if (res.data.places) setPlaces(res.data.places);
+      })
+      .catch(() => {});
+
+    // Read real device battery when supported
+    if ('getBattery' in navigator) {
+      (navigator as any)
+        .getBattery()
+        .then((bat: any) => {
+          setBatteryLevel(Math.round(bat.level * 100));
+          bat.addEventListener('levelchange', () => setBatteryLevel(Math.round(bat.level * 100)));
+        })
+        .catch(() => {});
+    }
+
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      listenerHandle?.remove?.();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [loadUserContext, parseInviteFromUrl]);
+
+  // Continuous live GPS watch (Capacitor native GPS on Android + browser geolocation on web)
+  useEffect(() => {
+    return watchAccurateLocation((fix) => {
+      setUserLocation({ lat: fix.lat, lng: fix.lng });
+      setUserSpeed(fix.speedKmh || 0);
+    });
+  }, []);
+
+  // Broadcast live location to trip room whenever GPS/trip updates (always on)
+  useEffect(() => {
+    if (!activeTrip || !user || !userLocation) return;
+    const socket = getSocket();
+    socket.emit('location-update', {
+      tripId: activeTrip.id,
+      userId: user.id,
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+      speed: userSpeed,
+      batteryLevel,
+      sharingActive: true
+    });
+  }, [activeTrip?.id, user?.id, userLocation?.lat, userLocation?.lng, userSpeed, batteryLevel]);
+
+  // WebSockets real-time sync setup
+  useEffect(() => {
+    if (!activeTrip || !user) return;
+    const socket = getSocket();
+
+    socket.emit('join-trip', { tripId: activeTrip.id, userId: user.id, userName: user.name });
+
+    const onLocationBroadcast = (data: any) => {
+      setGroupMembers((prev) =>
+        prev.map((m) =>
+          m.id === data.userId
+            ? { ...m, lat: data.lat, lng: data.lng, speed: data.speed, battery_level: data.batteryLevel, is_online: true }
+            : m
+        )
+      );
+    };
+
+    const onNewMessage = (msg: Message) => {
+      setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+    };
+
+    const onPollCreated = (poll: Poll) => {
+      setPolls((prev) => (prev.some((p) => p.id === poll.id) ? prev : [poll, ...prev]));
+    };
+
+    const onPollUpdated = ({ pollId, responses }: { pollId: string; responses: any[] }) => {
+      setPolls((prev) => prev.map((p) => (p.id === pollId ? { ...p, responses } : p)));
+    };
+
+    const onSOSReceived = (alertData: any) => {
+      setSosBanner({ userName: alertData.userName, lat: alertData.lat, lng: alertData.lng });
+    };
+
+    const onMemberJoined = () => {
+      loadTripDetails(activeTrip.id);
+    };
+
+    const onMemberOffline = ({ userId }: { userId: string }) => {
+      setGroupMembers((prev) => prev.map((m) => (m.id === userId ? { ...m, is_online: false } : m)));
+    };
+
+    socket.on('location-broadcast', onLocationBroadcast);
+    socket.on('new-message', onNewMessage);
+    socket.on('poll-created', onPollCreated);
+    socket.on('poll-updated', onPollUpdated);
+    socket.on('sos-alert-received', onSOSReceived);
+    socket.on('member-joined', onMemberJoined);
+    socket.on('member-offline', onMemberOffline);
+
+    return () => {
+      socket.off('location-broadcast', onLocationBroadcast);
+      socket.off('new-message', onNewMessage);
+      socket.off('poll-created', onPollCreated);
+      socket.off('poll-updated', onPollUpdated);
+      socket.off('sos-alert-received', onSOSReceived);
+      socket.off('member-joined', onMemberJoined);
+      socket.off('member-offline', onMemberOffline);
+    };
+  }, [activeTrip?.id, user?.id, loadTripDetails]);
+
+  const handleSavePreferences = async (nextPrefs: UserPreferences, nextUserName?: string) => {
+    setPreferences(nextPrefs);
+    let activeUser = user;
+    if (nextUserName && nextUserName.trim() && nextUserName.trim() !== user.name) {
+      const cleanName = nextUserName.trim();
+      activeUser = {
+        ...user,
+        name: cleanName,
+        avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(cleanName)}`
+      };
+      setUser(activeUser);
+      try {
+        localStorage.setItem(DEVICE_USER_KEY, JSON.stringify(activeUser));
+      } catch {}
+    }
+    if (!activeUser) return;
+    try {
+      await api.put('/auth/preferences', {
+        userId: activeUser.id,
+        travelMode: nextPrefs.travel_mode,
+        avoidTolls: nextPrefs.avoid_tolls,
+        avoidHighways: nextPrefs.avoid_highways,
+        budgetTier: nextPrefs.budget_tier,
+        dietaryPreference: nextPrefs.dietary_preference,
+        stayPreference: nextPrefs.stay_preference,
+        voiceName: nextPrefs.voice_name,
+        units: nextPrefs.units
+      });
+    } catch {}
+  };
+
+  // AI Assistant Query Handler
+  const handleAIQuery = async (query: string): Promise<AIResponse> => {
+    try {
+      const res = await api.post('/ai/query', {
+        query,
+        tripId: activeTrip?.id,
+        userId: user?.id,
+        currentLocation: userLocation
+      });
+      return res.data;
+    } catch {
+      return {
+        intent: 'FALLBACK',
+        response: `Nexus Assistant: I processed your query "${query}". Please check server connection for live data.`,
+        action: 'NONE',
+        data: {}
+      };
+    }
+  };
+
+  const handleExecuteAIAction = (action: string, data: any) => {
+    if (action === 'SHOW_MEETING_POINT_SUGGESTION' && data.meetingPoints) {
+      setMeetingPoints(data.meetingPoints);
+      setActiveMeetingPoint(data.meetingPoints[0]);
+      setActiveTab('group');
+    }
+    if (action === 'FILTER_MAP_PLACES') {
+      setActiveTab('map');
+    }
+    if (action === 'ADD_EXPENSE' || action === 'OPEN_ADD_EXPENSE_MODAL') {
+      setActiveTab('expenses');
+    }
+  };
+
+  const handleFindMeetingPoints = async () => {
+    const res = await handleAIQuery('Suggest a place where everyone can meet');
+    if (res.data?.meetingPoints) {
+      setMeetingPoints(res.data.meetingPoints);
+      setActiveMeetingPoint(res.data.meetingPoints[0]);
+    }
+  };
+
+  // Stop & Trip Handlers
+  const handleCreateTrip = async (tripData: any) => {
+    const startCoords =
+      (await geocodeLocation(tripData.startLocation)) ||
+      userLocation || { lat: 13.0827, lng: 80.2707 };
+    const destCoords = (await geocodeLocation(tripData.destination)) || { lat: 11.9416, lng: 79.8083 };
+
+    try {
+      const res = await api.post('/trips/create', {
+        ...tripData,
+        startLat: startCoords.lat,
+        startLng: startCoords.lng,
+        destLat: destCoords.lat,
+        destLng: destCoords.lng,
+        userId: user.id,
+        userName: user.name,
+        userAvatar: user.avatar
+      });
+      if (res.data?.trip) {
+        await loadUserContext(user);
+        await loadTripDetails(res.data.trip.id);
+        return;
+      }
+      throw new Error('SERVER_NOT_CONFIGURED');
+    } catch (err: any) {
+      if (err?.response?.data?.error) {
+        alert(err.response.data.error);
+        return;
+      }
+      const bundle = createLocalTripBundle(tripData, user, startCoords, destCoords);
+      setUserTrips((prev) => [bundle.trip, ...prev]);
+      setActiveTrip(bundle.trip);
+      setGroupMembers(bundle.members);
+      setStops([]);
+      setMessages([]);
+      setPolls([]);
+      setExpenses([]);
+      setSettlements([]);
+      setTotalExpense(0);
+      localStorage.setItem(ACTIVE_TRIP_KEY, bundle.trip.id);
+    }
+  };
+
+  const handleJoinTrip = async (code: string) => {
+    const cleanCode = code.trim().toUpperCase();
+    try {
+      const res = await api.post('/trips/join', {
+        tripCode: cleanCode,
+        userId: user.id,
+        userName: user.name,
+        userAvatar: user.avatar
+      });
+      if (res.data?.trip) {
+        await loadUserContext(user);
+        await loadTripDetails(res.data.trip.id);
+        alert(`Successfully joined trip ${res.data.trip.name}! 🎉`);
+        return;
+      }
+      throw new Error('SERVER_NOT_CONFIGURED');
+    } catch (err: any) {
+      if (err?.response?.data?.error) {
+        alert(err.response.data.error);
+        return;
+      }
+      const localMatch = getLocalTripBundles().find((b) => b.trip.trip_code === cleanCode);
+      if (localMatch) {
+        await loadTripDetails(localMatch.trip.id);
+        alert(`Opened trip ${localMatch.trip.name}! 🎉`);
+      } else {
+        alert(
+          'Trip code not found on this device. Make sure the Render cloud server is live, or ask your friend to share the QR code / invite link!'
+        );
+      }
+    }
+  };
+
+  const handleDeleteTrip = async (tripId: string) => {
+    try {
+      await api.delete(`/trips/${tripId}`);
+    } catch {}
+    deleteLocalTripBundle(tripId);
+    const remaining = userTrips.filter((t) => t.id !== tripId);
+    setUserTrips(remaining);
+    if (activeTrip?.id === tripId) {
+      if (remaining.length > 0) {
+        await loadTripDetails(remaining[0].id);
+      } else {
+        localStorage.removeItem(ACTIVE_TRIP_KEY);
+        setActiveTrip(null);
+        setGroupMembers([]);
+        setStops([]);
+        setMessages([]);
+        setPolls([]);
+        setExpenses([]);
+        setSettlements([]);
+        setTotalExpense(0);
+      }
+    }
+  };
+
+  const handleAcceptInvite = async () => {
+    if (!pendingInvite) return;
+    const invite = pendingInvite;
+    setPendingInvite(null);
+    setActiveTab('group');
+
+    try {
+      const res = await api.post('/trips/join', {
+        tripCode: invite.code,
+        userId: user.id,
+        userName: user.name,
+        userAvatar: user.avatar
+      });
+      if (res.data?.trip) {
+        await loadUserContext(user);
+        await loadTripDetails(res.data.trip.id);
+        return;
+      }
+    } catch {}
+
+    const existingLocal = getLocalTripBundles().find((b) => b.trip.trip_code === invite.code);
+    if (existingLocal) {
+      await loadTripDetails(existingLocal.trip.id);
+      return;
+    }
+
+    const startCoords = userLocation || { lat: 13.0827, lng: 80.2707 };
+    const destCoords = { lat: invite.dlat || 11.9416, lng: invite.dlng || 79.8083 };
+    const bundle = createLocalTripBundle(
+      {
+        name: invite.name || `Group Trip (${invite.code})`,
+        startLocation: invite.start || 'Start',
+        destination: invite.dest || 'Destination'
+      },
+      user,
+      startCoords,
+      destCoords
+    );
+    const updatedBundle = updateLocalTripBundle(bundle.trip.id, (b) => ({
+      ...b,
+      trip: { ...b.trip, trip_code: invite.code }
+    }));
+    const finalTrip = updatedBundle ? updatedBundle.trip : { ...bundle.trip, trip_code: invite.code };
+    setUserTrips((prev) => [finalTrip, ...prev]);
+    setActiveTrip(finalTrip);
+    setGroupMembers([]);
+    setStops([]);
+    setMessages([]);
+    setPolls([]);
+    setExpenses([]);
+    setSettlements([]);
+    setTotalExpense(0);
+    localStorage.setItem(ACTIVE_TRIP_KEY, finalTrip.id);
+  };
+
+  const handleAddStop = async (stopData: any) => {
+    if (!activeTrip) {
+      const fallbackStop: TripStop = {
+        id: 'stop-' + Date.now(),
+        trip_id: 'local',
+        stop_order: stops.length + 1,
+        name: stopData.name,
+        category: stopData.category || 'attraction',
+        lat: stopData.lat || 12.6167,
+        lng: stopData.lng || 80.1917,
+        address: stopData.address,
+        scheduled_time: stopData.scheduledTime || '12:00 PM',
+        notes: stopData.notes
+      };
+      setStops((prev) => [...prev, fallbackStop]);
+      return;
+    }
+    try {
+      const res = await api.post(`/trips/${activeTrip.id}/stops`, stopData);
+      if (res.data?.stops) setStops(res.data.stops);
+    } catch {}
+  };
+
+  const handleAddExpense = async (expData: any) => {
+    if (!activeTrip) {
+      alert('Please create or join a trip first to log shared expenses.');
+      return;
+    }
+    try {
+      await api.post('/expenses/add', {
+        tripId: activeTrip.id,
+        payerId: expData.payerId,
+        payerName: expData.payerName,
+        amount: parseFloat(expData.amount),
+        category: expData.category,
+        description: expData.description
+      });
+      await refreshExpenses(activeTrip.id);
+    } catch {
+      const newExp: Expense = {
+        id: 'exp-' + Date.now(),
+        trip_id: activeTrip.id,
+        payer_id: expData.payerId,
+        payer_name: expData.payerName,
+        amount: parseFloat(expData.amount),
+        category: expData.category,
+        description: expData.description,
+        created_at: new Date().toISOString()
+      };
+      const updatedExpenses = [newExp, ...expenses];
+      setExpenses(updatedExpenses);
+      const summary = computeExpenseSummary(updatedExpenses, groupMembers);
+      setTotalExpense(summary.totalExpense);
+      setSettlements(summary.settlements);
+      updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, expenses: updatedExpenses }));
+    }
+  };
+
+  const handleSettleExpense = async (s: Settlement) => {
+    if (!activeTrip) return;
+    try {
+      await api.post('/expenses/settle', {
+        tripId: activeTrip.id,
+        fromUserId: s.fromUserId,
+        fromName: s.from,
+        toUserId: s.toUserId,
+        toName: s.to,
+        amount: s.amount
+      });
+      await refreshExpenses(activeTrip.id);
+    } catch {
+      setSettlements((prev) => prev.filter((item) => !(item.fromUserId === s.fromUserId && item.toUserId === s.toUserId)));
+    }
+  };
+
+  const handleSendMessage = (text: string) => {
+    if (!activeTrip) {
+      const localMsg: Message = {
+        id: 'msg-' + Date.now(),
+        trip_id: 'local',
+        sender_id: user.id,
+        sender_name: user.name,
+        text,
+        created_at: new Date().toISOString()
+      };
+      setMessages((prev) => [...prev, localMsg]);
+      return;
+    }
+
+    const localMsg: Message = {
+      id: 'msg-' + Date.now(),
+      trip_id: activeTrip.id,
+      sender_id: user.id,
+      sender_name: user.name,
+      text,
+      created_at: new Date().toISOString()
+    };
+    const socket = getSocket();
+    if (socket.connected) {
+      socket.emit('send-message', {
+        tripId: activeTrip.id,
+        senderId: user.id,
+        senderName: user.name,
+        text
+      });
+    } else {
+      setMessages((prev) => {
+        const next = [...prev, localMsg];
+        updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, messages: next }));
+        return next;
+      });
+    }
+  };
+
+  const handleCreatePoll = async (question: string, options: string[]) => {
+    if (!activeTrip) {
+      alert('Please create or join a trip first to launch a poll.');
+      return;
+    }
+    try {
+      const res = await api.post(`/trips/${activeTrip.id}/polls`, {
+        creatorId: user.id,
+        creatorName: user.name,
+        question,
+        options
+      });
+      if (res.data?.poll) {
+        setPolls((prev) => (prev.some((p) => p.id === res.data.poll.id) ? prev : [res.data.poll, ...prev]));
+        return;
+      }
+      throw new Error('SERVER_NOT_CONFIGURED');
+    } catch {
+      const localPoll: Poll = {
+        id: 'poll-' + Date.now(),
+        trip_id: activeTrip.id,
+        creator_id: user.id,
+        creator_name: user.name,
+        question,
+        options,
+        is_active: 1,
+        responses: []
+      };
+      setPolls((prev) => {
+        const next = [localPoll, ...prev];
+        updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, polls: next }));
+        return next;
+      });
+    }
+  };
+
+  const handleVotePoll = (pollId: string, optionIndex: number) => {
+    if (!activeTrip) return;
+    const socket = getSocket();
+    if (socket.connected) {
+      socket.emit('vote-poll', {
+        pollId,
+        tripId: activeTrip.id,
+        userId: user.id,
+        optionIndex
+      });
+    } else {
+      setPolls((prev) => {
+        const next = prev.map((p) => {
+          if (p.id !== pollId) return p;
+          const responses = [...(p.responses || [])];
+          const existing = responses.find((r) => r.option_index === optionIndex);
+          if (existing) {
+            existing.count += 1;
+          } else {
+            responses.push({ option_index: optionIndex, count: 1 });
+          }
+          return { ...p, responses };
+        });
+        updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, polls: next }));
+        return next;
+      });
+    }
+  };
+
+  const handleTriggerSOS = async () => {
+    const lat = userLocation?.lat || 13.0827;
+    const lng = userLocation?.lng || 80.2707;
+    if (activeTrip && user) {
+      const socket = getSocket();
+      socket.emit('trigger-sos', {
+        tripId: activeTrip.id,
+        userId: user.id,
+        userName: user.name,
+        lat,
+        lng
+      });
+    }
+    return api.post('/sos/trigger', {
+      tripId: activeTrip?.id,
+      userId: user?.id,
+      userName: user?.name,
+      lat,
+      lng
+    });
+  };
+
+  const handleAddContact = async (c: { name: string; phone: string; relationship: string }) => {
+    if (!user) return;
+    try {
+      const res = await api.post('/sos/contacts', { userId: user.id, ...c });
+      setEmergencyContacts((prev) => [...prev, { id: res.data?.id || 'ec-' + Date.now(), ...c }]);
+    } catch {
+      setEmergencyContacts((prev) => [...prev, { id: 'ec-' + Date.now(), ...c }]);
+    }
+  };
+
+  return (
+    <div
+      className="h-full w-full overflow-hidden bg-slate-950 text-slate-100 font-sans flex flex-col"
+      style={{ height: '100%', width: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+    >
+      {/* Top Header App Bar */}
+      <Navbar
+        user={user}
+        activeTrip={activeTrip}
+        isOnline={isOnline}
+        batteryLevel={batteryLevel}
+        onOpenPreferences={() => setShowPreferencesModal(true)}
+        onOpenAnalytics={() => setShowAnalyticsModal(true)}
+      />
+
+      {/* Desktop Top Tab Navigation */}
+      <NavigationTabs
+        variant="top"
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
+        unreadMessagesCount={messages.length}
+      />
+
+      {/* Live Group SOS Alert Banner */}
+      {sosBanner && (
+        <div className="shrink-0 bg-rose-600 text-white px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 shadow-lg">
+          <span className="truncate">
+            🚨 SOS from {sosBanner.userName} ({sosBanner.lat.toFixed(4)}, {sosBanner.lng.toFixed(4)})
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => {
+                setUserLocation({ lat: sosBanner.lat, lng: sosBanner.lng });
+                setActiveTab('map');
+              }}
+              className="px-2.5 py-1 bg-white text-rose-700 rounded-lg font-extrabold"
+            >
+              Locate
+            </button>
+            <button onClick={() => setSosBanner(null)} className="px-2 py-1 bg-rose-800 rounded-lg">
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Dynamic Main View Switcher */}
+      <main
+        className={`flex-1 min-h-0 relative ${activeTab === 'map' ? 'overflow-hidden' : 'overflow-y-auto'}`}
+        style={{ flex: '1 1 0%', minHeight: 0, position: 'relative' }}
+      >
+        {activeTab === 'map' && (
+          <div className="absolute inset-0" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
+            <MapView
+              userLocation={userLocation}
+              userSpeed={userSpeed}
+              batteryLevel={batteryLevel}
+              destination={
+                activeTrip
+                  ? { lat: activeTrip.dest_lat || 11.9416, lng: activeTrip.dest_lng || 79.8083, name: activeTrip.destination }
+                  : undefined
+              }
+              hasActiveTrip={!!activeTrip}
+              isKeyboardOpen={isKeyboardOpen}
+              groupMembers={groupMembers}
+              places={places}
+              stops={stops}
+              meetingPointSuggestion={activeMeetingPoint}
+              onSelectPlaceToNavigate={() => {}}
+              onUpdateUserLocation={(loc) => setUserLocation(loc)}
+              onAddStop={handleAddStop}
+              onAcceptMeetingPoint={(mp) => setActiveMeetingPoint(mp)}
+            />
+          </div>
+        )}
+
+        {activeTab === 'group' && (
+          <GroupDashboard
+            activeTrip={activeTrip}
+            userTrips={userTrips}
+            members={groupMembers}
+            meetingPoints={meetingPoints.length > 0 ? meetingPoints : activeMeetingPoint ? [activeMeetingPoint] : []}
+            userLocation={userLocation}
+            onCreateTrip={handleCreateTrip}
+            onJoinTrip={handleJoinTrip}
+            onScannedInvite={parseInviteFromUrl}
+            onSelectTrip={loadTripDetails}
+            onDeleteTrip={handleDeleteTrip}
+            onAcceptMeetingPoint={(mp) => {
+              setActiveMeetingPoint(mp);
+              setActiveTab('map');
+            }}
+            onFindMeetingPoints={handleFindMeetingPoints}
+            onOpenAnalytics={() => setShowAnalyticsModal(true)}
+            onOpenSOS={() => setActiveTab('sos')}
+          />
+        )}
+
+        {activeTab === 'ai' && (
+          <AIAssistantModal
+            assistantName={preferences.voice_name || 'Nexus'}
+            activeTrip={activeTrip}
+            onSendQuery={handleAIQuery}
+            onExecuteAction={handleExecuteAIAction}
+          />
+        )}
+
+        {activeTab === 'expenses' && (
+          <ExpenseManager
+            expenses={expenses}
+            settlements={settlements}
+            totalExpense={totalExpense}
+            members={groupMembers}
+            currentUser={user}
+            onAddExpense={handleAddExpense}
+            onSettle={handleSettleExpense}
+          />
+        )}
+
+        {activeTab === 'chat' && (
+          <GroupChat
+            messages={messages}
+            polls={polls}
+            currentUser={user}
+            onSendMessage={handleSendMessage}
+            onCreatePoll={handleCreatePoll}
+            onVotePoll={handleVotePoll}
+          />
+        )}
+
+        {activeTab === 'sos' && (
+          <SOSModule
+            userLocation={userLocation}
+            emergencyContacts={emergencyContacts}
+            places={places}
+            onTriggerSOS={handleTriggerSOS}
+            onAddContact={handleAddContact}
+            onNavigateToHospital={(lat, lng) => {
+              setUserLocation({ lat, lng });
+              setActiveTab('map');
+            }}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Native Tab Bar (hidden when soft keyboard is open) */}
+      {!isKeyboardOpen && (
+        <NavigationTabs
+          variant="bottom"
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
+          unreadMessagesCount={messages.length}
+        />
+      )}
+
+      {/* Global Modals */}
+      {showPreferencesModal && (
+        <PreferencesModal
+          preferences={preferences}
+          userName={user.name}
+          onSave={handleSavePreferences}
+          onClose={() => setShowPreferencesModal(false)}
+        />
+      )}
+
+      {showAnalyticsModal && (
+        <TripAnalyticsModal activeTrip={activeTrip} onClose={() => setShowAnalyticsModal(false)} />
+      )}
+
+      {/* Accept Group Trip Invite Modal (Deep Link / QR Scan) */}
+      {pendingInvite && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-indigo-500/50 rounded-2xl p-6 w-full max-w-sm space-y-4 shadow-2xl text-center">
+            <span className="inline-block px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 text-[11px] font-bold border border-indigo-500/30">
+              GROUP TRIP INVITE
+            </span>
+            <h3 className="text-xl font-black text-white">
+              {pendingInvite.name || 'Accept Group Trip?'}
+            </h3>
+            {(pendingInvite.start || pendingInvite.dest) && (
+              <p className="text-xs text-slate-300">
+                {pendingInvite.start || 'Start'} ➔{' '}
+                <strong className="text-emerald-400">{pendingInvite.dest || 'Destination'}</strong>
+              </p>
+            )}
+            <div className="bg-slate-800 border border-slate-700 rounded-xl py-2 px-4 inline-block">
+              <span className="text-[10px] text-slate-400 block">TRIP CODE</span>
+              <span className="font-mono text-base font-black text-indigo-400">{pendingInvite.code}</span>
+            </div>
+            <div className="flex items-center gap-2 pt-2">
+              <button
+                onClick={() => setPendingInvite(null)}
+                className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"
+              >
+                Decline
+              </button>
+              <button
+                onClick={handleAcceptInvite}
+                className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-lg"
+              >
+                Accept Group Trip
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

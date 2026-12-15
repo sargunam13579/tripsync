@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TripSync PRO</string>
+    <string name="title_activity_main">TripSync PRO</string>
+    <string name="package_name">com.tripsync.app</string>
+    <string name="custom_url_scheme">com.tripsync.app</string>
+</resources>

@@ -1,0 +1,148 @@
+const db = require('../database/db');
+
+function setupSockets(io) {
+  io.on('connection', (socket) => {
+    console.log(`Socket connected: ${socket.id}`);
+
+    // Join a specific trip room
+    socket.on('join-trip', ({ tripId, userId, userName }) => {
+      socket.join(`trip-${tripId}`);
+      socket.tripId = tripId;
+      socket.userId = userId;
+      socket.userName = userName;
+
+      try {
+        db.prepare('UPDATE location_sessions SET is_online = 1, last_updated = CURRENT_TIMESTAMP WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
+      } catch (err) {}
+
+      // Broadcast member joined
+      io.to(`trip-${tripId}`).emit('member-joined', {
+        userId,
+        userName,
+        timestamp: new Date()
+      });
+    });
+
+    // Handle live location & battery update
+    socket.on('location-update', (data) => {
+      const { tripId, userId, lat, lng, speed, batteryLevel, sharingActive } = data;
+      if (!tripId || !userId) return;
+
+      try {
+        // Upsert into location_sessions
+        db.prepare(`
+          INSERT INTO location_sessions (trip_id, user_id, lat, lng, speed, battery_level, is_online, sharing_active, last_updated)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(trip_id, user_id) DO UPDATE SET
+            lat = excluded.lat,
+            lng = excluded.lng,
+            speed = excluded.speed,
+            battery_level = excluded.battery_level,
+            is_online = 1,
+            sharing_active = excluded.sharing_active,
+            last_updated = CURRENT_TIMESTAMP
+        `).run(tripId, userId, lat, lng, speed || 0, batteryLevel || 100, sharingActive !== undefined ? (sharingActive ? 1 : 0) : 1);
+
+        // Broadcast to group room if sharing is active
+        if (sharingActive !== false) {
+          io.to(`trip-${tripId}`).emit('location-broadcast', {
+            userId,
+            lat,
+            lng,
+            speed,
+            batteryLevel,
+            lastUpdated: new Date()
+          });
+        }
+      } catch (err) {
+        console.error('Location update error:', err);
+      }
+    });
+
+    // Handle real-time chat message
+    socket.on('send-message', (data) => {
+      const { tripId, senderId, senderName, text, attachmentType, attachmentData } = data;
+      if (!tripId || !text) return;
+
+      const messageId = 'msg-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4);
+      try {
+        db.prepare(`
+          INSERT INTO messages (id, trip_id, sender_id, sender_name, text, attachment_type, attachment_data)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(messageId, tripId, senderId, senderName, text, attachmentType || null, attachmentData ? JSON.stringify(attachmentData) : null);
+
+        const savedMsg = {
+          id: messageId,
+          trip_id: tripId,
+          sender_id: senderId,
+          sender_name: senderName,
+          text,
+          attachment_type: attachmentType,
+          attachment_data: attachmentData,
+          created_at: new Date()
+        };
+
+        io.to(`trip-${tripId}`).emit('new-message', savedMsg);
+      } catch (err) {
+        console.error('Chat error:', err);
+      }
+    });
+
+    // Handle live poll creation & voting
+    socket.on('vote-poll', ({ pollId, tripId, userId, optionIndex }) => {
+      try {
+        db.prepare(`
+          INSERT INTO poll_responses (poll_id, user_id, option_index)
+          VALUES (?, ?, ?)
+          ON CONFLICT(poll_id, user_id) DO UPDATE SET option_index = excluded.option_index
+        `).run(pollId, userId, optionIndex);
+
+        // Fetch updated counts
+        const responses = db.prepare('SELECT option_index, COUNT(*) as count FROM poll_responses WHERE poll_id = ? GROUP BY option_index').all(pollId);
+
+        io.to(`trip-${tripId}`).emit('poll-updated', {
+          pollId,
+          responses
+        });
+      } catch (err) {
+        console.error('Poll vote error:', err);
+      }
+    });
+
+    // Handle SOS broadcast
+    socket.on('trigger-sos', ({ tripId, userId, userName, lat, lng }) => {
+      const sosId = 'sos-' + Date.now();
+      try {
+        db.prepare(`
+          INSERT INTO sos_events (id, trip_id, user_id, user_name, lat, lng, status)
+          VALUES (?, ?, ?, ?, ?, ?, 'active')
+        `).run(sosId, tripId, userId, userName, lat, lng);
+
+        io.to(`trip-${tripId}`).emit('sos-alert-received', {
+          sosId,
+          userId,
+          userName,
+          lat,
+          lng,
+          timestamp: new Date()
+        });
+      } catch (err) {
+        console.error('SOS socket error:', err);
+      }
+    });
+
+    socket.on('disconnect', () => {
+      if (socket.tripId && socket.userId) {
+        try {
+          db.prepare('UPDATE location_sessions SET is_online = 0 WHERE trip_id = ? AND user_id = ?').run(socket.tripId, socket.userId);
+          io.to(`trip-${socket.tripId}`).emit('member-offline', {
+            userId: socket.userId,
+            lastSeen: new Date()
+          });
+        } catch (err) {}
+      }
+    });
+  });
+}
+
+module.exports = setupSockets;

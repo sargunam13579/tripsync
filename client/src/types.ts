@@ -1,0 +1,154 @@
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  avatar: string;
+}
+
+export interface UserPreferences {
+  user_id?: string;
+  travel_mode: 'driving' | 'two_wheeler' | 'walking' | 'transit' | 'cycling';
+  avoid_tolls: boolean;
+  avoid_highways: boolean;
+  budget_tier: 'budget' | 'medium' | 'luxury';
+  dietary_preference: 'all' | 'vegetarian' | 'non_vegetarian' | 'vegan';
+  stay_preference: 'hotel' | 'resort' | 'hostel' | 'villa';
+  voice_name: string;
+  units: 'km' | 'mi';
+}
+
+export interface Trip {
+  id: string;
+  name: string;
+  start_location: string;
+  start_lat: number;
+  start_lng: number;
+  destination: string;
+  dest_lat: number;
+  dest_lng: number;
+  date_time: string;
+  description?: string;
+  trip_type: string;
+  max_members: number;
+  trip_code: string;
+  owner_id: string;
+  status: string;
+}
+
+export interface TripMember {
+  id: string;
+  name: string;
+  avatar: string;
+  role: 'admin' | 'member';
+  lat?: number;
+  lng?: number;
+  speed?: number;
+  battery_level?: number;
+  is_online?: boolean;
+  sharing_active?: boolean;
+  last_updated?: string;
+}
+
+export interface TripStop {
+  id: string;
+  trip_id: string;
+  stop_order: number;
+  name: string;
+  category: string;
+  lat: number;
+  lng: number;
+  address?: string;
+  scheduled_time?: string;
+  notes?: string;
+}
+
+export interface Place {
+  id: string;
+  name: string;
+  category: string;
+  subcategory?: string;
+  lat: number;
+  lng: number;
+  address?: string;
+  rating: number;
+  price_level: number;
+  opening_hours?: string;
+  phone?: string;
+  amenities: string[];
+  distanceKm?: number;
+}
+
+export interface MeetingPoint {
+  id: string;
+  name: string;
+  category: string;
+  lat: number;
+  lng: number;
+  rating: number;
+  amenities: string[];
+  totalDetourMins: number;
+  avgDetourMins: number;
+  score: number;
+  rationale: string[];
+  memberBreakdown: {
+    name: string;
+    distToMeetingPointKm: number;
+    timeToMeetingPointMins: number;
+    detourMins: number;
+  }[];
+}
+
+export interface Message {
+  id: string;
+  trip_id: string;
+  sender_id: string;
+  sender_name: string;
+  text: string;
+  attachment_type?: string;
+  attachment_data?: any;
+  created_at: string;
+}
+
+export interface Poll {
+  id: string;
+  trip_id: string;
+  creator_id: string;
+  creator_name: string;
+  question: string;
+  options: string[];
+  is_active: number;
+  responses?: { option_index: number; count: number }[];
+}
+
+export interface Expense {
+  id: string;
+  trip_id: string;
+  payer_id: string;
+  payer_name: string;
+  amount: number;
+  category: string;
+  description?: string;
+  created_at: string;
+}
+
+export interface Settlement {
+  from: string;
+  fromUserId: string;
+  to: string;
+  toUserId: string;
+  amount: number;
+}
+
+export interface EmergencyContact {
+  id: string;
+  name: string;
+  phone: string;
+  relationship: string;
+}
+
+export interface AIResponse {
+  intent: string;
+  response: string;
+  action: string;
+  data: any;
+}

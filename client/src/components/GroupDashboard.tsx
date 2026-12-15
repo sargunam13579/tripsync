@@ -1,0 +1,659 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Users,
+  Plus,
+  QrCode,
+  ScanLine,
+  Upload,
+  Share2,
+  MapPin,
+  Battery,
+  Wifi,
+  WifiOff,
+  BarChart3,
+  X,
+  Trash2
+} from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { Camera } from '@capacitor/camera';
+import { Share } from '@capacitor/share';
+import QRCode from 'qrcode';
+import { Html5Qrcode } from 'html5-qrcode';
+import { Trip, TripMember, MeetingPoint } from '../types';
+import { getDistanceKm } from '../utils/geo';
+
+interface GroupDashboardProps {
+  activeTrip: Trip | null;
+  userTrips?: (Trip & { role?: string; member_count?: number })[];
+  members: TripMember[];
+  meetingPoints: MeetingPoint[];
+  userLocation?: { lat: number; lng: number } | null;
+  onCreateTrip: (data: any) => void;
+  onJoinTrip: (code: string) => void;
+  onScannedInvite?: (rawText: string) => void;
+  onSelectTrip?: (tripId: string) => void;
+  onDeleteTrip?: (tripId: string) => void;
+  onAcceptMeetingPoint: (mp: MeetingPoint) => void;
+  onFindMeetingPoints?: () => void;
+  onOpenAnalytics?: () => void;
+  onOpenSOS?: () => void;
+}
+
+export const GroupDashboard: React.FC<GroupDashboardProps> = ({
+  activeTrip,
+  userTrips = [],
+  members,
+  meetingPoints,
+  userLocation,
+  onCreateTrip,
+  onJoinTrip,
+  onScannedInvite,
+  onSelectTrip,
+  onDeleteTrip,
+  onOpenAnalytics
+}) => {
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showJoinModal, setShowJoinModal] = useState(false);
+  const [showQRModal, setShowQRModal] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanError, setScanError] = useState('');
+  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const scannerHandledRef = useRef(false);
+  const scannerRegionId = 'tripsync-qr-reader';
+  const fileScannerRegionId = 'tripsync-qr-file-reader';
+
+  const [tripForm, setTripForm] = useState({
+    name: '',
+    startLocation: 'Chennai',
+    destination: 'Pondicherry',
+    dateTime: new Date().toISOString().slice(0, 16),
+    description: '',
+    tripType: 'road_trip',
+    maxMembers: 10
+  });
+
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+
+  const stopCameraScanner = async () => {
+    const active = scannerRef.current;
+    scannerRef.current = null;
+    if (active) {
+      try {
+        if (active.isScanning) {
+          await active.stop();
+        }
+      } catch {}
+      try {
+        active.clear();
+      } catch {}
+    }
+  };
+
+  const handleDecodedQr = async (decodedText: string) => {
+    if (scannerHandledRef.current) return;
+    scannerHandledRef.current = true;
+    await stopCameraScanner();
+    setIsScanning(false);
+    setScanError('');
+    setShowJoinModal(false);
+
+    if (onScannedInvite) {
+      onScannedInvite(decodedText);
+    } else {
+      onJoinTrip(decodedText);
+    }
+  };
+
+  const handleOpenScanner = async () => {
+    setScanError('');
+    scannerHandledRef.current = false;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const perm = await Camera.requestPermissions({ permissions: ['camera'] });
+        if (perm.camera === 'denied') {
+          setScanError('Camera permission denied. Allow camera in Settings or upload a QR image.');
+          return;
+        }
+      } catch {}
+    }
+    setIsScanning(true);
+  };
+
+  const handleScanImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setScanError('');
+    try {
+      const fileScanner = new Html5Qrcode(fileScannerRegionId, false);
+      const decoded = await fileScanner.scanFile(file, false);
+      try {
+        fileScanner.clear();
+      } catch {}
+      await handleDecodedQr(decoded);
+    } catch {
+      setScanError('Could not read a TripSync QR code from that image.');
+    }
+  };
+
+  useEffect(() => {
+    if (!showJoinModal || !isScanning) {
+      stopCameraScanner();
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (cancelled) return;
+      try {
+        const scanner = new Html5Qrcode(scannerRegionId, false);
+        scannerRef.current = scanner;
+        await scanner.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 210, height: 210 } },
+          (decodedText) => {
+            handleDecodedQr(decodedText);
+          },
+          () => {}
+        );
+      } catch (err: any) {
+        if (!cancelled) {
+          setScanError(
+            err?.message || 'Unable to start camera scanner. Try uploading a QR screenshot below.'
+          );
+          setIsScanning(false);
+        }
+      }
+    }, 120);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      stopCameraScanner();
+    };
+  }, [showJoinModal, isScanning]);
+
+  const getTripDeepLink = (trip: Trip) => {
+    const params = new URLSearchParams({
+      code: trip.trip_code,
+      name: trip.name,
+      start: trip.start_location || '',
+      dest: trip.destination || '',
+      dlat: String(trip.dest_lat || 11.9416),
+      dlng: String(trip.dest_lng || 79.8083)
+    });
+    return `tripsync://join?${params.toString()}`;
+  };
+
+  const getTripWebUrl = (trip: Trip) => {
+    const base =
+      typeof window !== 'undefined' &&
+      window.location.origin.startsWith('http') &&
+      !window.location.origin.includes('localhost')
+        ? window.location.origin
+        : 'https://tripsync-pro.onrender.com';
+    const params = new URLSearchParams({
+      join: trip.trip_code,
+      name: trip.name,
+      start: trip.start_location || '',
+      dest: trip.destination || '',
+      dlat: String(trip.dest_lat || 11.9416),
+      dlng: String(trip.dest_lng || 79.8083)
+    });
+    return `${base}/?${params.toString()}`;
+  };
+
+  useEffect(() => {
+    if (showQRModal && activeTrip?.trip_code) {
+      const deepLink = getTripDeepLink(activeTrip);
+      QRCode.toDataURL(deepLink, { width: 260, margin: 2 })
+        .then(setQrDataUrl)
+        .catch(() => setQrDataUrl(''));
+    }
+  }, [showQRModal, activeTrip?.trip_code, activeTrip?.name]);
+
+  const handleShareTrip = async () => {
+    if (!activeTrip) return;
+    const deepLink = getTripDeepLink(activeTrip);
+    const webUrl = getTripWebUrl(activeTrip);
+    const shareMessage = `Join my TripSync group trip "${activeTrip.name}" (${activeTrip.start_location} -> ${activeTrip.destination})!\n\nOpen in TripSync App: ${deepLink}\nWeb Link: ${webUrl}\nTrip Code: ${activeTrip.trip_code}`;
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await Share.share({
+          title: `Join ${activeTrip.name} on TripSync`,
+          text: shareMessage,
+          dialogTitle: 'Share Trip Invite'
+        });
+      } catch (err: any) {
+        if (err?.message && !String(err.message).toLowerCase().includes('cancel')) {
+          try {
+            await navigator.clipboard.writeText(shareMessage);
+            alert('Trip invite copied!');
+          } catch {}
+        }
+      }
+      return;
+    }
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `Join ${activeTrip.name} on TripSync`,
+          text: shareMessage,
+          url: webUrl
+        });
+        return;
+      } catch {}
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareMessage);
+      alert('Trip invite link copied! Paste in WhatsApp, Instagram, or Messages to share.');
+    } catch {}
+  };
+
+  const getMemberDistanceInfo = (member: TripMember) => {
+    if (!userLocation || member.lat == null || member.lng == null) {
+      return { distLabel: 'GPS waiting', etaLabel: 'Live sync' };
+    }
+    const dist = Math.round(getDistanceKm(userLocation.lat, userLocation.lng, member.lat, member.lng) * 10) / 10;
+    const eta = Math.max(1, Math.round((dist / 45) * 60));
+    return { distLabel: `${dist} km away`, etaLabel: `ETA: ${eta} mins` };
+  };
+
+  return (
+    <div className="p-4 max-w-5xl mx-auto space-y-6">
+      {/* Saved / Joined Trips Switcher + Quick Create/Join */}
+      {(userTrips.length > 0 || activeTrip) && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
+          <button
+            onClick={() => setShowCreateModal(true)}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap bg-indigo-600 hover:bg-indigo-500 text-white flex items-center gap-1 shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" /> New
+          </button>
+          <button
+            onClick={() => setShowJoinModal(true)}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-700 flex items-center gap-1 shrink-0"
+          >
+            <QrCode className="w-3.5 h-3.5" /> Join
+          </button>
+          {userTrips.map((t) => {
+            const isCurrent = activeTrip?.id === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => onSelectTrip?.(t.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border transition-all shrink-0 ${
+                  isCurrent
+                    ? 'bg-indigo-600 text-white border-indigo-400 shadow'
+                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
+                }`}
+              >
+                {t.name} <span className="font-mono opacity-75">({t.trip_code})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Active Trip Info & Sharing Controls */}
+      {activeTrip ? (
+        <div className="space-y-6">
+          {/* Main Trip Card */}
+          <div className="bg-slate-900/90 border border-slate-800 p-5 rounded-2xl shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-bold tracking-wider uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
+                  {(activeTrip.trip_type || 'road_trip').replace('_', ' ')}
+                </span>
+                <h3 className="text-2xl font-black text-white mt-2">{activeTrip.name}</h3>
+                <p className="text-xs text-slate-400 mt-1 flex items-center gap-1 flex-wrap">
+                  <MapPin className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>{activeTrip.start_location}</span> ➔{' '}
+                  <span className="text-emerald-400 font-semibold">{activeTrip.destination}</span>
+                </p>
+                {onOpenAnalytics && (
+                  <button
+                    onClick={onOpenAnalytics}
+                    className="mt-2.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" /> View Trip Analytics
+                  </button>
+                )}
+              </div>
+
+              {/* Trip Share Code */}
+              <div className="flex flex-col items-end gap-2 shrink-0">
+                <div className="bg-slate-800 border border-slate-700 px-3 py-1.5 rounded-xl text-center">
+                  <span className="text-[10px] text-slate-400 block font-medium">TRIP CODE</span>
+                  <span className="font-mono text-base font-black text-indigo-400">{activeTrip.trip_code}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setShowQRModal(true)}
+                    className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700"
+                    title="Show Join QR Code"
+                  >
+                    <QrCode className="w-4 h-4 text-emerald-400" />
+                  </button>
+                  <button
+                    onClick={handleShareTrip}
+                    className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700"
+                    title="Share Trip Link"
+                  >
+                    <Share2 className="w-4 h-4 text-indigo-400" />
+                  </button>
+                  {onDeleteTrip && (
+                    <button
+                      onClick={() => onDeleteTrip(activeTrip.id)}
+                      className="p-2 bg-rose-600/20 hover:bg-rose-600 text-rose-400 hover:text-white rounded-lg border border-rose-500/40 transition-colors"
+                      title="Delete Trip"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Group Members List */}
+            <div>
+              <h4 className="text-sm font-bold text-slate-200 mb-3 flex items-center justify-between">
+                <span>Group Members ({members.length})</span>
+                <span className="text-xs text-slate-400 font-normal">Independent navigation supported</span>
+              </h4>
+
+              {members.length === 0 ? (
+                <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl p-4 text-center text-xs text-slate-400">
+                  No members joined yet. Share your Trip Code or QR to invite friends!
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {members.map((member) => {
+                    const { distLabel, etaLabel } = getMemberDistanceInfo(member);
+                    return (
+                      <div
+                        key={member.id}
+                        className="bg-slate-800/80 border border-slate-700/70 p-3 rounded-xl flex items-center justify-between"
+                      >
+                        <div className="flex items-center gap-3">
+                          <img src={member.avatar} alt={member.name} className="w-10 h-10 rounded-full bg-slate-700" />
+                          <div>
+                            <h5 className="text-sm font-bold text-white flex items-center gap-1">
+                              {member.name}
+                              {member.role === 'admin' && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-400 font-bold border border-indigo-500/30">
+                                  ADMIN
+                                </span>
+                              )}
+                            </h5>
+                            <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
+                              <span className="flex items-center gap-1">
+                                <Battery className="w-3 h-3 text-indigo-400" /> {member.battery_level ?? 95}%
+                              </span>
+                              <span>•</span>
+                              <span className="flex items-center gap-1">
+                                {member.is_online ? (
+                                  <Wifi className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <WifiOff className="w-3 h-3 text-rose-400" />
+                                )}
+                                {member.is_online ? 'Online' : 'Offline'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <span className="text-xs font-bold text-emerald-400 block">{distLabel}</span>
+                          <span className="text-[10px] text-slate-400">{etaLabel}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-slate-900/90 border border-slate-800 p-12 rounded-2xl text-center space-y-4">
+          <Users className="w-12 h-12 text-indigo-500 mx-auto animate-bounce" />
+          <h3 className="text-xl font-bold text-white">No Active Trip Selected</h3>
+          <p className="text-sm text-slate-400 max-w-md mx-auto">
+            Create a new group trip or join an existing trip using a trip code shared by your friend.
+          </p>
+          <div className="flex justify-center gap-3 pt-2">
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm rounded-xl shadow-lg"
+            >
+              Create Trip
+            </button>
+            <button
+              onClick={() => setShowJoinModal(true)}
+              className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm rounded-xl border border-slate-700"
+            >
+              Join Trip
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* QR Invite Modal */}
+      {showQRModal && activeTrip && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-sm text-center space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">Scan QR to Join Trip</h3>
+              <button onClick={() => setShowQRModal(false)} className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {qrDataUrl && (
+              <img src={qrDataUrl} alt="Trip Join QR Code" className="mx-auto rounded-xl border-4 border-white shadow-xl" />
+            )}
+            <div>
+              <p className="text-xs text-slate-400">Scan to open TripSync & join automatically, or enter code:</p>
+              <p className="text-xl font-mono font-black text-indigo-400 mt-1">{activeTrip.trip_code}</p>
+            </div>
+            <button
+              onClick={handleShareTrip}
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5"
+            >
+              <Share2 className="w-4 h-4" /> Share to WhatsApp / Instagram / Others
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Create Trip Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-md space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-white">Create New Group Trip</h3>
+              <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Trip Name</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Pondicherry Weekend Coastal Run"
+                  value={tripForm.name}
+                  onChange={(e) => setTripForm({ ...tripForm, name: e.target.value })}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-sm text-white focus:outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Start Location</label>
+                  <input
+                    type="text"
+                    value={tripForm.startLocation}
+                    onChange={(e) => setTripForm({ ...tripForm, startLocation: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Destination</label>
+                  <input
+                    type="text"
+                    value={tripForm.destination}
+                    onChange={(e) => setTripForm({ ...tripForm, destination: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-sm text-white"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={() => setShowCreateModal(false)} className="px-4 py-2 bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold">
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  if (!tripForm.name.trim()) return;
+                  onCreateTrip(tripForm);
+                  setShowCreateModal(false);
+                }}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-lg"
+              >
+                Create Trip
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Join Trip Modal */}
+      {showJoinModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-sm space-y-4">
+            <div id={fileScannerRegionId} className="hidden" />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleScanImageFile}
+              className="hidden"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-lg font-bold text-white">Join Group Trip</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isScanning) {
+                    setIsScanning(false);
+                  } else {
+                    handleOpenScanner();
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors ${
+                  isScanning
+                    ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                    : 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-500/40'
+                }`}
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                <span>{isScanning ? 'Type Code' : 'Scan'}</span>
+              </button>
+            </div>
+
+            {isScanning ? (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-400">
+                  Point your camera at a friend&apos;s TripSync QR code to accept the group trip.
+                </p>
+                <div
+                  id={scannerRegionId}
+                  className="w-full min-h-[230px] rounded-xl overflow-hidden bg-black border border-slate-700"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> Scan QR Image
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsScanning(false);
+                      setShowJoinModal(false);
+                    }}
+                    className="px-4 py-2 bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <p className="text-xs text-slate-400">
+                  Enter the trip code shared by the trip admin, or tap <strong className="text-emerald-400">Scan</strong> above.
+                </p>
+                <input
+                  type="text"
+                  placeholder="TRIP-XXXX"
+                  value={joinCodeInput}
+                  onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-center text-lg font-mono font-bold text-indigo-400 tracking-wider focus:outline-none"
+                />
+                {scanError && (
+                  <div className="bg-rose-950/60 border border-rose-500/40 rounded-xl p-2.5 text-[11px] text-rose-300 space-y-2">
+                    <p>{scanError}</p>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-lg font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" /> Pick QR Image Instead
+                    </button>
+                  </div>
+                )}
+                <div className="flex justify-between items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-xl text-xs font-semibold flex items-center gap-1 border border-slate-700"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> QR Image
+                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => {
+                        setScanError('');
+                        setShowJoinModal(false);
+                      }}
+                      className="px-4 py-2 bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (!joinCodeInput.trim()) return;
+                        onJoinTrip(joinCodeInput);
+                        setShowJoinModal(false);
+                      }}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-lg"
+                    >
+                      Join Trip
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
