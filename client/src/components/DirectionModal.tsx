@@ -8,10 +8,10 @@ import {
   Loader2,
   Car,
   Bike,
-  Bus,
-  Footprints
+  Footprints,
+  Navigation,
+  X
 } from 'lucide-react';
-import { Place } from '../types';
 
 interface DirectionModalProps {
   isOpen: boolean;
@@ -19,9 +19,11 @@ interface DirectionModalProps {
   travelMode: 'driving' | 'two_wheeler' | 'walking';
   onTravelModeChange: (mode: 'driving' | 'two_wheeler' | 'walking') => void;
   searchHistory: { name: string; address: string; lat: number; lng: number }[];
-  places?: Place[];
-  initialDestination?: string;
-  onSelectPlace: (place: { name: string; lat: number; lng: number; address?: string }) => void;
+  onClearHistory?: () => void;
+  onSelectRoute: (
+    destination: { name: string; lat: number; lng: number; address?: string },
+    origin?: { name: string; lat: number; lng: number } | null
+  ) => void;
 }
 
 export const DirectionModal: React.FC<DirectionModalProps> = ({
@@ -30,26 +32,28 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
   travelMode,
   onTravelModeChange,
   searchHistory,
-  places = [],
-  initialDestination = '',
-  onSelectPlace
+  onClearHistory,
+  onSelectRoute
 }) => {
-  const [directionOriginInput, setDirectionOriginInput] = useState('Your location');
-  const [directionDestinationInput, setDirectionDestinationInput] = useState(initialDestination);
-  const [directionSearchLiveResults, setDirectionSearchLiveResults] = useState<any[]>([]);
-  const [isDirectionSearching, setIsDirectionSearching] = useState(false);
+  const [originInput, setOriginInput] = useState('');
+  const [destinationInput, setDestinationInput] = useState('');
+  const [liveResults, setLiveResults] = useState<any[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
 
   useEffect(() => {
-    setDirectionDestinationInput(initialDestination);
-  }, [initialDestination]);
+    if (isOpen) {
+      setOriginInput('');
+      setDestinationInput('');
+      setLiveResults([]);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  // Unified Multi-Tier Geocode Search Algorithm
-  const fetchGeocodeMultiTier = async (queryText: string) => {
+  const fetchGeocode = async (queryText: string) => {
     if (!queryText || !queryText.trim()) return [];
-
-    let cleanedQuery = queryText.trim()
+    const cleaned = queryText
+      .trim()
       .replace(/\bstaion\b/gi, 'station')
       .replace(/\brailwy\b/gi, 'railway')
       .replace(/\barport\b/gi, 'airport')
@@ -58,198 +62,219 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
 
     const tryFetch = async (q: string) => {
       try {
-        const response = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=5`
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=6`
         );
-        const data = await response.json();
+        const data = await res.json();
         return Array.isArray(data) ? data : [];
-      } catch (err) {
+      } catch {
         return [];
       }
     };
 
-    // Tier 1: Cleaned query search
-    let data = await tryFetch(cleanedQuery);
-
-    // Tier 2: First two words if multi-word
-    if (data.length === 0 && cleanedQuery.split(' ').length > 1) {
-      const primaryWords = cleanedQuery.split(' ').slice(0, 2).join(' ');
-      data = await tryFetch(primaryWords);
+    let data = await tryFetch(cleaned);
+    if (data.length === 0 && cleaned.split(' ').length > 1) {
+      data = await tryFetch(cleaned.split(' ').slice(0, 2).join(' '));
     }
-
-    // Tier 3: Local places array search
-    if (data.length === 0) {
-      const localMatches = places.filter(p =>
-        p.name.toLowerCase().includes(cleanedQuery.toLowerCase()) ||
-        (p.address && p.address.toLowerCase().includes(cleanedQuery.toLowerCase()))
-      );
-      if (localMatches.length > 0) {
-        data = localMatches.map(m => ({
-          lat: m.lat,
-          lon: m.lng,
-          display_name: `${m.name}, ${m.address}`
-        }));
-      }
-    }
-
-    // Do not substitute an unrelated fallback location.
-    // Returning no result is safer than routing the user to the wrong place.
     return data;
   };
 
-  const handleDirectionDestinationChange = async (val: string) => {
-    setDirectionDestinationInput(val);
+  const handleDestinationChange = async (val: string) => {
+    setDestinationInput(val);
     if (!val.trim()) {
-      setDirectionSearchLiveResults([]);
+      setLiveResults([]);
       return;
     }
-    setIsDirectionSearching(true);
+    setIsSearching(true);
     try {
-      const data = await fetchGeocodeMultiTier(val);
-      setDirectionSearchLiveResults(data);
-    } catch (err) {
-      setDirectionSearchLiveResults([]);
+      const data = await fetchGeocode(val);
+      setLiveResults(data);
+    } catch {
+      setLiveResults([]);
     } finally {
-      setIsDirectionSearching(false);
+      setIsSearching(false);
     }
   };
 
-  const handleSelectPlaceItem = (place: { name: string; lat: number; lng: number; address?: string }) => {
-    onSelectPlace(place);
-    onClose();
+  const resolveOptionalOrigin = async (): Promise<{ name: string; lat: number; lng: number } | null> => {
+    const cleanOrigin = originInput.trim();
+    if (!cleanOrigin) return null;
+    const matches = await fetchGeocode(cleanOrigin);
+    if (matches.length > 0) {
+      return {
+        name: matches[0].display_name || cleanOrigin,
+        lat: parseFloat(matches[0].lat),
+        lng: parseFloat(matches[0].lon)
+      };
+    }
+    return null;
   };
 
-  const handleDirectionSubmit = async (e?: React.FormEvent | React.KeyboardEvent) => {
-    if (e) e.preventDefault();
-    const query = directionDestinationInput.trim();
+  const selectDestination = async (place: { name: string; lat: number; lng: number; address?: string }) => {
+    setIsSearching(true);
+    try {
+      const customOrigin = await resolveOptionalOrigin();
+      onSelectRoute(place, customOrigin);
+      onClose();
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const query = destinationInput.trim();
     if (!query) return;
 
-    setIsDirectionSearching(true);
-
+    setIsSearching(true);
     try {
-      // Always resolve the exact text currently in the destination box.
-      // This avoids using stale/empty live results when Enter is pressed quickly.
-      const data = await fetchGeocodeMultiTier(query);
+      const data = await fetchGeocode(query);
       const top = data[0];
-
       if (!top) {
-        setDirectionSearchLiveResults([]);
+        setLiveResults([]);
         return;
       }
-
-      handleSelectPlaceItem({
+      await selectDestination({
         name: top.display_name || query,
         address: top.display_name || query,
         lat: parseFloat(top.lat),
         lng: parseFloat(top.lon)
       });
-    } catch (err) {
-      setDirectionSearchLiveResults([]);
     } finally {
-      setIsDirectionSearching(false);
+      setIsSearching(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-white text-slate-900 flex flex-col animate-in fade-in duration-200 overflow-hidden">
-      {/* Top Inputs Section */}
-      <div className="p-4 bg-white border-b border-slate-200 shadow-xs flex flex-col gap-3">
-        {/* Top Bar with Back Arrow */}
-        <div className="flex items-center gap-2">
-          <button
-            onClick={onClose}
-            className="p-2 hover:bg-slate-100 rounded-full text-slate-700 transition-colors"
-            title="Back to map"
-          >
-            <ArrowLeft className="w-6 h-6" />
-          </button>
-
-          {/* Origin & Destination Inputs Box */}
-          <form onSubmit={handleDirectionSubmit} className="flex-1 flex items-center gap-3 bg-slate-50 border border-slate-200 rounded-2xl p-2.5">
-            {/* Left indicators column */}
-            <div className="flex flex-col items-center justify-center py-1">
-              <div className="w-3 h-3 rounded-full bg-blue-600 border-2 border-white shadow-xs shrink-0" />
-              <div className="border-l-2 border-dotted border-slate-300 h-6 my-0.5 ml-[0.5px]" />
-              <MapPin className="w-4 h-4 text-rose-500 shrink-0" />
+    <div className="fixed inset-0 z-50 bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
+      {/* Sleek Dark Route Planner Header */}
+      <div className="p-3.5 bg-slate-900/95 border-b border-slate-800 shadow-xl space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors"
+              title="Back to map"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div>
+              <h2 className="text-sm font-extrabold text-white tracking-tight">Route Directions</h2>
+              <p className="text-[11px] text-slate-400">Enter destination to preview route on map</p>
             </div>
-
-            {/* Center Inputs column */}
-            <div className="flex-1 flex flex-col gap-2">
-              <input
-                type="text"
-                value={directionOriginInput}
-                onChange={(e) => setDirectionOriginInput(e.target.value)}
-                className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-medium text-blue-600 focus:outline-none focus:border-blue-500 shadow-xs"
-                placeholder="Your location"
-              />
-              <input
-                type="text"
-                value={directionDestinationInput}
-                onChange={(e) => handleDirectionDestinationChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleDirectionSubmit(e);
-                  }
-                }}
-                autoFocus
-                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:border-cyan-600 shadow-xs"
-                placeholder="Choose destination"
-              />
-            </div>
-
-            {/* Right controls: Swap & Route button */}
-            <div className="flex items-center gap-1 shrink-0 ml-1">
-              <button
-                type="button"
-                onClick={() => {
-                  const temp = directionOriginInput;
-                  setDirectionOriginInput(directionDestinationInput || 'Your location');
-                  setDirectionDestinationInput(temp === 'Your location' ? '' : temp);
-                }}
-                className="p-2 text-slate-600 hover:bg-slate-200 rounded-full transition-colors"
-                title="Swap origin and destination"
-              >
-                <ArrowUpDown className="w-5 h-5" />
-              </button>
-              <button
-                type="submit"
-                className="px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-md transition-all active:scale-95"
-                title="Search and show direction route on map"
-              >
-                {isDirectionSearching ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <>
-                    <Search className="w-3.5 h-3.5" />
-                    <span>Route</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </form>
+          </div>
         </div>
 
-        {/* Travel Mode Pills Row */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-1 pl-12">
+        {/* Origin & Destination Card */}
+        <form
+          onSubmit={handleSubmit}
+          className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3 flex items-center gap-3 shadow-inner"
+        >
+          {/* Timeline Dots */}
+          <div className="flex flex-col items-center justify-center py-1 shrink-0">
+            <div className="w-3 h-3 rounded-full bg-indigo-500 ring-4 ring-indigo-500/20" />
+            <div className="border-l-2 border-dotted border-slate-600 h-7 my-1" />
+            <MapPin className="w-4 h-4 text-emerald-400" />
+          </div>
+
+          {/* Clean Inputs (No default values) */}
+          <div className="flex-1 flex flex-col gap-2 min-w-0">
+            <div className="relative flex items-center">
+              <input
+                type="text"
+                value={originInput}
+                onChange={(e) => setOriginInput(e.target.value)}
+                placeholder="Start location (optional • uses GPS)"
+                className="w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-3 pr-8 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              />
+              {originInput && (
+                <button
+                  type="button"
+                  onClick={() => setOriginInput('')}
+                  className="absolute right-2 text-slate-400 hover:text-white p-0.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="relative flex items-center">
+              <input
+                type="text"
+                value={destinationInput}
+                onChange={(e) => handleDestinationChange(e.target.value)}
+                autoFocus
+                placeholder="Choose destination"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-3 pr-8 py-2 text-xs font-semibold text-white placeholder-slate-400 focus:outline-none focus:border-cyan-500"
+              />
+              {destinationInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDestinationInput('');
+                    setLiveResults([]);
+                  }}
+                  className="absolute right-2 text-slate-400 hover:text-white p-0.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Swap & Route Button */}
+          <div className="flex flex-col gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const prevOrigin = originInput;
+                setOriginInput(destinationInput);
+                setDestinationInput(prevOrigin);
+              }}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors flex items-center justify-center"
+              title="Swap start and destination"
+            >
+              <ArrowUpDown className="w-4 h-4" />
+            </button>
+            <button
+              type="submit"
+              disabled={!destinationInput.trim() || isSearching}
+              className="px-3 py-2 bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 disabled:opacity-40 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1 shadow-lg shadow-cyan-500/20"
+            >
+              {isSearching ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <>
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Go</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+
+        {/* Travel Mode Pills */}
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
           {[
-            { id: 'driving', label: 'Driving', icon: Car },
-            { id: 'two_wheeler', label: '2-Wheeler', icon: Bike },
-            { id: 'transit', label: 'Transit', icon: Bus },
-            { id: 'walking', label: 'Walking', icon: Footprints }
-          ].map(m => {
+            { id: 'driving', label: 'Car', icon: Car },
+            { id: 'two_wheeler', label: 'Bike', icon: Bike },
+            { id: 'walking', label: 'Walk', icon: Footprints }
+          ].map((m) => {
             const ModeIcon = m.icon;
-            const isSelected = travelMode === (m.id === 'transit' ? 'driving' : m.id);
+            const isSelected = travelMode === m.id;
             return (
               <button
                 key={m.id}
-                onClick={() => onTravelModeChange((m.id === 'transit' ? 'driving' : m.id) as any)}
-                className={`px-4 py-2 rounded-full text-xs font-bold flex items-center gap-2 transition-all border ${isSelected
-                  ? 'bg-cyan-100 text-cyan-900 border-cyan-300 shadow-xs'
-                  : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
-                  }`}
+                type="button"
+                onClick={() => onTravelModeChange(m.id as any)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 border transition-all shrink-0 ${
+                  isSelected
+                    ? 'bg-indigo-600 text-white border-indigo-400 shadow-md shadow-indigo-600/30'
+                    : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                }`}
               >
-                <ModeIcon className="w-4 h-4" />
+                <ModeIcon className="w-3.5 h-3.5" />
                 <span>{m.label}</span>
               </button>
             );
@@ -257,76 +282,91 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
         </div>
       </div>
 
-      {/* List Section: Live Search Results OR User Search History */}
-      <div className="flex-1 overflow-y-auto p-4 bg-white space-y-1">
-        {isDirectionSearching && (
-          <div className="flex items-center justify-center p-6 text-slate-500 text-xs gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-cyan-600" /> Searching places...
+      {/* Search Results or Clean Recent List */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-2">
+        {isSearching && (
+          <div className="flex items-center justify-center p-6 text-slate-400 text-xs gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-cyan-400" /> Searching locations...
           </div>
         )}
 
-        {/* Live Search Results */}
-        {directionSearchLiveResults.length > 0 && (
-          <div className="space-y-1">
-            <span className="text-[11px] font-bold text-slate-400 px-2 uppercase tracking-wider">Search Results</span>
-            {directionSearchLiveResults.map((item, idx) => (
+        {liveResults.length > 0 && (
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-bold text-slate-400 px-1 uppercase tracking-wider block">
+              Matching Places
+            </span>
+            {liveResults.map((item, idx) => (
               <button
                 key={idx}
-                onClick={() => handleSelectPlaceItem({
-                  name: item.display_name,
-                  address: item.display_name,
-                  lat: parseFloat(item.lat),
-                  lng: parseFloat(item.lon)
-                })}
-                className="w-full text-left p-3 hover:bg-slate-100 rounded-xl text-xs sm:text-sm text-slate-800 flex items-start gap-3 transition-colors border-b border-slate-100"
+                onClick={() =>
+                  selectDestination({
+                    name: item.display_name,
+                    address: item.display_name,
+                    lat: parseFloat(item.lat),
+                    lng: parseFloat(item.lon)
+                  })
+                }
+                className="w-full text-left p-3 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-2xl flex items-start gap-3 transition-colors"
               >
-                <div className="w-9 h-9 rounded-full bg-cyan-50 flex items-center justify-center text-cyan-600 shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
                   <MapPin className="w-4 h-4" />
                 </div>
-                <div>
-                  <strong className="block font-semibold text-slate-900 line-clamp-1">{item.display_name.split(',')[0]}</strong>
-                  <span className="text-xs text-slate-500 line-clamp-1 mt-0.5">{item.display_name}</span>
+                <div className="min-w-0">
+                  <strong className="block text-xs font-bold text-white truncate">
+                    {item.display_name.split(',')[0]}
+                  </strong>
+                  <span className="text-[11px] text-slate-400 line-clamp-1 mt-0.5 block">
+                    {item.display_name}
+                  </span>
                 </div>
               </button>
             ))}
           </div>
         )}
 
-        {/* User Search History List (Only actual user searches) */}
-        {directionSearchLiveResults.length === 0 && !isDirectionSearching && (
+        {liveResults.length === 0 && !isSearching && (
           <>
             {searchHistory.length > 0 ? (
-              <div className="space-y-1">
-                <span className="text-[11px] font-bold text-slate-400 px-2 uppercase tracking-wider">Recent Searches</span>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    Recent Searches
+                  </span>
+                  {onClearHistory && (
+                    <button
+                      type="button"
+                      onClick={onClearHistory}
+                      className="text-[11px] font-semibold text-rose-400 hover:text-rose-300"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
                 {searchHistory.map((place, idx) => (
                   <button
                     key={idx}
-                    onClick={() => handleSelectPlaceItem(place)}
-                    className="w-full text-left p-3 hover:bg-slate-100 rounded-xl flex items-start gap-3.5 transition-colors border-b border-slate-100"
+                    onClick={() => selectDestination(place)}
+                    className="w-full text-left p-3 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-2xl flex items-start gap-3 transition-colors"
                   >
-                    <div className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 shrink-0 mt-0.5">
-                      <Clock className="w-4 h-4 text-slate-600" />
+                    <div className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center text-indigo-400 shrink-0">
+                      <Clock className="w-4 h-4" />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <h4 className="text-sm sm:text-base font-semibold text-slate-800 truncate">{place.name}</h4>
-                      <p className="text-xs text-slate-500 truncate mt-0.5">{place.address}</p>
+                      <h4 className="text-xs font-bold text-white truncate">{place.name}</h4>
+                      <p className="text-[11px] text-slate-400 truncate mt-0.5">{place.address}</p>
                     </div>
                   </button>
                 ))}
-                {searchHistory.length > 3 && (
-                  <button
-                    type="button"
-                    className="w-full py-3 text-center text-xs sm:text-sm font-bold text-teal-700 hover:text-teal-800 transition-colors mt-2"
-                  >
-                    More from recent history
-                  </button>
-                )}
               </div>
             ) : (
-              <div className="p-8 text-center text-slate-400">
-                <Clock className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-                <p className="text-sm font-semibold text-slate-600">No recent search history</p>
-                <p className="text-xs text-slate-400 mt-1">Search a location above to get directions and store it in your history</p>
+              <div className="p-10 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mx-auto text-cyan-400">
+                  <Navigation className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-bold text-slate-200">Where do you want to go?</p>
+                <p className="text-xs text-slate-400">
+                  Type a destination above to calculate live distance, ETA &amp; route on the map.
+                </p>
               </div>
             )}
           </>

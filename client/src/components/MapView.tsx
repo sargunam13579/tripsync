@@ -689,14 +689,8 @@ export const MapView: React.FC<MapViewProps> = ({
 
           {/* Directions Button */}
           <button
-            onClick={() => {
-              if (searchedLocation) {
-                setRouteDestination(searchedLocation);
-              } else {
-                setShowDirectionModal(true);
-              }
-            }}
-            className="w-11 h-11 bg-[#00838f] hover:bg-[#0097a7] text-white rounded-full shadow-2xl flex items-center justify-center transition-all duration-200 active:scale-90 group border border-cyan-400/30"
+            onClick={() => setShowDirectionModal(true)}
+            className="w-12 h-12 bg-gradient-to-tr from-cyan-600 via-teal-500 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-2xl shadow-2xl shadow-cyan-500/30 flex items-center justify-center transition-all duration-200 active:scale-90 group border border-cyan-300/40"
             title="Get Directions"
           >
             <CornerUpRight className="w-5 h-5 group-hover:scale-110 transition-transform" />
@@ -1027,30 +1021,21 @@ export const MapView: React.FC<MapViewProps> = ({
         travelMode={travelMode}
         onTravelModeChange={setTravelMode}
         searchHistory={searchHistory}
-        places={places}
-        initialDestination={searchQuery || (searchedLocation ? searchedLocation.name : '')}
-        onSelectPlace={async (place) => {
-          let lat = place.lat;
-          let lng = place.lng;
-          let name = place.name;
-
-          if (lat === 0 && lng === 0) {
-            try {
-              const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(name)}&limit=5`);
-              const data = await res.json();
-              if (Array.isArray(data) && data.length > 0) {
-                lat = parseFloat(data[0].lat);
-                lng = parseFloat(data[0].lon);
-                name = data[0].display_name || name;
-              }
-            } catch (err) { }
+        onClearHistory={() => {
+          setSearchHistory([]);
+          try {
+            localStorage.removeItem('tripsync_search_history');
+          } catch {}
+        }}
+        onSelectRoute={async (place, customOrigin) => {
+          if (customOrigin) {
+            onUpdateUserLocation?.({ lat: customOrigin.lat, lng: customOrigin.lng });
           }
-
-          const loc = { lat, lng, name };
+          const loc = { lat: place.lat, lng: place.lng, name: place.name };
           setSearchedLocation(loc);
           setRouteDestination(loc);
-          setSearchQuery(name);
-          addToSearchHistory({ name: name, address: place.address || name, lat: loc.lat, lng: loc.lng });
+          setSearchQuery(place.name);
+          addToSearchHistory({ name: place.name, address: place.address || place.name, lat: loc.lat, lng: loc.lng });
           onSelectPlaceToNavigate?.(loc);
         }}
       />
