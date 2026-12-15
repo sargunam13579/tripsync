@@ -12,7 +12,8 @@ import {
   WifiOff,
   BarChart3,
   X,
-  Trash2
+  Trash2,
+  RefreshCw
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -26,6 +27,7 @@ interface GroupDashboardProps {
   activeTrip: Trip | null;
   userTrips?: (Trip & { role?: string; member_count?: number })[];
   members: TripMember[];
+  currentUserId?: string;
   meetingPoints: MeetingPoint[];
   userLocation?: { lat: number; lng: number } | null;
   onCreateTrip: (data: any) => void;
@@ -33,6 +35,7 @@ interface GroupDashboardProps {
   onScannedInvite?: (rawText: string) => void;
   onSelectTrip?: (tripId: string) => void;
   onDeleteTrip?: (tripId: string) => void;
+  onRefreshTrip?: () => void;
   onAcceptMeetingPoint: (mp: MeetingPoint) => void;
   onFindMeetingPoints?: () => void;
   onOpenAnalytics?: () => void;
@@ -43,6 +46,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   activeTrip,
   userTrips = [],
   members,
+  currentUserId,
   meetingPoints,
   userLocation,
   onCreateTrip,
@@ -50,6 +54,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onScannedInvite,
   onSelectTrip,
   onDeleteTrip,
+  onRefreshTrip,
   onOpenAnalytics
 }) => {
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -256,8 +261,23 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   };
 
   const getMemberDistanceInfo = (member: TripMember) => {
-    if (!userLocation || member.lat == null || member.lng == null) {
-      return { distLabel: 'GPS waiting', etaLabel: 'Live sync' };
+    if (member.lat == null || member.lng == null) {
+      return {
+        distLabel: 'GPS waiting',
+        etaLabel: member.id === currentUserId ? 'Turn on GPS' : 'Location pending'
+      };
+    }
+    if (member.id === currentUserId) {
+      return {
+        distLabel: 'You (Active)',
+        etaLabel: `${member.lat.toFixed(4)}, ${member.lng.toFixed(4)}`
+      };
+    }
+    if (!userLocation) {
+      return {
+        distLabel: 'Live GPS',
+        etaLabel: `${member.lat.toFixed(4)}, ${member.lng.toFixed(4)}`
+      };
     }
     const dist = Math.round(getDistanceKm(userLocation.lat, userLocation.lng, member.lat, member.lng) * 10) / 10;
     const eta = Math.max(1, Math.round((dist / 45) * 60));
@@ -364,7 +384,15 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
             <div>
               <h4 className="text-sm font-bold text-slate-200 mb-3 flex items-center justify-between">
                 <span>Group Members ({members.length})</span>
-                <span className="text-xs text-slate-400 font-normal">Independent navigation supported</span>
+                {onRefreshTrip && (
+                  <button
+                    type="button"
+                    onClick={onRefreshTrip}
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-lg text-[11px] font-semibold flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" /> Sync
+                  </button>
+                )}
               </h4>
 
               {members.length === 0 ? (
@@ -375,25 +403,34 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {members.map((member) => {
                     const { distLabel, etaLabel } = getMemberDistanceInfo(member);
+                    const metaLine = [member.age ? `${member.age} yrs` : null, member.gender || null]
+                      .filter(Boolean)
+                      .join(' • ');
                     return (
                       <div
                         key={member.id}
-                        className="bg-slate-800/80 border border-slate-700/70 p-3 rounded-xl flex items-center justify-between"
+                        className="bg-slate-800/80 border border-slate-700/70 p-3 rounded-xl flex items-center justify-between gap-2"
                       >
-                        <div className="flex items-center gap-3">
-                          <img src={member.avatar} alt={member.name} className="w-10 h-10 rounded-full bg-slate-700" />
-                          <div>
-                            <h5 className="text-sm font-bold text-white flex items-center gap-1">
-                              {member.name}
+                        <div className="flex items-center gap-3 min-w-0">
+                          <img
+                            src={member.avatar}
+                            alt={member.name}
+                            className="w-10 h-10 rounded-full object-cover bg-slate-700 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <h5 className="text-sm font-bold text-white flex items-center gap-1 truncate">
+                              <span className="truncate">{member.name}</span>
                               {member.role === 'admin' && (
-                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-400 font-bold border border-indigo-500/30">
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-400 font-bold border border-indigo-500/30 shrink-0">
                                   ADMIN
                                 </span>
                               )}
                             </h5>
+                            {metaLine && <p className="text-[10px] text-slate-400">{metaLine}</p>}
                             <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
                               <span className="flex items-center gap-1">
-                                <Battery className="w-3 h-3 text-indigo-400" /> {member.battery_level ?? 95}%
+                                <Battery className="w-3 h-3 text-indigo-400" />
+                                {member.battery_level != null ? `${Math.round(member.battery_level)}%` : '--%'}
                               </span>
                               <span>•</span>
                               <span className="flex items-center gap-1">
@@ -408,7 +445,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                           </div>
                         </div>
 
-                        <div className="text-right">
+                        <div className="text-right shrink-0">
                           <span className="text-xs font-bold text-emerald-400 block">{distLabel}</span>
                           <span className="text-[10px] text-slate-400">{etaLabel}</span>
                         </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { Navbar } from './components/Navbar';
@@ -32,6 +32,7 @@ import {
   geocodeLocation,
   getLocalTripBundles,
   createLocalTripBundle,
+  upsertLocalTripBundle,
   updateLocalTripBundle,
   deleteLocalTripBundle,
   computeExpenseSummary
@@ -109,6 +110,9 @@ export function App() {
   } | null>(null);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
+  const liveSyncRef = useRef({ user, userLocation, batteryLevel });
+  liveSyncRef.current = { user, userLocation, batteryLevel };
+
   // Detect soft keyboard open/close on mobile so bottom tabs stay hidden under keyboard
   useEffect(() => {
     let maxHeight = window.innerHeight;
@@ -163,14 +167,45 @@ export function App() {
           setStops(res.data.stops || []);
           setMessages(res.data.messages || []);
           setPolls(res.data.polls || []);
-          localStorage.setItem(ACTIVE_TRIP_KEY, tripId);
-          await refreshExpenses(tripId);
+          localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
+          upsertLocalTripBundle(res.data.trip, res.data.members || []);
+          await refreshExpenses(res.data.trip.id);
           return;
         }
       } catch {}
 
       const localBundle = getLocalTripBundles().find((b) => b.trip.id === tripId);
       if (localBundle) {
+        // Attempt to sync/recover trip with cloud server (e.g. if created offline or server restarted)
+        try {
+          const { user: curUser, userLocation: curLoc, batteryLevel: curBat } = liveSyncRef.current;
+          const syncRes = await api.post('/trips/sync', {
+            trip: localBundle.trip,
+            userId: curUser.id,
+            userName: curUser.name,
+            userAvatar: curUser.avatar,
+            userAge: curUser.age,
+            userGender: curUser.gender,
+            lat: curLoc?.lat ?? null,
+            lng: curLoc?.lng ?? null,
+            batteryLevel: curBat
+          });
+          if (syncRes.data?.trip) {
+            const syncedTrip: Trip = syncRes.data.trip;
+            const syncedMembers: TripMember[] = syncRes.data.members || [];
+            upsertLocalTripBundle(syncedTrip, syncedMembers, localBundle.trip.id);
+            setUserTrips((prev) => {
+              const filtered = prev.filter((t) => t.id !== localBundle.trip.id && t.id !== syncedTrip.id);
+              return [syncedTrip, ...filtered];
+            });
+            setActiveTrip(syncedTrip);
+            setGroupMembers(syncedMembers);
+            localStorage.setItem(ACTIVE_TRIP_KEY, syncedTrip.id);
+            await refreshExpenses(syncedTrip.id);
+            return;
+          }
+        } catch {}
+
         setActiveTrip(localBundle.trip);
         setGroupMembers(localBundle.members);
         setStops(localBundle.stops);
@@ -317,21 +352,47 @@ export function App() {
     });
   }, [activeTrip?.id, user?.id, userLocation?.lat, userLocation?.lng, userSpeed, batteryLevel]);
 
-  // WebSockets real-time sync setup
+  // WebSockets real-time sync setup + reconnect + periodic member sync
   useEffect(() => {
     if (!activeTrip || !user) return;
     const socket = getSocket();
 
-    socket.emit('join-trip', { tripId: activeTrip.id, userId: user.id, userName: user.name });
+    const joinRoom = () => {
+      socket.emit('join-trip', { tripId: activeTrip.id, userId: user.id, userName: user.name });
+      const { userLocation: curLoc, batteryLevel: curBat } = liveSyncRef.current;
+      if (curLoc) {
+        socket.emit('location-update', {
+          tripId: activeTrip.id,
+          userId: user.id,
+          lat: curLoc.lat,
+          lng: curLoc.lng,
+          speed: userSpeed,
+          batteryLevel: curBat,
+          sharingActive: true
+        });
+      }
+    };
+
+    joinRoom();
+
+    const onConnect = () => {
+      joinRoom();
+      loadTripDetails(activeTrip.id);
+    };
 
     const onLocationBroadcast = (data: any) => {
-      setGroupMembers((prev) =>
-        prev.map((m) =>
+      setGroupMembers((prev) => {
+        const exists = prev.some((m) => m.id === data.userId);
+        if (!exists) {
+          loadTripDetails(activeTrip.id);
+          return prev;
+        }
+        return prev.map((m) =>
           m.id === data.userId
             ? { ...m, lat: data.lat, lng: data.lng, speed: data.speed, battery_level: data.batteryLevel, is_online: true }
             : m
-        )
-      );
+        );
+      });
     };
 
     const onNewMessage = (msg: Message) => {
@@ -358,6 +419,7 @@ export function App() {
       setGroupMembers((prev) => prev.map((m) => (m.id === userId ? { ...m, is_online: false } : m)));
     };
 
+    socket.on('connect', onConnect);
     socket.on('location-broadcast', onLocationBroadcast);
     socket.on('new-message', onNewMessage);
     socket.on('poll-created', onPollCreated);
@@ -366,7 +428,15 @@ export function App() {
     socket.on('member-joined', onMemberJoined);
     socket.on('member-offline', onMemberOffline);
 
+    const syncInterval = setInterval(() => {
+      if (activeTab === 'group' || activeTab === 'map') {
+        loadTripDetails(activeTrip.id);
+      }
+    }, 6000);
+
     return () => {
+      clearInterval(syncInterval);
+      socket.off('connect', onConnect);
       socket.off('location-broadcast', onLocationBroadcast);
       socket.off('new-message', onNewMessage);
       socket.off('poll-created', onPollCreated);
@@ -375,7 +445,7 @@ export function App() {
       socket.off('member-joined', onMemberJoined);
       socket.off('member-offline', onMemberOffline);
     };
-  }, [activeTrip?.id, user?.id, loadTripDetails]);
+  }, [activeTrip?.id, user?.id, activeTab, loadTripDetails]);
 
   const handleSaveProfileAndPreferences = async (
     profile: { name: string; age: number | null; gender: string; avatar: string },
@@ -474,12 +544,16 @@ export function App() {
         userName: user.name,
         userAvatar: user.avatar,
         userAge: user.age,
-        userGender: user.gender
+        userGender: user.gender,
+        userLat: userLocation?.lat ?? null,
+        userLng: userLocation?.lng ?? null,
+        batteryLevel
       });
       if (res.data?.trip) {
         localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
         setActiveTrip(res.data.trip);
         if (Array.isArray(res.data.members)) setGroupMembers(res.data.members);
+        upsertLocalTripBundle(res.data.trip, res.data.members || []);
         await loadUserContext(user);
         await loadTripDetails(res.data.trip.id);
         return;
@@ -490,7 +564,7 @@ export function App() {
         alert(err.response.data.error);
         return;
       }
-      const bundle = createLocalTripBundle(tripData, user, startCoords, destCoords);
+      const bundle = createLocalTripBundle(tripData, user, startCoords, destCoords, userLocation, batteryLevel);
       setUserTrips((prev) => [bundle.trip, ...prev]);
       setActiveTrip(bundle.trip);
       setGroupMembers(bundle.members);
@@ -514,13 +588,15 @@ export function App() {
         userAvatar: user.avatar,
         userAge: user.age,
         userGender: user.gender,
-        lat: userLocation?.lat,
-        lng: userLocation?.lng
+        lat: userLocation?.lat ?? null,
+        lng: userLocation?.lng ?? null,
+        batteryLevel
       });
       if (res.data?.trip) {
         localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
         setActiveTrip(res.data.trip);
         if (Array.isArray(res.data.members)) setGroupMembers(res.data.members);
+        upsertLocalTripBundle(res.data.trip, res.data.members || []);
         await loadUserContext(user);
         await loadTripDetails(res.data.trip.id);
         alert(`Successfully joined trip ${res.data.trip.name}! 🎉`);
@@ -582,8 +658,9 @@ export function App() {
         userAvatar: user.avatar,
         userAge: user.age,
         userGender: user.gender,
-        lat: userLocation?.lat,
-        lng: userLocation?.lng,
+        lat: userLocation?.lat ?? null,
+        lng: userLocation?.lng ?? null,
+        batteryLevel,
         fallbackTrip: invite.name
           ? {
               name: invite.name,
@@ -598,6 +675,7 @@ export function App() {
         localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
         setActiveTrip(res.data.trip);
         if (Array.isArray(res.data.members)) setGroupMembers(res.data.members);
+        upsertLocalTripBundle(res.data.trip, res.data.members || []);
         await loadUserContext(user);
         await loadTripDetails(res.data.trip.id);
         return;
@@ -620,15 +698,19 @@ export function App() {
       },
       user,
       startCoords,
-      destCoords
+      destCoords,
+      userLocation,
+      batteryLevel
     );
     const selfMember: TripMember = {
       id: user.id,
       name: user.name,
       avatar: user.avatar,
+      age: user.age,
+      gender: user.gender,
       role: 'member',
-      lat: startCoords.lat,
-      lng: startCoords.lng,
+      lat: userLocation?.lat,
+      lng: userLocation?.lng,
       battery_level: batteryLevel,
       is_online: true
     };
@@ -945,6 +1027,7 @@ export function App() {
             activeTrip={activeTrip}
             userTrips={userTrips}
             members={groupMembers}
+            currentUserId={user.id}
             meetingPoints={meetingPoints.length > 0 ? meetingPoints : activeMeetingPoint ? [activeMeetingPoint] : []}
             userLocation={userLocation}
             onCreateTrip={handleCreateTrip}
@@ -952,6 +1035,9 @@ export function App() {
             onScannedInvite={parseInviteFromUrl}
             onSelectTrip={loadTripDetails}
             onDeleteTrip={handleDeleteTrip}
+            onRefreshTrip={() => {
+              if (activeTrip) loadTripDetails(activeTrip.id);
+            }}
             onAcceptMeetingPoint={(mp) => {
               setActiveMeetingPoint(mp);
               setActiveTab('map');

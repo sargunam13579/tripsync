@@ -61,7 +61,9 @@ export function createLocalTripBundle(
   tripData: any,
   user: User,
   startCoords: { lat: number; lng: number },
-  destCoords: { lat: number; lng: number }
+  destCoords: { lat: number; lng: number },
+  realLocation?: { lat: number; lng: number } | null,
+  batteryLevel?: number
 ): LocalTripBundle {
   const tripId = 'trip-' + Date.now();
   const trip: Trip = {
@@ -82,9 +84,22 @@ export function createLocalTripBundle(
     status: 'active'
   };
 
+  const creatorMember: TripMember = {
+    id: user.id,
+    name: user.name,
+    avatar: user.avatar,
+    age: user.age,
+    gender: user.gender,
+    role: 'admin',
+    lat: realLocation?.lat,
+    lng: realLocation?.lng,
+    battery_level: batteryLevel,
+    is_online: true
+  };
+
   const bundle: LocalTripBundle = {
     trip,
-    members: [],
+    members: [creatorMember],
     stops: [],
     messages: [],
     polls: [],
@@ -94,6 +109,20 @@ export function createLocalTripBundle(
   const all = getLocalTripBundles();
   saveLocalTripBundles([bundle, ...all]);
   return bundle;
+}
+
+export function upsertLocalTripBundle(trip: Trip, members: TripMember[] = [], replaceOldId?: string) {
+  const all = getLocalTripBundles().filter((b) => b.trip.id !== trip.id && (!replaceOldId || b.trip.id !== replaceOldId));
+  const existing = getLocalTripBundles().find((b) => b.trip.id === trip.id || (replaceOldId && b.trip.id === replaceOldId));
+  const nextBundle: LocalTripBundle = {
+    trip,
+    members: members.length > 0 ? members : existing?.members || [],
+    stops: existing?.stops || [],
+    messages: existing?.messages || [],
+    polls: existing?.polls || [],
+    expenses: existing?.expenses || []
+  };
+  saveLocalTripBundles([nextBundle, ...all]);
 }
 
 export function updateLocalTripBundle(tripId: string, updater: (b: LocalTripBundle) => LocalTripBundle): LocalTripBundle | null {

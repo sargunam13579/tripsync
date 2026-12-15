@@ -24,6 +24,27 @@ function getTripMembers(tripId) {
   `).all(tripId);
 }
 
+function upsertMemberLocation(tripId, userId, lat, lng, batteryLevel) {
+  const hasCoords =
+    lat !== null && lat !== undefined && lng !== null && lng !== undefined &&
+    Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
+  const cleanLat = hasCoords ? Number(lat) : null;
+  const cleanLng = hasCoords ? Number(lng) : null;
+  const hasBat = batteryLevel !== null && batteryLevel !== undefined && Number.isFinite(Number(batteryLevel));
+  const cleanBat = hasBat ? Math.round(Number(batteryLevel)) : null;
+
+  db.prepare(`
+    INSERT INTO location_sessions (trip_id, user_id, lat, lng, speed, battery_level, is_online, sharing_active, last_updated)
+    VALUES (?, ?, ?, ?, 0, ?, 1, 1, CURRENT_TIMESTAMP)
+    ON CONFLICT(trip_id, user_id) DO UPDATE SET
+      lat = COALESCE(excluded.lat, location_sessions.lat),
+      lng = COALESCE(excluded.lng, location_sessions.lng),
+      battery_level = COALESCE(excluded.battery_level, location_sessions.battery_level),
+      is_online = 1,
+      last_updated = CURRENT_TIMESTAMP
+  `).run(tripId, userId, cleanLat, cleanLng, cleanBat);
+}
+
 // Create a new Trip
 router.post('/create', (req, res) => {
   try {
@@ -43,7 +64,10 @@ router.post('/create', (req, res) => {
       userName,
       userAvatar,
       userAge,
-      userGender
+      userGender,
+      userLat,
+      userLng,
+      batteryLevel
     } = req.body;
     if (!name || !destination || !userId) {
       return res.status(400).json({ error: 'Name, destination, and userId are required.' });
@@ -61,12 +85,9 @@ router.post('/create', (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(tripId, name, startLocation || 'Chennai', sLat, sLng, destination, destLat || 11.9416, destLng || 79.8083, dateTime || new Date().toISOString(), description || '', tripType || 'road_trip', maxMembers || 10, tripCode, userId);
 
-    // Add creator as Admin member + initial active location session
+    // Add creator as Admin member + real location session (no fake coords/battery if unknown)
     db.prepare('INSERT INTO trip_members (trip_id, user_id, role) VALUES (?, ?, ?)').run(tripId, userId, 'admin');
-    db.prepare(`
-      INSERT OR IGNORE INTO location_sessions (trip_id, user_id, lat, lng, speed, battery_level, is_online, sharing_active)
-      VALUES (?, ?, ?, ?, 0, 100, 1, 1)
-    `).run(tripId, userId, sLat, sLng);
+    upsertMemberLocation(tripId, userId, userLat, userLng, batteryLevel);
 
     const createdTrip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId);
     const members = getTripMembers(tripId);
@@ -84,7 +105,7 @@ router.post('/create', (req, res) => {
 // Join Trip by Trip Code
 router.post('/join', (req, res) => {
   try {
-    const { tripCode, userId, userName, userAvatar, userAge, userGender, lat, lng, fallbackTrip } = req.body;
+    const { tripCode, userId, userName, userAvatar, userAge, userGender, lat, lng, batteryLevel, fallbackTrip } = req.body;
     if (!tripCode || !userId) {
       return res.status(400).json({ error: 'Trip code and userId are required.' });
     }
@@ -102,8 +123,8 @@ router.post('/join', (req, res) => {
         tripId,
         fallbackTrip.name,
         fallbackTrip.startLocation || 'Start',
-        lat || 13.0827,
-        lng || 80.2707,
+        fallbackTrip.startLat || 13.0827,
+        fallbackTrip.startLng || 80.2707,
         fallbackTrip.destination,
         fallbackTrip.destLat || 11.9416,
         fallbackTrip.destLng || 79.8083,
@@ -127,10 +148,7 @@ router.post('/join', (req, res) => {
       db.prepare('INSERT INTO trip_members (trip_id, user_id, role) VALUES (?, ?, ?)').run(trip.id, userId, 'member');
     }
 
-    db.prepare(`
-      INSERT OR IGNORE INTO location_sessions (trip_id, user_id, lat, lng, speed, battery_level, is_online, sharing_active)
-      VALUES (?, ?, ?, ?, 0, 100, 1, 1)
-    `).run(trip.id, userId, lat || trip.start_lat || 13.0827, lng || trip.start_lng || 80.2707);
+    upsertMemberLocation(trip.id, userId, lat, lng, batteryLevel);
 
     const members = getTripMembers(trip.id);
     const io = req.app.get('io');
@@ -145,6 +163,69 @@ router.post('/join', (req, res) => {
     res.json({ success: true, trip, members });
   } catch (err) {
     console.error('Join trip error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Ensure a local/cached trip exists on Render SQLite and merge members by trip_code
+router.post('/sync', (req, res) => {
+  try {
+    const { trip: clientTrip, userId, userName, userAvatar, userAge, userGender, lat, lng, batteryLevel } = req.body;
+    if (!clientTrip?.trip_code || !clientTrip?.name || !clientTrip?.destination || !userId) {
+      return res.status(400).json({ error: 'Trip data and userId are required.' });
+    }
+
+    const cleanCode = String(clientTrip.trip_code).trim().toUpperCase();
+    db.ensureGuestUser(userId, userName, userAvatar, userAge, userGender);
+
+    let trip = db.prepare('SELECT * FROM trips WHERE id = ? OR trip_code = ?').get(clientTrip.id || '', cleanCode);
+    if (!trip) {
+      const tripId = clientTrip.id || 'trip-' + Date.now();
+      db.prepare(`
+        INSERT INTO trips (id, name, start_location, start_lat, start_lng, destination, dest_lat, dest_lng, date_time, description, trip_type, max_members, trip_code, owner_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        tripId,
+        clientTrip.name,
+        clientTrip.start_location || 'Start',
+        clientTrip.start_lat || 13.0827,
+        clientTrip.start_lng || 80.2707,
+        clientTrip.destination,
+        clientTrip.dest_lat || 11.9416,
+        clientTrip.dest_lng || 79.8083,
+        clientTrip.date_time || new Date().toISOString(),
+        clientTrip.description || '',
+        clientTrip.trip_type || 'road_trip',
+        clientTrip.max_members || 10,
+        cleanCode,
+        userId
+      );
+      trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId);
+    }
+
+    const desiredRole = clientTrip.owner_id === userId ? 'admin' : 'member';
+    const existing = db.prepare('SELECT * FROM trip_members WHERE trip_id = ? AND user_id = ?').get(trip.id, userId);
+    if (!existing) {
+      db.prepare('INSERT INTO trip_members (trip_id, user_id, role) VALUES (?, ?, ?)').run(trip.id, userId, desiredRole);
+    } else if (desiredRole === 'admin' && existing.role !== 'admin') {
+      db.prepare('UPDATE trip_members SET role = ? WHERE trip_id = ? AND user_id = ?').run('admin', trip.id, userId);
+    }
+
+    upsertMemberLocation(trip.id, userId, lat, lng, batteryLevel);
+
+    const members = getTripMembers(trip.id);
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`trip-${trip.id}`).emit('member-joined', {
+        userId,
+        userName: userName || 'Traveler',
+        timestamp: new Date()
+      });
+    }
+
+    res.json({ success: true, trip, members });
+  } catch (err) {
+    console.error('Sync trip error:', err);
     res.status(500).json({ error: err.message });
   }
 });
