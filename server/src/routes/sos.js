@@ -48,8 +48,10 @@ router.get('/contacts/:userId', (req, res) => {
 
 router.post('/contacts', (req, res) => {
   try {
-    const { userId, name, phone, relationship } = req.body;
+    const { userId, userName, name, phone, relationship } = req.body;
     const id = 'emc-' + Date.now();
+
+    db.ensureGuestUser(userId, userName);
 
     db.prepare('INSERT INTO emergency_contacts (id, user_id, name, phone, relationship) VALUES (?, ?, ?, ?, ?)')
       .run(id, userId, name, phone, relationship || 'Family');

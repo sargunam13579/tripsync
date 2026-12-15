@@ -401,6 +401,8 @@ export function App() {
     try {
       await api.put('/auth/preferences', {
         userId: activeUser.id,
+        userName: activeUser.name,
+        userAvatar: activeUser.avatar,
         travelMode: nextPrefs.travel_mode,
         avoidTolls: nextPrefs.avoid_tolls,
         avoidHighways: nextPrefs.avoid_highways,
@@ -474,6 +476,9 @@ export function App() {
         userAvatar: user.avatar
       });
       if (res.data?.trip) {
+        localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
+        setActiveTrip(res.data.trip);
+        if (Array.isArray(res.data.members)) setGroupMembers(res.data.members);
         await loadUserContext(user);
         await loadTripDetails(res.data.trip.id);
         return;
@@ -505,9 +510,14 @@ export function App() {
         tripCode: cleanCode,
         userId: user.id,
         userName: user.name,
-        userAvatar: user.avatar
+        userAvatar: user.avatar,
+        lat: userLocation?.lat,
+        lng: userLocation?.lng
       });
       if (res.data?.trip) {
+        localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
+        setActiveTrip(res.data.trip);
+        if (Array.isArray(res.data.members)) setGroupMembers(res.data.members);
         await loadUserContext(user);
         await loadTripDetails(res.data.trip.id);
         alert(`Successfully joined trip ${res.data.trip.name}! 🎉`);
@@ -566,9 +576,23 @@ export function App() {
         tripCode: invite.code,
         userId: user.id,
         userName: user.name,
-        userAvatar: user.avatar
+        userAvatar: user.avatar,
+        lat: userLocation?.lat,
+        lng: userLocation?.lng,
+        fallbackTrip: invite.name
+          ? {
+              name: invite.name,
+              startLocation: invite.start || 'Start',
+              destination: invite.dest || 'Destination',
+              destLat: invite.dlat,
+              destLng: invite.dlng
+            }
+          : undefined
       });
       if (res.data?.trip) {
+        localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
+        setActiveTrip(res.data.trip);
+        if (Array.isArray(res.data.members)) setGroupMembers(res.data.members);
         await loadUserContext(user);
         await loadTripDetails(res.data.trip.id);
         return;
@@ -593,14 +617,25 @@ export function App() {
       startCoords,
       destCoords
     );
+    const selfMember: TripMember = {
+      id: user.id,
+      name: user.name,
+      avatar: user.avatar,
+      role: 'member',
+      lat: startCoords.lat,
+      lng: startCoords.lng,
+      battery_level: batteryLevel,
+      is_online: true
+    };
     const updatedBundle = updateLocalTripBundle(bundle.trip.id, (b) => ({
       ...b,
-      trip: { ...b.trip, trip_code: invite.code }
+      trip: { ...b.trip, trip_code: invite.code },
+      members: [selfMember]
     }));
     const finalTrip = updatedBundle ? updatedBundle.trip : { ...bundle.trip, trip_code: invite.code };
     setUserTrips((prev) => [finalTrip, ...prev]);
     setActiveTrip(finalTrip);
-    setGroupMembers([]);
+    setGroupMembers([selfMember]);
     setStops([]);
     setMessages([]);
     setPolls([]);
@@ -1010,7 +1045,25 @@ export function App() {
               <span className="text-[10px] text-slate-400 block">TRIP CODE</span>
               <span className="font-mono text-base font-black text-indigo-400">{pendingInvite.code}</span>
             </div>
-            <div className="flex items-center gap-2 pt-2">
+            {!Capacitor.isNativePlatform() && (
+              <a
+                href={(() => {
+                  const p = new URLSearchParams({ code: pendingInvite.code });
+                  if (pendingInvite.name) p.set('name', pendingInvite.name);
+                  if (pendingInvite.start) p.set('start', pendingInvite.start);
+                  if (pendingInvite.dest) p.set('dest', pendingInvite.dest);
+                  if (pendingInvite.dlat) p.set('dlat', String(pendingInvite.dlat));
+                  if (pendingInvite.dlng) p.set('dlng', String(pendingInvite.dlng));
+                  return /android/i.test(navigator.userAgent)
+                    ? `intent://join?${p.toString()}#Intent;scheme=tripsync;package=com.tripsync.app;end`
+                    : `tripsync://join?${p.toString()}`;
+                })()}
+                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-lg flex items-center justify-center gap-1.5"
+              >
+                Open in TripSync App
+              </a>
+            )}
+            <div className="flex items-center gap-2 pt-1">
               <button
                 onClick={() => setPendingInvite(null)}
                 className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"

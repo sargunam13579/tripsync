@@ -4,7 +4,7 @@ import { Capacitor } from '@capacitor/core';
 
 const STORAGE_SERVER_KEY = 'tripsync_server_url';
 const STORAGE_TOKEN_KEY = 'tripsync_token';
-const DEFAULT_CLOUD_URL = 'https://tripsync-pro.onrender.com';
+const DEFAULT_CLOUD_URL = 'https://tripsync-5z4z.onrender.com';
 
 function normalizeServerUrl(url?: string | null): string {
   if (!url) return '';
@@ -69,7 +69,7 @@ const initialBase = getServerBaseUrl();
 
 export const api = axios.create({
   baseURL: initialBase ? `${initialBase}/api` : '/api',
-  timeout: 15000,
+  timeout: 45000,
   headers: {
     'Content-Type': 'application/json'
   }

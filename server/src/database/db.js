@@ -225,4 +225,20 @@ function initSchema() {
 
 initSchema();
 
+db.ensureGuestUser = function ensureGuestUser(userId, userName, userAvatar) {
+  if (!userId) return;
+  const cleanName = (userName && String(userName).trim()) || 'Traveler';
+  const safeEmail = `${String(userId).replace(/[^a-zA-Z0-9._-]/g, '_')}@guest.tripsync.app`;
+  const avatarUrl =
+    userAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(cleanName)}`;
+  const existingUser = db.prepare('SELECT id, name FROM users WHERE id = ?').get(userId);
+  if (!existingUser) {
+    db.prepare(
+      'INSERT OR IGNORE INTO users (id, name, email, password_hash, avatar) VALUES (?, ?, ?, ?, ?)'
+    ).run(userId, cleanName, safeEmail, 'guest-no-auth', avatarUrl);
+  } else if (userName && String(userName).trim() && existingUser.name !== cleanName) {
+    db.prepare('UPDATE users SET name = ?, avatar = ? WHERE id = ?').run(cleanName, avatarUrl, userId);
+  }
+};
+
 module.exports = db;

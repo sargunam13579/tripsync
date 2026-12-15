@@ -42,6 +42,22 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', app: 'Group Trip Navigation API', time: new Date() });
 });
 
+// Android Digital Asset Links for verified HTTPS deep links
+app.get('/.well-known/assetlinks.json', (req, res) => {
+  res.json([
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'com.tripsync.app',
+        sha256_cert_fingerprints: [
+          '87:88:EA:C9:E3:55:D4:EB:8C:1D:44:4A:8E:F9:E3:B1:59:B6:69:13:44:94:08:5E:79:BC:AD:63:4B:3E:7D:54'
+        ]
+      }
+    }
+  ]);
+});
+
 // Setup Real-time Sockets
 app.set('io', io);
 setupSockets(io);

@@ -193,7 +193,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
       window.location.origin.startsWith('http') &&
       !window.location.origin.includes('localhost')
         ? window.location.origin
-        : 'https://tripsync-pro.onrender.com';
+        : 'https://tripsync-5z4z.onrender.com';
     const params = new URLSearchParams({
       join: trip.trip_code,
       name: trip.name,
