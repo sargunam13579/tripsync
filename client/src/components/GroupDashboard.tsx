@@ -13,7 +13,8 @@ import {
   BarChart3,
   X,
   Trash2,
-  RefreshCw
+  RefreshCw,
+  LogOut
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -35,6 +36,7 @@ interface GroupDashboardProps {
   onScannedInvite?: (rawText: string) => void;
   onSelectTrip?: (tripId: string) => void;
   onDeleteTrip?: (tripId: string) => void;
+  onLeaveTrip?: (tripId: string) => void;
   onRefreshTrip?: () => void;
   onAcceptMeetingPoint: (mp: MeetingPoint) => void;
   onFindMeetingPoints?: () => void;
@@ -54,6 +56,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onScannedInvite,
   onSelectTrip,
   onDeleteTrip,
+  onLeaveTrip,
   onRefreshTrip,
   onOpenAnalytics
 }) => {
@@ -367,6 +370,15 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   >
                     <Share2 className="w-4 h-4 text-indigo-400" />
                   </button>
+                  {onLeaveTrip && (
+                    <button
+                      onClick={() => onLeaveTrip(activeTrip.id)}
+                      className="p-2 bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white rounded-lg border border-amber-500/40 transition-colors"
+                      title="Leave Trip"
+                    >
+                      <LogOut className="w-4 h-4" />
+                    </button>
+                  )}
                   {onDeleteTrip && (
                     <button
                       onClick={() => onDeleteTrip(activeTrip.id)}

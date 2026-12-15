@@ -156,3 +156,19 @@ export interface AIResponse {
   action: string;
   data: any;
 }
+
+export interface AIChatMessage {
+  sender: 'user' | 'ai';
+  text: string;
+  action?: string;
+  data?: any;
+}
+
+export interface GroupNotification {
+  id: string;
+  type: 'joined' | 'left' | 'online' | 'offline';
+  userName: string;
+  message: string;
+  timestamp: string;
+  read: boolean;
+}

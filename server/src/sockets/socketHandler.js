@@ -6,19 +6,38 @@ function setupSockets(io) {
 
     // Join a specific trip room
     socket.on('join-trip', ({ tripId, userId, userName }) => {
+      if (!tripId || !userId) return;
       socket.join(`trip-${tripId}`);
       socket.tripId = tripId;
       socket.userId = userId;
-      socket.userName = userName;
+      socket.userName = userName || 'Member';
 
+      let shouldAnnounceOnline = false;
       try {
-        db.prepare('UPDATE location_sessions SET is_online = 1, last_updated = CURRENT_TIMESTAMP WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
+        const existingSession = db
+          .prepare('SELECT is_online FROM location_sessions WHERE trip_id = ? AND user_id = ?')
+          .get(tripId, userId);
+        shouldAnnounceOnline = !existingSession || existingSession.is_online === 0;
+        db.prepare(
+          'UPDATE location_sessions SET is_online = 1, last_updated = CURRENT_TIMESTAMP WHERE trip_id = ? AND user_id = ?'
+        ).run(tripId, userId);
       } catch (err) {}
 
-      // Broadcast member joined
-      io.to(`trip-${tripId}`).emit('member-joined', {
+      if (shouldAnnounceOnline) {
+        io.to(`trip-${tripId}`).emit('member-online', {
+          userId,
+          userName: socket.userName,
+          timestamp: new Date()
+        });
+      }
+    });
+
+    socket.on('leave-trip', ({ tripId, userId, userName }) => {
+      if (!tripId || !userId) return;
+      socket.leave(`trip-${tripId}`);
+      io.to(`trip-${tripId}`).emit('member-left', {
         userId,
-        userName,
+        userName: userName || 'Member',
         timestamp: new Date()
       });
     });
@@ -135,8 +154,14 @@ function setupSockets(io) {
       if (socket.tripId && socket.userId) {
         try {
           db.prepare('UPDATE location_sessions SET is_online = 0 WHERE trip_id = ? AND user_id = ?').run(socket.tripId, socket.userId);
+          let offlineName = socket.userName;
+          if (!offlineName) {
+            const u = db.prepare('SELECT name FROM users WHERE id = ?').get(socket.userId);
+            offlineName = u?.name || 'Member';
+          }
           io.to(`trip-${socket.tripId}`).emit('member-offline', {
             userId: socket.userId,
+            userName: offlineName,
             lastSeen: new Date()
           });
         } catch (err) {}

@@ -152,7 +152,7 @@ router.post('/join', (req, res) => {
 
     const members = getTripMembers(trip.id);
     const io = req.app.get('io');
-    if (io) {
+    if (io && !existing) {
       io.to(`trip-${trip.id}`).emit('member-joined', {
         userId,
         userName: userName || 'Traveler',
@@ -215,7 +215,7 @@ router.post('/sync', (req, res) => {
 
     const members = getTripMembers(trip.id);
     const io = req.app.get('io');
-    if (io) {
+    if (io && !existing) {
       io.to(`trip-${trip.id}`).emit('member-joined', {
         userId,
         userName: userName || 'Traveler',
@@ -301,6 +301,34 @@ router.post('/:tripId/stops', (req, res) => {
 
     const stops = db.prepare('SELECT * FROM trip_stops WHERE trip_id = ? ORDER BY stop_order ASC').all(tripId);
     res.json({ success: true, stops });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Leave a Trip (for any member)
+router.post('/:tripId/leave', (req, res) => {
+  try {
+    const { tripId } = req.params;
+    const { userId, userName } = req.body || {};
+    if (!userId) return res.status(400).json({ error: 'userId is required.' });
+
+    const u = db.prepare('SELECT name FROM users WHERE id = ?').get(userId);
+    const leaverName = (userName && String(userName).trim()) || u?.name || 'Member';
+
+    db.prepare('DELETE FROM trip_members WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
+    db.prepare('DELETE FROM location_sessions WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`trip-${tripId}`).emit('member-left', {
+        userId,
+        userName: leaverName,
+        timestamp: new Date()
+      });
+    }
+
+    res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

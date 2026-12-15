@@ -24,7 +24,9 @@ import {
   Expense,
   Settlement,
   EmergencyContact,
-  AIResponse
+  AIResponse,
+  AIChatMessage,
+  GroupNotification
 } from './types';
 import { api, getSocket } from './services/api';
 import { watchAccurateLocation } from './utils/gps';
@@ -91,6 +93,14 @@ export function App() {
   const [totalExpense, setTotalExpense] = useState<number>(0);
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
   const [sosBanner, setSosBanner] = useState<{ userName: string; lat: number; lng: number } | null>(null);
+  const [notifications, setNotifications] = useState<GroupNotification[]>([]);
+  const [activeToast, setActiveToast] = useState<GroupNotification | null>(null);
+  const [aiChatHistory, setAiChatHistory] = useState<AIChatMessage[]>([
+    {
+      sender: 'ai',
+      text: 'Vanakkam! I am Nexus, your AI travel co-pilot. Ask me for vegetarian food, petrol/EV stops, best meeting points for your group, member locations, or trip plans!'
+    }
+  ]);
 
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [batteryLevel, setBatteryLevel] = useState(94);
@@ -112,6 +122,74 @@ export function App() {
 
   const liveSyncRef = useRef({ user, userLocation, batteryLevel });
   liveSyncRef.current = { user, userLocation, batteryLevel };
+  const prevMembersSnapRef = useRef<{ tripId: string; members: TripMember[] } | null>(null);
+  const lastNotifRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
+  const toastTimerRef = useRef<any>(null);
+
+  const pushNotification = useCallback(
+    (type: GroupNotification['type'], actorName?: string, customMsg?: string) => {
+      const cleanName = (actorName && actorName.trim()) || 'Member';
+      const dedupeKey = `${type}:${cleanName.toLowerCase()}`;
+      const now = Date.now();
+      if (lastNotifRef.current.key === dedupeKey && now - lastNotifRef.current.ts < 5000) {
+        return;
+      }
+      lastNotifRef.current = { key: dedupeKey, ts: now };
+
+      const defaultMsg: Record<GroupNotification['type'], string> = {
+        joined: `${cleanName} joined the group trip`,
+        left: `${cleanName} left the group trip`,
+        online: `${cleanName} is now Online`,
+        offline: `${cleanName} went Offline`
+      };
+      const entry: GroupNotification = {
+        id: `notif-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        userName: cleanName,
+        message: customMsg || defaultMsg[type],
+        timestamp: new Date().toISOString(),
+        read: false
+      };
+
+      setNotifications((prev) => [entry, ...prev].slice(0, 40));
+      setActiveToast(entry);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
+        setActiveToast((cur) => (cur?.id === entry.id ? null : cur));
+      }, 4500);
+    },
+    []
+  );
+
+  const detectMemberChanges = useCallback(
+    (tripId: string, nextMembers: TripMember[]) => {
+      const prevSnap = prevMembersSnapRef.current;
+      if (!prevSnap || prevSnap.tripId !== tripId) {
+        prevMembersSnapRef.current = { tripId, members: nextMembers };
+        return;
+      }
+      const prevMap = new Map(prevSnap.members.map((m) => [m.id, m]));
+      const nextMap = new Map(nextMembers.map((m) => [m.id, m]));
+
+      nextMembers.forEach((nm) => {
+        const pm = prevMap.get(nm.id);
+        if (!pm) {
+          pushNotification('joined', nm.name);
+        } else if (!!nm.is_online !== !!pm.is_online && nm.id !== liveSyncRef.current.user.id) {
+          pushNotification(nm.is_online ? 'online' : 'offline', nm.name);
+        }
+      });
+
+      prevSnap.members.forEach((pm) => {
+        if (!nextMap.has(pm.id)) {
+          pushNotification('left', pm.name);
+        }
+      });
+
+      prevMembersSnapRef.current = { tripId, members: nextMembers };
+    },
+    [pushNotification]
+  );
 
   // Detect soft keyboard open/close on mobile so bottom tabs stay hidden under keyboard
   useEffect(() => {
@@ -162,13 +240,15 @@ export function App() {
       try {
         const res = await api.get(`/trips/${tripId}`);
         if (res.data?.trip) {
+          const nextMembers: TripMember[] = res.data.members || [];
+          detectMemberChanges(res.data.trip.id, nextMembers);
           setActiveTrip(res.data.trip);
-          setGroupMembers(res.data.members || []);
+          setGroupMembers(nextMembers);
           setStops(res.data.stops || []);
           setMessages(res.data.messages || []);
           setPolls(res.data.polls || []);
           localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
-          upsertLocalTripBundle(res.data.trip, res.data.members || []);
+          upsertLocalTripBundle(res.data.trip, nextMembers);
           await refreshExpenses(res.data.trip.id);
           return;
         }
@@ -411,12 +491,33 @@ export function App() {
       setSosBanner({ userName: alertData.userName, lat: alertData.lat, lng: alertData.lng });
     };
 
-    const onMemberJoined = () => {
+    const onMemberJoined = (payload?: { userId?: string; userName?: string }) => {
+      if (payload?.userId && payload.userId !== user.id) {
+        pushNotification('joined', payload.userName || 'Friend');
+      }
       loadTripDetails(activeTrip.id);
     };
 
-    const onMemberOffline = ({ userId }: { userId: string }) => {
-      setGroupMembers((prev) => prev.map((m) => (m.id === userId ? { ...m, is_online: false } : m)));
+    const onMemberLeft = (payload?: { userId?: string; userName?: string }) => {
+      if (payload?.userId && payload.userId !== user.id) {
+        pushNotification('left', payload.userName || 'Member');
+      }
+      loadTripDetails(activeTrip.id);
+    };
+
+    const onMemberOnline = (payload?: { userId?: string; userName?: string }) => {
+      if (payload?.userId && payload.userId !== user.id) {
+        pushNotification('online', payload.userName || 'Member');
+        setGroupMembers((prev) => prev.map((m) => (m.id === payload.userId ? { ...m, is_online: true } : m)));
+      }
+    };
+
+    const onMemberOffline = (payload: { userId: string; userName?: string }) => {
+      if (payload?.userId && payload.userId !== user.id) {
+        const matched = groupMembers.find((m) => m.id === payload.userId);
+        pushNotification('offline', payload.userName || matched?.name || 'Member');
+      }
+      setGroupMembers((prev) => prev.map((m) => (m.id === payload.userId ? { ...m, is_online: false } : m)));
     };
 
     socket.on('connect', onConnect);
@@ -426,6 +527,8 @@ export function App() {
     socket.on('poll-updated', onPollUpdated);
     socket.on('sos-alert-received', onSOSReceived);
     socket.on('member-joined', onMemberJoined);
+    socket.on('member-left', onMemberLeft);
+    socket.on('member-online', onMemberOnline);
     socket.on('member-offline', onMemberOffline);
 
     const syncInterval = setInterval(() => {
@@ -443,9 +546,11 @@ export function App() {
       socket.off('poll-updated', onPollUpdated);
       socket.off('sos-alert-received', onSOSReceived);
       socket.off('member-joined', onMemberJoined);
+      socket.off('member-left', onMemberLeft);
+      socket.off('member-online', onMemberOnline);
       socket.off('member-offline', onMemberOffline);
     };
-  }, [activeTrip?.id, user?.id, activeTab, loadTripDetails]);
+  }, [activeTrip?.id, user?.id, activeTab, loadTripDetails, pushNotification]);
 
   const handleSaveProfileAndPreferences = async (
     profile: { name: string; age: number | null; gender: string; avatar: string },
@@ -484,7 +589,7 @@ export function App() {
     } catch {}
   };
 
-  // AI Assistant Query Handler
+  // AI Assistant Query Handler (with rich offline fallback if server unreachable)
   const handleAIQuery = async (query: string): Promise<AIResponse> => {
     try {
       const res = await api.post('/ai/query', {
@@ -493,27 +598,87 @@ export function App() {
         userId: user?.id,
         currentLocation: userLocation
       });
-      return res.data;
-    } catch {
+      if (res.data?.response) return res.data;
+    } catch {}
+
+    const q = query.toLowerCase();
+    if (q.includes('where') || q.includes('group') || q.includes('member')) {
+      if (groupMembers.length === 0) {
+        return {
+          intent: 'SHOW_GROUP_STATUS',
+          response: 'No active group members yet. Create or join a trip in Group tab!',
+          action: 'NONE',
+          data: {}
+        };
+      }
+      const statusText = groupMembers
+        .map((m) => `${m.name} (${m.is_online ? 'Online' : 'Offline'}${m.battery_level != null ? `, ${Math.round(m.battery_level)}%` : ''})`)
+        .join(' • ');
       return {
-        intent: 'FALLBACK',
-        response: `Nexus Assistant: I processed your query "${query}". Please check server connection for live data.`,
-        action: 'NONE',
-        data: {}
+        intent: 'SHOW_GROUP_STATUS',
+        response: `Group Members (${groupMembers.length}): ${statusText}`,
+        action: 'FOCUS_LIVE_GROUP_MAP',
+        data: { members: groupMembers }
       };
     }
+
+    if (q.includes('plan') || q.includes('itinerary')) {
+      const start = activeTrip?.start_location || 'Your Start';
+      const dest = activeTrip?.destination || 'Destination';
+      return {
+        intent: 'PLAN_TRIP',
+        response: `Here is a quick 2-day plan from ${start} to ${dest}:`,
+        action: 'GENERATED_ITINERARY',
+        data: {
+          title: `${start} to ${dest}`,
+          budgetEst: '₹8000',
+          days: [
+            {
+              day: 1,
+              title: 'Arrival & Sightseeing',
+              schedule: [
+                { time: '07:00 AM', activity: `Start from ${start}` },
+                { time: '01:00 PM', activity: `Lunch en route to ${dest}` },
+                { time: '05:00 PM', activity: `Sunset spots in ${dest}` }
+              ]
+            },
+            {
+              day: 2,
+              title: 'Explore & Return',
+              schedule: [
+                { time: '09:00 AM', activity: `Morning attractions in ${dest}` },
+                { time: '04:30 PM', activity: `Return drive to ${start}` }
+              ]
+            }
+          ]
+        }
+      };
+    }
+
+    return {
+      intent: 'FALLBACK',
+      response: activeTrip
+        ? `I'm ready to help with "${activeTrip.name}"! Try asking "Where is everyone in our group?", "Find vegetarian restaurant", "Suggest meeting point", or "Plan a 2-day trip".`
+        : 'I am Nexus AI! Create or join a trip first, then ask me about group member locations, meeting points, nearby restaurants/fuel, or route plans.',
+      action: 'NONE',
+      data: {}
+    };
   };
 
-  const handleExecuteAIAction = (action: string, data: any) => {
-    if (action === 'SHOW_MEETING_POINT_SUGGESTION' && data.meetingPoints) {
+  const handleExecuteAIAction = (action: string, data: any, navigateTo = false) => {
+    if (action === 'SHOW_MEETING_POINT_SUGGESTION' && data?.meetingPoints) {
       setMeetingPoints(data.meetingPoints);
       setActiveMeetingPoint(data.meetingPoints[0]);
-      setActiveTab('group');
+      if (navigateTo) setActiveTab('group');
     }
-    if (action === 'FILTER_MAP_PLACES') {
+    if (action === 'FILTER_MAP_PLACES' && Array.isArray(data?.places)) {
+      setPlaces((prev) => [...data.places, ...prev.filter((p) => !data.places.some((np: Place) => np.id === p.id))]);
+      if (navigateTo) setActiveTab('map');
+    }
+    if (action === 'FOCUS_LIVE_GROUP_MAP' && navigateTo) {
       setActiveTab('map');
     }
-    if (action === 'ADD_EXPENSE' || action === 'OPEN_ADD_EXPENSE_MODAL') {
+    if ((action === 'ADD_EXPENSE' || action === 'OPEN_ADD_EXPENSE_MODAL') && navigateTo) {
       setActiveTab('expenses');
     }
   };
@@ -624,6 +789,33 @@ export function App() {
     try {
       await api.delete(`/trips/${tripId}`);
     } catch {}
+    deleteLocalTripBundle(tripId);
+    const remaining = userTrips.filter((t) => t.id !== tripId);
+    setUserTrips(remaining);
+    if (activeTrip?.id === tripId) {
+      if (remaining.length > 0) {
+        await loadTripDetails(remaining[0].id);
+      } else {
+        localStorage.removeItem(ACTIVE_TRIP_KEY);
+        setActiveTrip(null);
+        setGroupMembers([]);
+        setStops([]);
+        setMessages([]);
+        setPolls([]);
+        setExpenses([]);
+        setSettlements([]);
+        setTotalExpense(0);
+      }
+    }
+  };
+
+  const handleLeaveTrip = async (tripId: string) => {
+    try {
+      const socket = getSocket();
+      socket.emit('leave-trip', { tripId, userId: user.id, userName: user.name });
+      await api.post(`/trips/${tripId}/leave`, { userId: user.id, userName: user.name });
+    } catch {}
+    pushNotification('left', user.name, 'You left the group trip');
     deleteLocalTripBundle(tripId);
     const remaining = userTrips.filter((t) => t.id !== tripId);
     setUserTrips(remaining);
@@ -954,6 +1146,11 @@ export function App() {
         activeTrip={activeTrip}
         isOnline={isOnline}
         batteryLevel={batteryLevel}
+        notifications={notifications}
+        onClearNotifications={() => setNotifications([])}
+        onMarkNotificationsRead={() =>
+          setNotifications((prev) => prev.map((n) => (n.read ? n : { ...n, read: true })))
+        }
         onOpenPreferences={() => {
           if (activeTab !== 'profile') setPreviousTab(activeTab);
           setActiveTab('profile');
@@ -968,6 +1165,34 @@ export function App() {
         onChangeTab={setActiveTab}
         unreadMessagesCount={messages.length}
       />
+
+      {/* Live Group Member Activity Notification Toast */}
+      {activeToast && (
+        <div className="shrink-0 bg-slate-900/95 border-b border-indigo-500/40 px-3 py-2 text-xs flex items-center justify-between gap-2 shadow-lg">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
+                activeToast.type === 'joined'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : activeToast.type === 'left'
+                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                    : activeToast.type === 'online'
+                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+              }`}
+            >
+              {activeToast.type}
+            </span>
+            <span className="text-slate-100 font-semibold truncate">{activeToast.message}</span>
+          </div>
+          <button
+            onClick={() => setActiveToast(null)}
+            className="text-slate-400 hover:text-white text-xs px-1.5 shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Live Group SOS Alert Banner */}
       {sosBanner && (
@@ -1035,6 +1260,7 @@ export function App() {
             onScannedInvite={parseInviteFromUrl}
             onSelectTrip={loadTripDetails}
             onDeleteTrip={handleDeleteTrip}
+            onLeaveTrip={handleLeaveTrip}
             onRefreshTrip={() => {
               if (activeTrip) loadTripDetails(activeTrip.id);
             }}
@@ -1052,6 +1278,8 @@ export function App() {
           <AIAssistantModal
             assistantName={preferences.voice_name || 'Nexus'}
             activeTrip={activeTrip}
+            chatHistory={aiChatHistory}
+            onChatHistoryChange={setAiChatHistory}
             onSendQuery={handleAIQuery}
             onExecuteAction={handleExecuteAIAction}
           />

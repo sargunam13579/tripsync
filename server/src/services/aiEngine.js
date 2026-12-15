@@ -10,8 +10,8 @@ function processAIQuery(queryText, context = {}) {
 
   // Intent 1: PLAN TRIP (e.g., "Plan a 2-day Chennai to Pondicherry trip for 4 people under ₹8000")
   if (q.includes('plan') || q.includes('itinerary') || q.includes('2-day') || q.includes('day trip')) {
-    const startName = context.startLocation || 'Chennai';
-    const destName = context.destination || 'Pondicherry';
+    const startName = trip?.start_location || context.startLocation || 'Chennai';
+    const destName = trip?.destination || context.destination || 'Pondicherry';
     const budget = q.match(/\d+[\d,.]*/)?.[0] || '8000';
 
     return {
@@ -127,6 +127,9 @@ function processAIQuery(queryText, context = {}) {
 
     const myLoc = currentLocation || { lat: 13.0827, lng: 80.2707 };
     const memberDistances = members.map(m => {
+      if (m.lat == null || m.lng == null) {
+        return `${m.name}: GPS waiting`;
+      }
       const dist = getDistanceKm(myLoc.lat, myLoc.lng, m.lat, m.lng);
       return `${m.name}: ${Math.round(dist * 10) / 10} km away (${Math.round((dist / 50) * 60)} mins)`;
     }).join(' • ');
@@ -165,10 +168,21 @@ function processAIQuery(queryText, context = {}) {
     };
   }
 
+  // Greeting / Help
+  if (/^(hi|hello|hey|vanakkam|hai)\b/.test(q) || q.includes('help') || q.includes('use')) {
+    const tripHint = trip ? `Active trip: "${trip.name}" (${trip.start_location} to ${trip.destination}). ` : '';
+    return {
+      intent: 'ASSISTANT_HELP',
+      response: `${tripHint}I'm Nexus, your TripSync travel assistant! Ask me to find veg/non-veg food or petrol bunks, suggest a midpoint meeting place, check where your group members are, plan a trip itinerary, or add an expense.`,
+      action: 'NONE',
+      data: {}
+    };
+  }
+
   // Default Fallback Handler
   return {
     intent: 'GENERAL_QUERY',
-    response: `Nexus Assistant: I understand your request "${queryText}". I can help search places, calculate group meeting points, optimize route stops, log expenses, and plan itineraries.`,
+    response: `Nexus Assistant: Here's what I can do for "${queryText}" — try asking "Find vegetarian restaurant", "Where is everyone?", "Suggest meeting point", "Plan a 2-day trip", or "Add ₹500 food expense"!`,
     action: 'ASSISTANT_HELP',
     data: {}
   };
