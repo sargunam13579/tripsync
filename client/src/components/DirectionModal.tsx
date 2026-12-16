@@ -12,12 +12,14 @@ import {
   Navigation,
   X
 } from 'lucide-react';
+import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
 
 interface DirectionModalProps {
   isOpen: boolean;
   onClose: () => void;
   travelMode: 'driving' | 'two_wheeler' | 'walking';
   onTravelModeChange: (mode: 'driving' | 'two_wheeler' | 'walking') => void;
+  userLocation?: { lat: number; lng: number } | null;
   searchHistory: { name: string; address: string; lat: number; lng: number }[];
   onClearHistory?: () => void;
   onSelectRoute: (
@@ -31,13 +33,14 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
   onClose,
   travelMode,
   onTravelModeChange,
+  userLocation,
   searchHistory,
   onClearHistory,
   onSelectRoute
 }) => {
   const [originInput, setOriginInput] = useState('');
   const [destinationInput, setDestinationInput] = useState('');
-  const [liveResults, setLiveResults] = useState<any[]>([]);
+  const [liveResults, setLiveResults] = useState<GeocodeCandidate[]>([]);
   const [isSearching, setIsSearching] = useState(false);
 
   useEffect(() => {
@@ -50,35 +53,6 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
 
   if (!isOpen) return null;
 
-  const fetchGeocode = async (queryText: string) => {
-    if (!queryText || !queryText.trim()) return [];
-    const cleaned = queryText
-      .trim()
-      .replace(/\bstaion\b/gi, 'station')
-      .replace(/\brailwy\b/gi, 'railway')
-      .replace(/\barport\b/gi, 'airport')
-      .replace(/\bhotl\b/gi, 'hotel')
-      .replace(/\bresturant\b/gi, 'restaurant');
-
-    const tryFetch = async (q: string) => {
-      try {
-        const res = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=6`
-        );
-        const data = await res.json();
-        return Array.isArray(data) ? data : [];
-      } catch {
-        return [];
-      }
-    };
-
-    let data = await tryFetch(cleaned);
-    if (data.length === 0 && cleaned.split(' ').length > 1) {
-      data = await tryFetch(cleaned.split(' ').slice(0, 2).join(' '));
-    }
-    return data;
-  };
-
   const handleDestinationChange = async (val: string) => {
     setDestinationInput(val);
     if (!val.trim()) {
@@ -87,7 +61,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
     }
     setIsSearching(true);
     try {
-      const data = await fetchGeocode(val);
+      const data = await geocodeSearch(val, userLocation);
       setLiveResults(data);
     } catch {
       setLiveResults([]);
@@ -99,7 +73,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
   const resolveOptionalOrigin = async (): Promise<{ name: string; lat: number; lng: number } | null> => {
     const cleanOrigin = originInput.trim();
     if (!cleanOrigin) return null;
-    const matches = await fetchGeocode(cleanOrigin);
+    const matches = await geocodeSearch(cleanOrigin, userLocation);
     if (matches.length > 0) {
       return {
         name: matches[0].display_name || cleanOrigin,
@@ -128,7 +102,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
 
     setIsSearching(true);
     try {
-      const data = await fetchGeocode(query);
+      const data = await geocodeSearch(query, userLocation);
       const top = data[0];
       if (!top) {
         setLiveResults([]);

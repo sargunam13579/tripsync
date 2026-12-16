@@ -22,6 +22,7 @@ import {
 import { Place, TripMember, TripStop, MeetingPoint } from '../types';
 import { DirectionModal } from './DirectionModal';
 import { getAccurateCurrentLocation } from '../utils/gps';
+import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
 
 // Custom Marker Icons setup
 const createUserIcon = (name: string, avatar?: string) => {
@@ -225,8 +226,11 @@ export const MapView: React.FC<MapViewProps> = ({
 
   // Real Geocoding Search States
   const [isSearching, setIsSearching] = useState(false);
-  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searchResults, setSearchResults] = useState<GeocodeCandidate[]>([]);
   const [searchedLocation, setSearchedLocation] = useState<{ lat: number; lng: number; name: string } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchDebounceRef = useRef<any>(null);
+  const latestSearchIdRef = useRef(0);
 
   // Current Location Geolocation State
   const [isLocating, setIsLocating] = useState(false);
@@ -454,10 +458,14 @@ export const MapView: React.FC<MapViewProps> = ({
     }
   };
 
-  // Smart Typo Correction & Multi-tier Fuzzy Geocode Location Search
-  const handleLocationSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!searchQuery.trim()) {
+  // Live debounced search suggestions while typing
+  const handleSearchInputChange = (val: string) => {
+    setSearchQuery(val);
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+
+    if (!val.trim()) {
+      latestSearchIdRef.current += 1;
+      setIsSearching(false);
       setSearchedLocation(null);
       setRouteDestination(null);
       setSearchResults([]);
@@ -465,75 +473,78 @@ export const MapView: React.FC<MapViewProps> = ({
       return;
     }
 
-    setIsSearching(true);
-    setSearchResults([]);
+    if (val.trim().length < 2) {
+      setSearchResults([]);
+      return;
+    }
 
-    // Clean common typos automatically
-    let cleanedQuery = searchQuery.trim()
-      .replace(/\bstaion\b/gi, 'station')
-      .replace(/\brailwy\b/gi, 'railway')
-      .replace(/\barport\b/gi, 'airport')
-      .replace(/\bhotl\b/gi, 'hotel')
-      .replace(/\bresturant\b/gi, 'restaurant');
-
-    const tryFetchGeocode = async (q: string) => {
+    const reqId = ++latestSearchIdRef.current;
+    searchDebounceRef.current = setTimeout(async () => {
+      setIsSearching(true);
       try {
-        const response = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=5`
-        );
-        const data = await response.json();
-        return Array.isArray(data) ? data : [];
-      } catch (err) {
-        return [];
+        const data = await geocodeSearch(val, userLocation);
+        if (reqId === latestSearchIdRef.current) {
+          setSearchResults(data);
+        }
+      } catch {
+        if (reqId === latestSearchIdRef.current) setSearchResults([]);
+      } finally {
+        if (reqId === latestSearchIdRef.current) setIsSearching(false);
       }
-    };
+    }, 320);
+  };
+
+  // Pressing Enter selects the best match and immediately hides suggestions dropdown
+  const handleLocationSearch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    latestSearchIdRef.current += 1;
+    searchInputRef.current?.blur();
+
+    const queryText = searchQuery.trim();
+    if (!queryText) {
+      setSearchedLocation(null);
+      setRouteDestination(null);
+      setSearchResults([]);
+      setIsNavigating(false);
+      return;
+    }
+
+    // Dismiss dropdown right away when Enter is pressed
+    const cachedTop = searchResults[0];
+    setSearchResults([]);
+    setIsSearching(true);
 
     try {
-      // Tier 1: Try cleaned query search
-      let data = await tryFetchGeocode(cleanedQuery);
-
-      // Tier 2: If no results, try first two words
-      if (data.length === 0 && cleanedQuery.split(' ').length > 1) {
-        const primaryWords = cleanedQuery.split(' ').slice(0, 2).join(' ');
-        data = await tryFetchGeocode(primaryWords);
-      }
-
-      // Tier 3: Search in local places array
-      if (data.length === 0) {
-        const localMatches = places.filter(p =>
-          p.name.toLowerCase().includes(cleanedQuery.toLowerCase()) ||
-          (p.address && p.address.toLowerCase().includes(cleanedQuery.toLowerCase()))
-        );
-        if (localMatches.length > 0) {
-          data = localMatches.map(m => ({
-            lat: m.lat,
-            lon: m.lng,
-            display_name: `${m.name}, ${m.address}`
-          }));
-        }
-      }
-
-      if (data && data.length > 0) {
-        setSearchResults(data);
-        const top = data[0];
+      const data = await geocodeSearch(queryText, userLocation);
+      const top = data[0] || cachedTop;
+      if (top) {
         const newLoc = {
           lat: parseFloat(top.lat),
           lng: parseFloat(top.lon),
           name: top.display_name
         };
+        setSearchQuery(top.display_name);
         setSearchedLocation(newLoc);
         setRouteDestination(null);
         addToSearchHistory({ name: top.display_name, address: top.display_name, lat: newLoc.lat, lng: newLoc.lng });
         onSelectPlaceToNavigate?.(newLoc);
+      } else {
+        alert(`No location found for "${queryText}". Try adding city or area name.`);
       }
-    } catch (err) {
-      console.error('Search error:', err);
+    } catch {
+      alert('Unable to search location right now. Check your internet connection.');
     } finally {
       setIsSearching(false);
+      setSearchResults([]);
     }
   };
 
-  const handleSelectSearchResult = (item: any) => {
+  const handleSelectSearchResult = (item: GeocodeCandidate) => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    latestSearchIdRef.current += 1;
+    searchInputRef.current?.blur();
+
     const loc = {
       lat: parseFloat(item.lat),
       lng: parseFloat(item.lon),
@@ -587,19 +598,12 @@ export const MapView: React.FC<MapViewProps> = ({
           <form onSubmit={handleLocationSearch} className="flex items-center gap-1.5 bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-2xl p-1.5 shadow-2xl">
             <Search className="w-4 h-4 text-indigo-400 ml-2 shrink-0" />
             <input
+              ref={searchInputRef}
               type="text"
               enterKeyHint="search"
               placeholder="Search place (e.g. Madurai, ECR)..."
               value={searchQuery}
-              onChange={(e) => {
-                const val = e.target.value;
-                setSearchQuery(val);
-                if (!val.trim()) {
-                  setSearchedLocation(null);
-                  setSearchResults([]);
-                  setIsNavigating(false);
-                }
-              }}
+              onChange={(e) => handleSearchInputChange(e.target.value)}
               className="w-full min-w-0 bg-transparent text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none px-1.5"
             />
             {isSearching && <Loader2 className="w-4 h-4 animate-spin text-indigo-400 shrink-0 mr-1" />}
@@ -1020,6 +1024,7 @@ export const MapView: React.FC<MapViewProps> = ({
         onClose={() => setShowDirectionModal(false)}
         travelMode={travelMode}
         onTravelModeChange={setTravelMode}
+        userLocation={userLocation}
         searchHistory={searchHistory}
         onClearHistory={() => {
           setSearchHistory([]);
