@@ -21,6 +21,7 @@ function getTripMembers(tripId) {
     JOIN users u ON tm.user_id = u.id
     LEFT JOIN location_sessions ls ON (ls.trip_id = tm.trip_id AND ls.user_id = u.id)
     WHERE tm.trip_id = ?
+    ORDER BY CASE WHEN tm.role = 'admin' THEN 0 ELSE 1 END, tm.joined_at ASC, tm.rowid ASC
   `).all(tripId);
 }
 
@@ -306,7 +307,7 @@ router.post('/:tripId/stops', (req, res) => {
   }
 });
 
-// Leave a Trip (for any member)
+// Leave a Trip (promotes earliest joined member to admin if admin leaves)
 router.post('/:tripId/leave', (req, res) => {
   try {
     const { tripId } = req.params;
@@ -315,29 +316,65 @@ router.post('/:tripId/leave', (req, res) => {
 
     const u = db.prepare('SELECT name FROM users WHERE id = ?').get(userId);
     const leaverName = (userName && String(userName).trim()) || u?.name || 'Member';
+    const leavingMember = db
+      .prepare('SELECT role FROM trip_members WHERE trip_id = ? AND user_id = ?')
+      .get(tripId, userId);
 
     db.prepare('DELETE FROM trip_members WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
     db.prepare('DELETE FROM location_sessions WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
+
+    const remaining = db
+      .prepare('SELECT user_id, role FROM trip_members WHERE trip_id = ? ORDER BY joined_at ASC, rowid ASC')
+      .all(tripId);
+
+    let nextAdminUserId = null;
+    if (remaining.length === 0) {
+      db.prepare('DELETE FROM trips WHERE id = ?').run(tripId);
+    } else {
+      const hasAdmin = remaining.some((m) => m.role === 'admin');
+      if (leavingMember?.role === 'admin' || !hasAdmin) {
+        nextAdminUserId = remaining[0].user_id;
+        db.prepare('UPDATE trip_members SET role = ? WHERE trip_id = ? AND user_id = ?').run(
+          'admin',
+          tripId,
+          nextAdminUserId
+        );
+        db.prepare('UPDATE trips SET owner_id = ? WHERE id = ?').run(nextAdminUserId, tripId);
+      }
+    }
 
     const io = req.app.get('io');
     if (io) {
       io.to(`trip-${tripId}`).emit('member-left', {
         userId,
         userName: leaverName,
+        nextAdminUserId,
         timestamp: new Date()
       });
     }
 
-    res.json({ success: true });
+    res.json({ success: true, nextAdminUserId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Delete a Trip
+// Delete a Trip (Admin only when userId provided)
 router.delete('/:tripId', (req, res) => {
   try {
     const { tripId } = req.params;
+    const userId = req.query.userId || req.body?.userId;
+    if (userId) {
+      const trip = db.prepare('SELECT owner_id FROM trips WHERE id = ?').get(tripId);
+      if (!trip) return res.status(404).json({ error: 'Trip not found.' });
+      const member = db
+        .prepare('SELECT role FROM trip_members WHERE trip_id = ? AND user_id = ?')
+        .get(tripId, userId);
+      const isAdmin = member ? member.role === 'admin' : trip.owner_id === userId;
+      if (!isAdmin) {
+        return res.status(403).json({ error: 'Only the group admin can delete this group.' });
+      }
+    }
     db.prepare('DELETE FROM trips WHERE id = ?').run(tripId);
     res.json({ success: true });
   } catch (err) {

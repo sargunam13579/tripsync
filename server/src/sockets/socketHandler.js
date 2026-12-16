@@ -42,6 +42,19 @@ function setupSockets(io) {
       });
     });
 
+    socket.on('heartbeat', ({ tripId, userId, userName }) => {
+      if (!tripId || !userId) return;
+      socket.join(`trip-${tripId}`);
+      socket.tripId = tripId;
+      socket.userId = userId;
+      if (userName) socket.userName = userName;
+      try {
+        db.prepare(
+          'UPDATE location_sessions SET is_online = 1, last_updated = CURRENT_TIMESTAMP WHERE trip_id = ? AND user_id = ?'
+        ).run(tripId, userId);
+      } catch (err) {}
+    });
+
     // Handle live location & battery update
     socket.on('location-update', (data) => {
       const { tripId, userId, lat, lng, speed, batteryLevel, sharingActive } = data;

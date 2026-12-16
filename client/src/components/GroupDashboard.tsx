@@ -260,6 +260,13 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
     } catch {}
   };
 
+  const currentMember = members.find((m) => m.id === currentUserId);
+  const isAdmin = currentMember
+    ? currentMember.role === 'admin'
+    : activeTrip
+      ? activeTrip.owner_id === currentUserId
+      : false;
+
   const getMemberDistanceInfo = (member: TripMember) => {
     if (member.lat == null || member.lng == null) {
       return {
@@ -376,11 +383,11 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                       <LogOut className="w-4 h-4" />
                     </button>
                   )}
-                  {onDeleteTrip && (
+                  {onDeleteTrip && isAdmin && (
                     <button
                       onClick={() => onDeleteTrip(activeTrip.id)}
                       className="p-2 bg-rose-600/20 hover:bg-rose-600 text-rose-400 hover:text-white rounded-lg border border-rose-500/40 transition-colors"
-                      title="Delete Trip"
+                      title="Delete Trip (Admin Only)"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -412,13 +419,21 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {members.map((member) => {
                     const { distLabel, etaLabel } = getMemberDistanceInfo(member);
+                    const memberIsAdmin = member.role === 'admin';
                     return (
                       <div
                         key={member.id}
-                        className={`bg-slate-800/80 border-2 p-3 rounded-xl flex items-center justify-between gap-2 transition-colors ${
+                        className={`relative bg-slate-800/80 border-2 p-3 ${
+                          memberIsAdmin ? 'pt-6' : ''
+                        } rounded-xl flex items-center justify-between gap-2 transition-colors ${
                           member.is_online ? 'border-emerald-500' : 'border-rose-500'
                         }`}
                       >
+                        {memberIsAdmin && (
+                          <span className="absolute top-1.5 left-2 text-[8px] leading-none px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-300 font-bold border border-indigo-500/40 tracking-wider">
+                            ADMIN
+                          </span>
+                        )}
                         <div className="flex items-center gap-3 min-w-0">
                           <img
                             src={member.avatar}
@@ -426,13 +441,8 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                             className="w-10 h-10 rounded-full object-cover bg-slate-700 shrink-0"
                           />
                           <div className="min-w-0">
-                            <h5 className="text-sm font-bold text-white flex items-center gap-1 truncate">
-                              <span className="truncate">{member.name}</span>
-                              {member.role === 'admin' && (
-                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-400 font-bold border border-indigo-500/30 shrink-0">
-                                  ADMIN
-                                </span>
-                              )}
+                            <h5 className="text-sm font-bold text-white truncate">
+                              {member.name}
                             </h5>
                           </div>
                         </div>

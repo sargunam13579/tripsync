@@ -134,7 +134,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/80">
                 {notifications.length === 0 ? (
                   <p className="p-4 text-center text-xs text-slate-400">
-                    No activity yet. Joined, Left, Online &amp; Offline updates appear here.
+                    No activity yet. Joined &amp; Left updates appear here.
                   </p>
                 ) : (
                   notifications.map((n) => (

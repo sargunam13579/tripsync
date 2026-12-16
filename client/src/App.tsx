@@ -175,8 +175,6 @@ export function App() {
         const pm = prevMap.get(nm.id);
         if (!pm) {
           pushNotification('joined', nm.name);
-        } else if (!!nm.is_online !== !!pm.is_online && nm.id !== liveSyncRef.current.user.id) {
-          pushNotification(nm.is_online ? 'online' : 'offline', nm.name);
         }
       });
 
@@ -505,18 +503,13 @@ export function App() {
       loadTripDetails(activeTrip.id);
     };
 
-    const onMemberOnline = (payload?: { userId?: string; userName?: string }) => {
-      if (payload?.userId && payload.userId !== user.id) {
-        pushNotification('online', payload.userName || 'Member');
+    const onMemberOnline = (payload?: { userId?: string }) => {
+      if (payload?.userId) {
         setGroupMembers((prev) => prev.map((m) => (m.id === payload.userId ? { ...m, is_online: true } : m)));
       }
     };
 
-    const onMemberOffline = (payload: { userId: string; userName?: string }) => {
-      if (payload?.userId && payload.userId !== user.id) {
-        const matched = groupMembers.find((m) => m.id === payload.userId);
-        pushNotification('offline', payload.userName || matched?.name || 'Member');
-      }
+    const onMemberOffline = (payload: { userId: string }) => {
       setGroupMembers((prev) => prev.map((m) => (m.id === payload.userId ? { ...m, is_online: false } : m)));
     };
 
@@ -531,14 +524,38 @@ export function App() {
     socket.on('member-online', onMemberOnline);
     socket.on('member-offline', onMemberOffline);
 
+    // Stay online across ALL TripSync pages (Map, Group, AI, Split, Chat, Profile, SOS)
     const syncInterval = setInterval(() => {
-      if (activeTab === 'group' || activeTab === 'map') {
+      socket.emit('heartbeat', { tripId: activeTrip.id, userId: user.id, userName: user.name });
+      loadTripDetails(activeTrip.id);
+    }, 8000);
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        socket.emit('heartbeat', { tripId: activeTrip.id, userId: user.id, userName: user.name });
         loadTripDetails(activeTrip.id);
       }
-    }, 6000);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let appStateHandle: any = null;
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          joinRoom();
+          loadTripDetails(activeTrip.id);
+        }
+      })
+        .then((h) => {
+          appStateHandle = h;
+        })
+        .catch(() => {});
+    }
 
     return () => {
       clearInterval(syncInterval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      appStateHandle?.remove?.();
       socket.off('connect', onConnect);
       socket.off('location-broadcast', onLocationBroadcast);
       socket.off('new-message', onNewMessage);
@@ -550,7 +567,7 @@ export function App() {
       socket.off('member-online', onMemberOnline);
       socket.off('member-offline', onMemberOffline);
     };
-  }, [activeTrip?.id, user?.id, activeTab, loadTripDetails, pushNotification]);
+  }, [activeTrip?.id, user?.id, loadTripDetails, pushNotification]);
 
   const handleSaveProfileAndPreferences = async (
     profile: { name: string; age: number | null; gender: string; avatar: string },
@@ -787,8 +804,13 @@ export function App() {
 
   const handleDeleteTrip = async (tripId: string) => {
     try {
-      await api.delete(`/trips/${tripId}`);
-    } catch {}
+      await api.delete(`/trips/${tripId}`, { params: { userId: user.id } });
+    } catch (err: any) {
+      if (err?.response?.status === 403 && err?.response?.data?.error) {
+        alert(err.response.data.error);
+        return;
+      }
+    }
     deleteLocalTripBundle(tripId);
     const remaining = userTrips.filter((t) => t.id !== tripId);
     setUserTrips(remaining);
