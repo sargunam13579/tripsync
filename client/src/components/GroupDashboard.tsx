@@ -351,6 +351,41 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
     setSubPage('join');
   };
 
+  if (subPage === 'create' && mapPickerTarget !== null) {
+    return (
+      <LocationPickerModal
+        isOpen={true}
+        title={mapPickerTarget === 'start' ? 'Pin Start Location' : 'Pin Destination Location'}
+        initialLocation={
+          mapPickerTarget === 'start' && tripForm.startLat != null && tripForm.startLng != null
+            ? { lat: tripForm.startLat, lng: tripForm.startLng }
+            : mapPickerTarget === 'dest' && tripForm.destLat != null && tripForm.destLng != null
+              ? { lat: tripForm.destLat, lng: tripForm.destLng }
+              : userLocation || null
+        }
+        onClose={() => setMapPickerTarget(null)}
+        onConfirm={(picked) => {
+          if (mapPickerTarget === 'start') {
+            setTripForm((prev) => ({
+              ...prev,
+              startLocation: picked.name,
+              startLat: picked.lat,
+              startLng: picked.lng
+            }));
+          } else if (mapPickerTarget === 'dest') {
+            setTripForm((prev) => ({
+              ...prev,
+              destination: picked.name,
+              destLat: picked.lat,
+              destLng: picked.lng
+            }));
+          }
+          setMapPickerTarget(null);
+        }}
+      />
+    );
+  }
+
   if (subPage === 'create') {
     return (
       <div className="p-4 pb-24 max-w-2xl mx-auto space-y-5">
@@ -483,37 +518,6 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
             </button>
           </div>
         </div>
-
-        <LocationPickerModal
-          isOpen={mapPickerTarget !== null}
-          title={mapPickerTarget === 'start' ? 'Pin Start Location' : 'Pin Destination Location'}
-          initialLocation={
-            mapPickerTarget === 'start' && tripForm.startLat != null && tripForm.startLng != null
-              ? { lat: tripForm.startLat, lng: tripForm.startLng }
-              : mapPickerTarget === 'dest' && tripForm.destLat != null && tripForm.destLng != null
-                ? { lat: tripForm.destLat, lng: tripForm.destLng }
-                : userLocation || null
-          }
-          onClose={() => setMapPickerTarget(null)}
-          onConfirm={(picked) => {
-            if (mapPickerTarget === 'start') {
-              setTripForm((prev) => ({
-                ...prev,
-                startLocation: picked.name,
-                startLat: picked.lat,
-                startLng: picked.lng
-              }));
-            } else if (mapPickerTarget === 'dest') {
-              setTripForm((prev) => ({
-                ...prev,
-                destination: picked.name,
-                destLat: picked.lat,
-                destLng: picked.lng
-              }));
-            }
-            setMapPickerTarget(null);
-          }}
-        />
       </div>
     );
   }
