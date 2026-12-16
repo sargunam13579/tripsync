@@ -1,6 +1,8 @@
-import { Trip, TripMember, TripStop, Message, Poll, Expense, Settlement, User } from '../types';
+import { Trip, TripMember, TripStop, Message, Poll, Expense, Settlement, User, TripHistoryItem } from '../types';
+import { getDistanceKm } from './geo';
 
 const LOCAL_TRIPS_KEY = 'tripsync_local_trips';
+const LOCAL_HISTORY_KEY = 'tripsync_trip_history';
 
 export interface LocalTripBundle {
   trip: Trip;
@@ -196,4 +198,93 @@ export function computeExpenseSummary(expenses: Expense[], members: TripMember[]
   }
 
   return { totalExpense, settlements };
+}
+
+export function getLocalTripHistory(userId: string): TripHistoryItem[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
+    const all: TripHistoryItem[] = raw ? JSON.parse(raw) : [];
+    return all.filter((h) => h.user_id === userId);
+  } catch {
+    return [];
+  }
+}
+
+export function mergeTripHistoryLists(
+  primary: TripHistoryItem[],
+  secondary: TripHistoryItem[]
+): TripHistoryItem[] {
+  const map = new Map<string, TripHistoryItem>();
+  [...secondary, ...primary].forEach((item) => {
+    if (!item?.id) return;
+    const key = item.id;
+    if (!map.has(key)) map.set(key, item);
+  });
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.finished_at).getTime() - new Date(a.finished_at).getTime()
+  );
+}
+
+export function saveLocalTripHistoryEntry(entry: TripHistoryItem) {
+  try {
+    const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
+    const all: TripHistoryItem[] = raw ? JSON.parse(raw) : [];
+    const next = [entry, ...all.filter((h) => h.id !== entry.id && !(h.user_id === entry.user_id && h.trip_id === entry.trip_id && h.finished_at === entry.finished_at))];
+    localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+export function buildLocalTripHistoryEntry(params: {
+  trip: Trip;
+  user: User;
+  members: TripMember[];
+  stops: TripStop[];
+  expenses: Expense[];
+  totalExpense: number;
+  messagesCount: number;
+}): TripHistoryItem {
+  const { trip, user, members, stops, expenses, totalExpense, messagesCount } = params;
+  const selfMember = members.find((m) => m.id === user.id);
+  const userRole: 'admin' | 'member' =
+    selfMember?.role === 'admin' || trip.owner_id === user.id ? 'admin' : 'member';
+  const dist =
+    Number.isFinite(Number(trip.start_lat)) &&
+    Number.isFinite(Number(trip.start_lng)) &&
+    Number.isFinite(Number(trip.dest_lat)) &&
+    Number.isFinite(Number(trip.dest_lng))
+      ? Math.round(getDistanceKm(trip.start_lat, trip.start_lng, trip.dest_lat, trip.dest_lng) * 10) / 10
+      : 0;
+  const nowIso = new Date().toISOString();
+
+  return {
+    id: `hist-${trip.id}-${user.id}-${Date.now()}`,
+    user_id: user.id,
+    trip_id: trip.id,
+    trip_name: trip.name,
+    trip_code: trip.trip_code,
+    trip_type: trip.trip_type || 'road_trip',
+    start_location: trip.start_location || 'Start',
+    start_lat: trip.start_lat ?? null,
+    start_lng: trip.start_lng ?? null,
+    destination: trip.destination,
+    dest_lat: trip.dest_lat ?? null,
+    dest_lng: trip.dest_lng ?? null,
+    date_time: trip.date_time || nowIso,
+    description: trip.description || '',
+    user_role: userRole,
+    distance_km: dist,
+    member_count: Math.max(1, members.length),
+    members: members.map((m) => ({
+      id: m.id,
+      name: m.name,
+      avatar: m.avatar,
+      role: m.role
+    })),
+    stops,
+    expenses,
+    total_expense: totalExpense,
+    messages_count: messagesCount,
+    created_at: trip.date_time || nowIso,
+    finished_at: nowIso
+  };
 }

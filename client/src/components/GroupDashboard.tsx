@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Users,
-  Plus,
   QrCode,
   ScanLine,
   Upload,
@@ -13,14 +12,21 @@ import {
   RefreshCw,
   LogOut,
   Phone,
-  Video
+  Video,
+  CheckCircle2,
+  History,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Route,
+  Receipt
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
 import { Share } from '@capacitor/share';
 import QRCode from 'qrcode';
 import { Html5Qrcode } from 'html5-qrcode';
-import { Trip, TripMember, MeetingPoint } from '../types';
+import { Trip, TripMember, MeetingPoint, TripHistoryItem } from '../types';
 import { getDistanceKm } from '../utils/geo';
 import { LocationPickerModal } from './LocationPickerModal';
 import { LocationSearchField } from './LocationSearchField';
@@ -28,6 +34,7 @@ import { LocationSearchField } from './LocationSearchField';
 interface GroupDashboardProps {
   activeTrip: Trip | null;
   userTrips?: (Trip & { role?: string; member_count?: number })[];
+  tripHistory?: TripHistoryItem[];
   members: TripMember[];
   currentUserId?: string;
   meetingPoints: MeetingPoint[];
@@ -38,6 +45,7 @@ interface GroupDashboardProps {
   onSelectTrip?: (tripId: string) => void;
   onDeleteTrip?: (tripId: string) => void;
   onLeaveTrip?: (tripId: string) => void;
+  onFinishTrip?: (tripId: string) => void;
   onRefreshTrip?: () => void;
   onCallMember?: (member: TripMember, callType: 'voice' | 'video') => void;
   onAcceptMeetingPoint: (mp: MeetingPoint) => void;
@@ -49,6 +57,7 @@ interface GroupDashboardProps {
 export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   activeTrip,
   userTrips = [],
+  tripHistory = [],
   members,
   currentUserId,
   meetingPoints,
@@ -59,6 +68,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onSelectTrip,
   onDeleteTrip,
   onLeaveTrip,
+  onFinishTrip,
   onRefreshTrip,
   onCallMember,
   onOpenAnalytics
@@ -97,6 +107,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
     maxMembers: 10
   });
   const [mapPickerTarget, setMapPickerTarget] = useState<'start' | 'dest' | null>(null);
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
 
   const [joinCodeInput, setJoinCodeInput] = useState('');
 
@@ -312,21 +323,9 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
 
   return (
     <div className="p-4 max-w-5xl mx-auto space-y-6">
-      {/* Saved / Joined Trips Switcher + Quick Create/Join */}
-      {(userTrips.length > 0 || activeTrip) && (
+      {/* Legacy multiple-trip switcher (only shown if >1 active trip exists; creation/joining disabled while active) */}
+      {userTrips.length > 1 && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
-          <button
-            onClick={() => setShowCreateModal(true)}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap bg-indigo-600 hover:bg-indigo-500 text-white flex items-center gap-1 shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" /> New
-          </button>
-          <button
-            onClick={() => setShowJoinModal(true)}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-700 flex items-center gap-1 shrink-0"
-          >
-            <QrCode className="w-3.5 h-3.5" /> Join
-          </button>
           {userTrips.map((t) => {
             const isCurrent = activeTrip?.id === t.id;
             return (
@@ -362,14 +361,32 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   <span>{activeTrip.start_location}</span> ➔{' '}
                   <span className="text-emerald-400 font-semibold">{activeTrip.destination}</span>
                 </p>
-                {onOpenAnalytics && (
-                  <button
-                    onClick={onOpenAnalytics}
-                    className="mt-2.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
-                  >
-                    <BarChart3 className="w-3.5 h-3.5" /> View Trip Analytics
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                  {onOpenAnalytics && (
+                    <button
+                      onClick={onOpenAnalytics}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" /> View Trip Analytics
+                    </button>
+                  )}
+                  {onFinishTrip && (
+                    <button
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Finish "${activeTrip.name}"? Full trip details will be saved to your Trip History and you will leave this group trip so you can create or join a new one.`
+                          )
+                        ) {
+                          onFinishTrip(activeTrip.id);
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shadow"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Finish Trip
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Trip Share Code */}
@@ -532,6 +549,200 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
         </div>
       )}
 
+      {/* Finished Trip History */}
+      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-3">
+        <div className="flex items-center justify-between">
+          <h4 className="text-sm font-bold text-white flex items-center gap-2">
+            <History className="w-4 h-4 text-emerald-400" />
+            <span>Trip History ({tripHistory.length})</span>
+          </h4>
+          {tripHistory.length > 0 && (
+            <span className="text-[11px] text-slate-400">Tap a trip to view full details</span>
+          )}
+        </div>
+
+        {tripHistory.length === 0 ? (
+          <p className="text-xs text-slate-400 bg-slate-800/50 border border-slate-800 rounded-xl p-3">
+            No completed trips yet. Tap <span className="text-emerald-400 font-semibold">Finish Trip</span> when your trip ends to save full trip details here and unlock creating or joining your next group trip.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {tripHistory.map((item) => {
+              const isExpanded = expandedHistoryId === item.id;
+              const finishedLabel = item.finished_at
+                ? new Date(item.finished_at).toLocaleString([], {
+                    dateStyle: 'medium',
+                    timeStyle: 'short'
+                  })
+                : 'Completed';
+              const createdLabel = item.created_at
+                ? new Date(item.created_at).toLocaleString([], {
+                    dateStyle: 'medium',
+                    timeStyle: 'short'
+                  })
+                : null;
+
+              return (
+                <div
+                  key={item.id}
+                  className="bg-slate-800/70 border border-slate-700/80 rounded-xl overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setExpandedHistoryId(isExpanded ? null : item.id)}
+                    className="w-full text-left p-3.5 hover:bg-slate-800 transition-colors flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-bold text-white truncate">{item.trip_name}</span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                          {item.trip_code}
+                        </span>
+                        <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">
+                          {item.user_role}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 flex items-center gap-1 flex-wrap">
+                        <MapPin className="w-3 h-3 text-indigo-400 shrink-0" />
+                        <span>{item.start_location}</span> ➔{' '}
+                        <span className="text-emerald-400 font-semibold">{item.destination}</span>
+                      </p>
+                      <div className="flex items-center gap-3 text-[11px] text-slate-400 flex-wrap pt-0.5">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" /> {finishedLabel}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Users className="w-3 h-3" /> {item.member_count} members
+                        </span>
+                        {item.distance_km > 0 && (
+                          <span className="inline-flex items-center gap-1">
+                            <Route className="w-3 h-3" /> {item.distance_km} km
+                          </span>
+                        )}
+                        {item.total_expense > 0 && (
+                          <span className="inline-flex items-center gap-1 text-amber-300">
+                            <Receipt className="w-3 h-3" /> ₹{item.total_expense}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-slate-400 shrink-0 pt-1">
+                      {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="border-t border-slate-700/80 bg-slate-900/60 p-3.5 space-y-3 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300">
+                        <div>
+                          <span className="text-slate-400">Trip Type:</span>{' '}
+                          <span className="capitalize">{(item.trip_type || 'road_trip').replace('_', ' ')}</span>
+                        </div>
+                        {createdLabel && (
+                          <div>
+                            <span className="text-slate-400">Started:</span> {createdLabel}
+                          </div>
+                        )}
+                        <div>
+                          <span className="text-slate-400">Finished:</span> {finishedLabel}
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Chat Messages:</span> {item.messages_count || 0}
+                        </div>
+                        {item.start_lat != null && item.start_lng != null && (
+                          <div>
+                            <span className="text-slate-400">Start Coords:</span>{' '}
+                            <span className="font-mono text-[10px]">
+                              {Number(item.start_lat).toFixed(4)}, {Number(item.start_lng).toFixed(4)}
+                            </span>
+                          </div>
+                        )}
+                        {item.dest_lat != null && item.dest_lng != null && (
+                          <div>
+                            <span className="text-slate-400">Dest Coords:</span>{' '}
+                            <span className="font-mono text-[10px]">
+                              {Number(item.dest_lat).toFixed(4)}, {Number(item.dest_lng).toFixed(4)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {item.members && item.members.length > 0 && (
+                        <div>
+                          <span className="text-[11px] font-bold text-slate-300 block mb-1.5">
+                            Group Members ({item.members.length})
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {item.members.map((m) => (
+                              <div
+                                key={m.id}
+                                className="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
+                              >
+                                {m.avatar && (
+                                  <img
+                                    src={m.avatar}
+                                    alt={m.name}
+                                    className="w-4 h-4 rounded-full object-cover"
+                                  />
+                                )}
+                                <span>{m.name}</span>
+                                {m.role === 'admin' && (
+                                  <span className="text-[9px] text-indigo-300 font-bold uppercase">Admin</span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {item.stops && item.stops.length > 0 && (
+                        <div>
+                          <span className="text-[11px] font-bold text-slate-300 block mb-1">
+                            Stops Visited ({item.stops.length})
+                          </span>
+                          <div className="space-y-1">
+                            {item.stops.map((st, idx) => (
+                              <div key={st.id || idx} className="text-[11px] text-slate-300 flex items-center gap-1.5">
+                                <span className="text-indigo-400 font-bold">{idx + 1}.</span>
+                                <span className="font-medium text-white">{st.name}</span>
+                                {st.category && <span className="text-slate-400">({st.category})</span>}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {item.expenses && item.expenses.length > 0 && (
+                        <div>
+                          <span className="text-[11px] font-bold text-slate-300 block mb-1">
+                            Expenses (Total: ₹{item.total_expense})
+                          </span>
+                          <div className="space-y-1">
+                            {item.expenses.map((exp, idx) => (
+                              <div
+                                key={exp.id || idx}
+                                className="text-[11px] text-slate-300 flex items-center justify-between bg-slate-800/70 rounded-lg px-2 py-1"
+                              >
+                                <span className="truncate">
+                                  {exp.payer_name}: {exp.description || exp.category}
+                                </span>
+                                <span className="font-mono text-amber-300 font-semibold shrink-0 ml-2">
+                                  ₹{exp.amount}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* QR Invite Modal */}
       {showQRModal && activeTrip && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -647,6 +858,15 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   }
                   onCreateTrip(tripForm);
                   setShowCreateModal(false);
+                  setTripForm({
+                    name: '',
+                    startLocation: '',
+                    destination: '',
+                    dateTime: new Date().toISOString().slice(0, 16),
+                    description: '',
+                    tripType: 'road_trip',
+                    maxMembers: 10
+                  });
                 }}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-lg"
               >

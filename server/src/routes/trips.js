@@ -53,6 +53,108 @@ function upsertMemberLocation(tripId, userId, lat, lng, batteryLevel) {
   `).run(tripId, userId, cleanLat, cleanLng, cleanBat);
 }
 
+function getUserActiveTrip(userId) {
+  return db.prepare(`
+    SELECT t.id, t.name, t.trip_code
+    FROM trip_members tm
+    JOIN trips t ON t.id = tm.trip_id
+    WHERE tm.user_id = ?
+    ORDER BY tm.joined_at DESC
+    LIMIT 1
+  `).get(userId);
+}
+
+function haversineDistanceKm(lat1, lng1, lat2, lng2) {
+  const nums = [lat1, lng1, lat2, lng2].map(Number);
+  if (!nums.every(Number.isFinite)) return 0;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(nums[2] - nums[0]);
+  const dLng = toRad(nums[3] - nums[1]);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(nums[0])) * Math.cos(toRad(nums[2])) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 10) / 10;
+}
+
+function leaveTripAndTransferAdmin(tripId, userId, userName, io) {
+  const u = db.prepare('SELECT name FROM users WHERE id = ?').get(userId);
+  const leaverName = (userName && String(userName).trim()) || u?.name || 'Member';
+  const leavingMember = db
+    .prepare('SELECT role FROM trip_members WHERE trip_id = ? AND user_id = ?')
+    .get(tripId, userId);
+
+  db.prepare('DELETE FROM trip_members WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
+  db.prepare('DELETE FROM location_sessions WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
+
+  const remaining = db
+    .prepare('SELECT user_id, role FROM trip_members WHERE trip_id = ? ORDER BY joined_at ASC, rowid ASC')
+    .all(tripId);
+
+  let nextAdminUserId = null;
+  if (remaining.length === 0) {
+    db.prepare('DELETE FROM trips WHERE id = ?').run(tripId);
+  } else {
+    const hasAdmin = remaining.some((m) => m.role === 'admin');
+    if (leavingMember?.role === 'admin' || !hasAdmin) {
+      nextAdminUserId = remaining[0].user_id;
+      db.prepare('UPDATE trip_members SET role = ? WHERE trip_id = ? AND user_id = ?').run(
+        'admin',
+        tripId,
+        nextAdminUserId
+      );
+      db.prepare('UPDATE trips SET owner_id = ? WHERE id = ?').run(nextAdminUserId, tripId);
+    }
+  }
+
+  if (io) {
+    io.to(`trip-${tripId}`).emit('member-left', {
+      userId,
+      userName: leaverName,
+      nextAdminUserId,
+      timestamp: new Date()
+    });
+  }
+
+  return { leaverName, nextAdminUserId };
+}
+
+function formatHistoryRow(row) {
+  let members = [];
+  let stops = [];
+  let expenses = [];
+  try { members = JSON.parse(row.members_json || '[]'); } catch {}
+  try { stops = JSON.parse(row.stops_json || '[]'); } catch {}
+  try { expenses = JSON.parse(row.expenses_json || '[]'); } catch {}
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    trip_id: row.trip_id,
+    trip_name: row.trip_name,
+    trip_code: row.trip_code,
+    trip_type: row.trip_type,
+    start_location: row.start_location,
+    start_lat: row.start_lat,
+    start_lng: row.start_lng,
+    destination: row.destination,
+    dest_lat: row.dest_lat,
+    dest_lng: row.dest_lng,
+    date_time: row.date_time,
+    description: row.description,
+    user_role: row.user_role,
+    distance_km: row.distance_km || 0,
+    member_count: row.member_count || members.length || 1,
+    members,
+    stops,
+    expenses,
+    total_expense: row.total_expense || 0,
+    messages_count: row.messages_count || 0,
+    created_at: row.created_at,
+    finished_at: row.finished_at
+  };
+}
+
 // Create a new Trip
 router.post('/create', (req, res) => {
   try {
@@ -82,6 +184,13 @@ router.post('/create', (req, res) => {
     }
 
     db.ensureGuestUser(userId, userName, userAvatar, userAge, userGender);
+
+    const activeMembership = getUserActiveTrip(userId);
+    if (activeMembership) {
+      return res.status(409).json({
+        error: `You are already in an active group trip ("${activeMembership.name}"). Finish or leave your current trip before creating a new one.`
+      });
+    }
 
     const tripId = 'trip-' + Date.now();
     const tripCode = generateTripCode();
@@ -120,6 +229,13 @@ router.post('/join', (req, res) => {
 
     const cleanCode = tripCode.trim().toUpperCase();
     db.ensureGuestUser(userId, userName, userAvatar, userAge, userGender);
+
+    const activeMembership = getUserActiveTrip(userId);
+    if (activeMembership && activeMembership.trip_code !== cleanCode) {
+      return res.status(409).json({
+        error: `You are already in an active group trip ("${activeMembership.name}"). Finish or leave your current trip before joining another one.`
+      });
+    }
 
     let trip = db.prepare('SELECT * FROM trips WHERE trip_code = ?').get(cleanCode);
     if (!trip && fallbackTrip && fallbackTrip.name && fallbackTrip.destination) {
@@ -196,6 +312,13 @@ router.post('/sync', (req, res) => {
 
     const cleanCode = String(clientTrip.trip_code).trim().toUpperCase();
     db.ensureGuestUser(userId, userName, userAvatar, userAge, userGender);
+
+    const activeMembership = getUserActiveTrip(userId);
+    if (activeMembership && activeMembership.id !== clientTrip.id && activeMembership.trip_code !== cleanCode) {
+      return res.status(409).json({
+        error: `You are already in an active group trip ("${activeMembership.name}").`
+      });
+    }
 
     let trip = db.prepare('SELECT * FROM trips WHERE id = ? OR trip_code = ?').get(clientTrip.id || '', cleanCode);
     const wasRecreated = !trip;
@@ -295,6 +418,23 @@ router.get('/user/:userId', (req, res) => {
   }
 });
 
+// List finished trip history for a user
+router.get('/history/:userId', (req, res) => {
+  try {
+    const { userId } = req.params;
+    const rows = db.prepare(`
+      SELECT *
+      FROM trip_history
+      WHERE user_id = ?
+      ORDER BY finished_at DESC, rowid DESC
+    `).all(userId);
+
+    res.json({ history: rows.map(formatHistoryRow) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Get Trip Details & Members & Stops
 router.get('/:tripId', (req, res) => {
   try {
@@ -352,6 +492,89 @@ router.post('/:tripId/stops', (req, res) => {
   }
 });
 
+// Finish a Trip for this member: save full trip snapshot to Trip History, then leave trip
+router.post('/:tripId/finish', (req, res) => {
+  try {
+    const { tripId } = req.params;
+    const { userId, userName } = req.body || {};
+    if (!userId) return res.status(400).json({ error: 'userId is required.' });
+
+    const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId);
+    if (!trip) return res.status(404).json({ error: 'Trip not found.' });
+
+    const io = req.app.get('io');
+    const members = getTripMembers(tripId, io);
+    const membership = db
+      .prepare('SELECT role FROM trip_members WHERE trip_id = ? AND user_id = ?')
+      .get(tripId, userId);
+    const userRole = membership?.role || (trip.owner_id === userId ? 'admin' : 'member');
+
+    const stops = db.prepare('SELECT id, stop_order, name, category, address, scheduled_time, notes FROM trip_stops WHERE trip_id = ? ORDER BY stop_order ASC').all(tripId);
+    const expenses = db.prepare('SELECT id, payer_id, payer_name, amount, category, description, created_at FROM expenses WHERE trip_id = ? ORDER BY created_at DESC').all(tripId);
+    const totalExpense = Math.round(expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0) * 100) / 100;
+    const msgRow = db.prepare('SELECT COUNT(*) as cnt FROM messages WHERE trip_id = ?').get(tripId);
+    const messagesCount = msgRow?.cnt || 0;
+    const distanceKm = haversineDistanceKm(trip.start_lat, trip.start_lng, trip.dest_lat, trip.dest_lng);
+
+    const memberSnapshots = members.map((m) => ({
+      id: m.id,
+      name: m.name,
+      avatar: m.avatar,
+      role: m.role
+    }));
+
+    const historyId = `hist-${tripId}-${userId}-${Date.now()}`;
+    const finishedAt = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO trip_history (
+        id, user_id, trip_id, trip_name, trip_code, trip_type,
+        start_location, start_lat, start_lng, destination, dest_lat, dest_lng,
+        date_time, description, user_role, distance_km, member_count,
+        members_json, stops_json, expenses_json, total_expense, messages_count,
+        created_at, finished_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      historyId,
+      userId,
+      trip.id,
+      trip.name,
+      trip.trip_code,
+      trip.trip_type || 'road_trip',
+      trip.start_location || 'Start',
+      trip.start_lat ?? null,
+      trip.start_lng ?? null,
+      trip.destination,
+      trip.dest_lat ?? null,
+      trip.dest_lng ?? null,
+      trip.date_time || trip.created_at || finishedAt,
+      trip.description || '',
+      userRole,
+      distanceKm,
+      Math.max(1, memberSnapshots.length),
+      JSON.stringify(memberSnapshots),
+      JSON.stringify(stops),
+      JSON.stringify(expenses),
+      totalExpense,
+      messagesCount,
+      trip.created_at || trip.date_time || finishedAt,
+      finishedAt
+    );
+
+    const inserted = db.prepare('SELECT * FROM trip_history WHERE id = ?').get(historyId);
+    const { nextAdminUserId } = leaveTripAndTransferAdmin(tripId, userId, userName, io);
+
+    res.json({
+      success: true,
+      historyEntry: formatHistoryRow(inserted),
+      nextAdminUserId
+    });
+  } catch (err) {
+    console.error('Finish trip error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Leave a Trip (promotes earliest joined member to admin if admin leaves)
 router.post('/:tripId/leave', (req, res) => {
   try {
@@ -359,45 +582,7 @@ router.post('/:tripId/leave', (req, res) => {
     const { userId, userName } = req.body || {};
     if (!userId) return res.status(400).json({ error: 'userId is required.' });
 
-    const u = db.prepare('SELECT name FROM users WHERE id = ?').get(userId);
-    const leaverName = (userName && String(userName).trim()) || u?.name || 'Member';
-    const leavingMember = db
-      .prepare('SELECT role FROM trip_members WHERE trip_id = ? AND user_id = ?')
-      .get(tripId, userId);
-
-    db.prepare('DELETE FROM trip_members WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
-    db.prepare('DELETE FROM location_sessions WHERE trip_id = ? AND user_id = ?').run(tripId, userId);
-
-    const remaining = db
-      .prepare('SELECT user_id, role FROM trip_members WHERE trip_id = ? ORDER BY joined_at ASC, rowid ASC')
-      .all(tripId);
-
-    let nextAdminUserId = null;
-    if (remaining.length === 0) {
-      db.prepare('DELETE FROM trips WHERE id = ?').run(tripId);
-    } else {
-      const hasAdmin = remaining.some((m) => m.role === 'admin');
-      if (leavingMember?.role === 'admin' || !hasAdmin) {
-        nextAdminUserId = remaining[0].user_id;
-        db.prepare('UPDATE trip_members SET role = ? WHERE trip_id = ? AND user_id = ?').run(
-          'admin',
-          tripId,
-          nextAdminUserId
-        );
-        db.prepare('UPDATE trips SET owner_id = ? WHERE id = ?').run(nextAdminUserId, tripId);
-      }
-    }
-
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`trip-${tripId}`).emit('member-left', {
-        userId,
-        userName: leaverName,
-        nextAdminUserId,
-        timestamp: new Date()
-      });
-    }
-
+    const { nextAdminUserId } = leaveTripAndTransferAdmin(tripId, userId, userName, req.app.get('io'));
     res.json({ success: true, nextAdminUserId });
   } catch (err) {
     res.status(500).json({ error: err.message });

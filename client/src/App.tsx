@@ -28,7 +28,8 @@ import {
   EmergencyContact,
   AIResponse,
   AIChatMessage,
-  GroupNotification
+  GroupNotification,
+  TripHistoryItem
 } from './types';
 import { api, getSocket } from './services/api';
 import { watchAccurateLocation } from './utils/gps';
@@ -40,7 +41,11 @@ import {
   upsertLocalTripBundle,
   updateLocalTripBundle,
   deleteLocalTripBundle,
-  computeExpenseSummary
+  computeExpenseSummary,
+  getLocalTripHistory,
+  mergeTripHistoryLists,
+  saveLocalTripHistoryEntry,
+  buildLocalTripHistoryEntry
 } from './utils/localStore';
 
 const ACTIVE_TRIP_KEY = 'tripsync_active_trip_id';
@@ -98,6 +103,7 @@ export function App() {
   const [sosBanner, setSosBanner] = useState<{ userName: string; lat: number; lng: number } | null>(null);
   const [notifications, setNotifications] = useState<GroupNotification[]>([]);
   const [activeToast, setActiveToast] = useState<GroupNotification | null>(null);
+  const [tripHistory, setTripHistory] = useState<TripHistoryItem[]>(() => getLocalTripHistory(user.id));
   const [aiChatHistory, setAiChatHistory] = useState<AIChatMessage[]>([
     {
       sender: 'ai',
@@ -134,8 +140,8 @@ export function App() {
   } | null>(null);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
-  const liveSyncRef = useRef({ user, userLocation, batteryLevel });
-  liveSyncRef.current = { user, userLocation, batteryLevel };
+  const liveSyncRef = useRef({ user, userLocation, batteryLevel, activeTrip, userTrips });
+  liveSyncRef.current = { user, userLocation, batteryLevel, activeTrip, userTrips };
   const prevMembersSnapRef = useRef<{ tripId: string; members: TripMember[] } | null>(null);
   const lastNotifRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
   const toastTimerRef = useRef<any>(null);
@@ -312,14 +318,22 @@ export function App() {
   const loadUserContext = useCallback(
     async (u: User) => {
       try {
-        const [tripsRes, contactsRes] = await Promise.all([
+        const [tripsRes, contactsRes, historyRes] = await Promise.all([
           api.get(`/trips/user/${u.id}`).catch(() => ({ data: { trips: null } })),
-          api.get(`/sos/contacts/${u.id}`).catch(() => ({ data: { contacts: [] } }))
+          api.get(`/sos/contacts/${u.id}`).catch(() => ({ data: { contacts: [] } })),
+          api.get(`/trips/history/${u.id}`).catch(() => ({ data: { history: null } }))
         ]);
         const serverTrips = tripsRes.data?.trips;
         const localTrips = getLocalTripBundles().map((b) => b.trip);
         const tripsList = Array.isArray(serverTrips) && serverTrips.length > 0 ? serverTrips : localTrips;
         setUserTrips(tripsList);
+
+        const localHistory = getLocalTripHistory(u.id);
+        const serverHistory = Array.isArray(historyRes.data?.history) ? historyRes.data.history : [];
+        const mergedHistory = mergeTripHistoryLists(serverHistory, localHistory);
+        mergedHistory.forEach((entry) => saveLocalTripHistoryEntry(entry));
+        setTripHistory(mergedHistory);
+
         if (contactsRes.data?.contacts) {
           setEmergencyContacts(contactsRes.data.contacts);
         }
@@ -340,11 +354,35 @@ export function App() {
   const parseInviteFromUrl = useCallback((rawInput: string) => {
     const trimmed = (rawInput || '').trim();
     if (!trimmed) return;
+
+    const currentActive = liveSyncRef.current.activeTrip || liveSyncRef.current.userTrips[0];
+    const openInviteIfAllowed = (inviteData: {
+      code: string;
+      name?: string;
+      start?: string;
+      dest?: string;
+      dlat?: number;
+      dlng?: number;
+    }) => {
+      if (currentActive) {
+        if (currentActive.trip_code === inviteData.code) {
+          setActiveTab('group');
+          alert(`You are already in "${currentActive.name}".`);
+        } else {
+          alert(
+            `You are already in an active group trip ("${currentActive.name}"). Finish or leave your current trip before joining a new one.`
+          );
+        }
+        return;
+      }
+      setPendingInvite(inviteData);
+    };
+
     try {
       const parsed = new URL(trimmed);
       const code = parsed.searchParams.get('code') || parsed.searchParams.get('join');
       if (!code) return;
-      setPendingInvite({
+      openInviteIfAllowed({
         code: code.trim().toUpperCase(),
         name: parsed.searchParams.get('name') || undefined,
         start: parsed.searchParams.get('start') || undefined,
@@ -357,7 +395,7 @@ export function App() {
 
     const alphanumericOnly = trimmed.toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (alphanumericOnly.length >= 4 && alphanumericOnly.length <= 12) {
-      setPendingInvite({ code: alphanumericOnly });
+      openInviteIfAllowed({ code: alphanumericOnly });
     }
   }, []);
 
@@ -992,7 +1030,24 @@ export function App() {
   };
 
   // Stop & Trip Handlers
+  const clearActiveTripUIState = () => {
+    localStorage.removeItem(ACTIVE_TRIP_KEY);
+    setActiveTrip(null);
+    setGroupMembers([]);
+    setStops([]);
+    setMessages([]);
+    setPolls([]);
+    setExpenses([]);
+    setSettlements([]);
+    setTotalExpense(0);
+  };
+
   const handleCreateTrip = async (tripData: any) => {
+    if (activeTrip || userTrips.length > 0) {
+      const existingName = activeTrip?.name || userTrips[0]?.name || 'your current trip';
+      alert(`You can only create or join one active group trip at a time. Please finish or leave "${existingName}" first.`);
+      return;
+    }
     let startCoords: { lat: number; lng: number } | null =
       tripData.startLat != null && tripData.startLng != null
         ? { lat: Number(tripData.startLat), lng: Number(tripData.startLng) }
@@ -1069,6 +1124,15 @@ export function App() {
 
   const handleJoinTrip = async (code: string) => {
     const cleanCode = code.trim().toUpperCase();
+    if (activeTrip || userTrips.length > 0) {
+      const existing = activeTrip || userTrips[0];
+      if (existing?.trip_code === cleanCode) {
+        setActiveTab('group');
+        return;
+      }
+      alert(`You are already in an active group trip ("${existing?.name}"). Please finish or leave it before joining another trip.`);
+      return;
+    }
     try {
       const res = await api.post('/trips/join', {
         tripCode: cleanCode,
@@ -1125,15 +1189,7 @@ export function App() {
       if (remaining.length > 0) {
         await loadTripDetails(remaining[0].id);
       } else {
-        localStorage.removeItem(ACTIVE_TRIP_KEY);
-        setActiveTrip(null);
-        setGroupMembers([]);
-        setStops([]);
-        setMessages([]);
-        setPolls([]);
-        setExpenses([]);
-        setSettlements([]);
-        setTotalExpense(0);
+        clearActiveTripUIState();
       }
     }
   };
@@ -1152,15 +1208,50 @@ export function App() {
       if (remaining.length > 0) {
         await loadTripDetails(remaining[0].id);
       } else {
-        localStorage.removeItem(ACTIVE_TRIP_KEY);
-        setActiveTrip(null);
-        setGroupMembers([]);
-        setStops([]);
-        setMessages([]);
-        setPolls([]);
-        setExpenses([]);
-        setSettlements([]);
-        setTotalExpense(0);
+        clearActiveTripUIState();
+      }
+    }
+  };
+
+  const handleFinishTrip = async (tripId: string) => {
+    const targetTrip = activeTrip?.id === tripId ? activeTrip : userTrips.find((t) => t.id === tripId);
+    if (!targetTrip) return;
+
+    const fallbackEntry = buildLocalTripHistoryEntry({
+      trip: targetTrip,
+      user,
+      members: groupMembers,
+      stops,
+      expenses,
+      totalExpense,
+      messagesCount: messages.length
+    });
+
+    let savedEntry: TripHistoryItem = fallbackEntry;
+    try {
+      const socket = getSocket();
+      socket.emit('leave-trip', { tripId, userId: user.id, userName: user.name });
+      const res = await api.post(`/trips/${tripId}/finish`, {
+        userId: user.id,
+        userName: user.name
+      });
+      if (res.data?.historyEntry) {
+        savedEntry = res.data.historyEntry;
+      }
+    } catch {}
+
+    saveLocalTripHistoryEntry(savedEntry);
+    setTripHistory((prev) => mergeTripHistoryLists([savedEntry], prev));
+    pushNotification('left', user.name, `Finished "${targetTrip.name}" and saved to Trip History`);
+
+    deleteLocalTripBundle(tripId);
+    const remaining = userTrips.filter((t) => t.id !== tripId);
+    setUserTrips(remaining);
+    if (activeTrip?.id === tripId) {
+      if (remaining.length > 0) {
+        await loadTripDetails(remaining[0].id);
+      } else {
+        clearActiveTripUIState();
       }
     }
   };
@@ -1170,6 +1261,14 @@ export function App() {
     const invite = pendingInvite;
     setPendingInvite(null);
     setActiveTab('group');
+
+    const currentActive = activeTrip || userTrips[0];
+    if (currentActive) {
+      if (currentActive.trip_code !== invite.code) {
+        alert(`You are already in an active group trip ("${currentActive.name}"). Finish or leave it before joining a new one.`);
+      }
+      return;
+    }
 
     try {
       const res = await api.post('/trips/join', {
@@ -1582,6 +1681,7 @@ export function App() {
           <GroupDashboard
             activeTrip={activeTrip}
             userTrips={userTrips}
+            tripHistory={tripHistory}
             members={groupMembers}
             currentUserId={user.id}
             meetingPoints={meetingPoints.length > 0 ? meetingPoints : activeMeetingPoint ? [activeMeetingPoint] : []}
@@ -1592,6 +1692,7 @@ export function App() {
             onSelectTrip={loadTripDetails}
             onDeleteTrip={handleDeleteTrip}
             onLeaveTrip={handleLeaveTrip}
+            onFinishTrip={handleFinishTrip}
             onRefreshTrip={() => {
               if (activeTrip) loadTripDetails(activeTrip.id);
             }}

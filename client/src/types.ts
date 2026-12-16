@@ -172,3 +172,30 @@ export interface GroupNotification {
   timestamp: string;
   read: boolean;
 }
+
+export interface TripHistoryItem {
+  id: string;
+  user_id: string;
+  trip_id: string;
+  trip_name: string;
+  trip_code: string;
+  trip_type: string;
+  start_location: string;
+  start_lat?: number | null;
+  start_lng?: number | null;
+  destination: string;
+  dest_lat?: number | null;
+  dest_lng?: number | null;
+  date_time?: string;
+  description?: string;
+  user_role: 'admin' | 'member';
+  distance_km: number;
+  member_count: number;
+  members: { id: string; name: string; avatar?: string; role: string }[];
+  stops: TripStop[];
+  expenses: Expense[];
+  total_expense: number;
+  messages_count: number;
+  created_at?: string;
+  finished_at: string;
+}

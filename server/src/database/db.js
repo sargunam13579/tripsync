@@ -219,9 +219,38 @@ function initSchema() {
       resolved_at DATETIME
     );
 
+    CREATE TABLE IF NOT EXISTS trip_history (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      trip_id TEXT NOT NULL,
+      trip_name TEXT NOT NULL,
+      trip_code TEXT NOT NULL,
+      trip_type TEXT DEFAULT 'road_trip',
+      start_location TEXT,
+      start_lat REAL,
+      start_lng REAL,
+      destination TEXT NOT NULL,
+      dest_lat REAL,
+      dest_lng REAL,
+      date_time TEXT,
+      description TEXT,
+      user_role TEXT DEFAULT 'member',
+      distance_km REAL DEFAULT 0,
+      member_count INTEGER DEFAULT 1,
+      members_json TEXT DEFAULT '[]',
+      stops_json TEXT DEFAULT '[]',
+      expenses_json TEXT DEFAULT '[]',
+      total_expense REAL DEFAULT 0,
+      messages_count INTEGER DEFAULT 0,
+      created_at TEXT,
+      finished_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_trip_code ON trips(trip_code);
     CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
     CREATE INDEX IF NOT EXISTS idx_stops_trip ON trip_stops(trip_id);
+    CREATE INDEX IF NOT EXISTS idx_trip_history_user ON trip_history(user_id, finished_at);
   `);
 }
 
