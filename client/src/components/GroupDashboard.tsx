@@ -19,7 +19,8 @@ import {
   ChevronUp,
   Clock,
   Route,
-  Receipt
+  Receipt,
+  ArrowLeft
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -73,8 +74,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onCallMember,
   onOpenAnalytics
 }) => {
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showJoinModal, setShowJoinModal] = useState(false);
+  const [subPage, setSubPage] = useState<'main' | 'create' | 'join'>('main');
   const [showQRModal, setShowQRModal] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [isScanning, setIsScanning] = useState(false);
@@ -132,7 +132,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
     await stopCameraScanner();
     setIsScanning(false);
     setScanError('');
-    setShowJoinModal(false);
+    setSubPage('main');
 
     if (onScannedInvite) {
       onScannedInvite(decodedText);
@@ -174,7 +174,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   };
 
   useEffect(() => {
-    if (!showJoinModal || !isScanning) {
+    if (subPage !== 'join' || !isScanning) {
       stopCameraScanner();
       return;
     }
@@ -208,7 +208,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
       clearTimeout(timer);
       stopCameraScanner();
     };
-  }, [showJoinModal, isScanning]);
+  }, [subPage, isScanning]);
 
   const getTripDeepLink = (trip: Trip) => {
     const params = new URLSearchParams({
@@ -320,6 +320,328 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
     const eta = Math.max(1, Math.round((dist / 45) * 60));
     return { distLabel: `${dist} km away`, etaLabel: `ETA: ${eta} mins` };
   };
+
+  const openCreatePage = () => {
+    setIsScanning(false);
+    setScanError('');
+    setSubPage('create');
+  };
+
+  const openJoinPage = () => {
+    setScanError('');
+    setIsScanning(false);
+    setSubPage('join');
+  };
+
+  if (subPage === 'create') {
+    return (
+      <div className="p-4 pb-24 max-w-2xl mx-auto space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setSubPage('main')}
+            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-bold text-slate-200 flex items-center gap-1.5"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+          <h2 className="text-lg font-extrabold text-white">Create Group Trip</h2>
+          <div className="w-14" />
+        </div>
+
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4 shadow-xl">
+          <div>
+            <label className="text-xs font-semibold text-slate-400 block mb-1.5">Trip Name</label>
+            <input
+              type="text"
+              placeholder="e.g. Pondicherry Weekend Coastal Run"
+              value={tripForm.name}
+              onChange={(e) => setTripForm({ ...tripForm, name: e.target.value })}
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="relative z-20">
+            <LocationSearchField
+              label="Start Location"
+              placeholder="Search start place or pin on map"
+              value={tripForm.startLocation}
+              hasPinnedCoords={tripForm.startLat != null && tripForm.startLng != null}
+              userLocation={userLocation}
+              onChangeText={(text) =>
+                setTripForm((prev) => ({
+                  ...prev,
+                  startLocation: text,
+                  startLat: undefined,
+                  startLng: undefined
+                }))
+              }
+              onSelectLocation={(loc) =>
+                setTripForm((prev) => ({
+                  ...prev,
+                  startLocation: loc.name,
+                  startLat: loc.lat,
+                  startLng: loc.lng
+                }))
+              }
+              onOpenMapPicker={() => setMapPickerTarget('start')}
+            />
+          </div>
+
+          <div className="relative z-10">
+            <LocationSearchField
+              label="Destination"
+              placeholder="Search destination or pin on map"
+              value={tripForm.destination}
+              hasPinnedCoords={tripForm.destLat != null && tripForm.destLng != null}
+              userLocation={userLocation}
+              onChangeText={(text) =>
+                setTripForm((prev) => ({
+                  ...prev,
+                  destination: text,
+                  destLat: undefined,
+                  destLng: undefined
+                }))
+              }
+              onSelectLocation={(loc) =>
+                setTripForm((prev) => ({
+                  ...prev,
+                  destination: loc.name,
+                  destLat: loc.lat,
+                  destLng: loc.lng
+                }))
+              }
+              onOpenMapPicker={() => setMapPickerTarget('dest')}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label className="text-xs font-semibold text-slate-400 block mb-1.5">Trip Type</label>
+              <select
+                value={tripForm.tripType}
+                onChange={(e) => setTripForm({ ...tripForm, tripType: e.target.value })}
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500"
+              >
+                <option value="road_trip">Road Trip</option>
+                <option value="bike_ride">Bike Ride</option>
+                <option value="weekend_getaway">Weekend Getaway</option>
+                <option value="family_tour">Family Tour</option>
+                <option value="trek">Adventure / Trek</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-400 block mb-1.5">Start Date & Time</label>
+              <input
+                type="datetime-local"
+                value={tripForm.dateTime}
+                onChange={(e) => setTripForm({ ...tripForm, dateTime: e.target.value })}
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setSubPage('main')}
+              className="px-5 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!tripForm.name.trim() || !tripForm.destination.trim()) {
+                  alert('Please enter Trip Name and Destination.');
+                  return;
+                }
+                onCreateTrip(tripForm);
+                setSubPage('main');
+                setTripForm({
+                  name: '',
+                  startLocation: '',
+                  destination: '',
+                  dateTime: new Date().toISOString().slice(0, 16),
+                  description: '',
+                  tripType: 'road_trip',
+                  maxMembers: 10
+                });
+              }}
+              className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-sm font-bold shadow-lg"
+            >
+              Create Group Trip
+            </button>
+          </div>
+        </div>
+
+        <LocationPickerModal
+          isOpen={mapPickerTarget !== null}
+          title={mapPickerTarget === 'start' ? 'Pin Start Location' : 'Pin Destination Location'}
+          initialLocation={
+            mapPickerTarget === 'start' && tripForm.startLat != null && tripForm.startLng != null
+              ? { lat: tripForm.startLat, lng: tripForm.startLng }
+              : mapPickerTarget === 'dest' && tripForm.destLat != null && tripForm.destLng != null
+                ? { lat: tripForm.destLat, lng: tripForm.destLng }
+                : userLocation || null
+          }
+          onClose={() => setMapPickerTarget(null)}
+          onConfirm={(picked) => {
+            if (mapPickerTarget === 'start') {
+              setTripForm((prev) => ({
+                ...prev,
+                startLocation: picked.name,
+                startLat: picked.lat,
+                startLng: picked.lng
+              }));
+            } else if (mapPickerTarget === 'dest') {
+              setTripForm((prev) => ({
+                ...prev,
+                destination: picked.name,
+                destLat: picked.lat,
+                destLng: picked.lng
+              }));
+            }
+            setMapPickerTarget(null);
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (subPage === 'join') {
+    return (
+      <div className="p-4 pb-24 max-w-xl mx-auto space-y-5">
+        <div id={fileScannerRegionId} className="hidden" />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleScanImageFile}
+          className="hidden"
+        />
+
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setIsScanning(false);
+              setScanError('');
+              setSubPage('main');
+            }}
+            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-bold text-slate-200 flex items-center gap-1.5"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+          <h2 className="text-lg font-extrabold text-white">Join Group Trip</h2>
+          <button
+            type="button"
+            onClick={() => {
+              if (isScanning) {
+                setIsScanning(false);
+              } else {
+                handleOpenScanner();
+              }
+            }}
+            className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors ${
+              isScanning
+                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                : 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-500/40'
+            }`}
+          >
+            <ScanLine className="w-3.5 h-3.5" />
+            <span>{isScanning ? 'Type Code' : 'Scan'}</span>
+          </button>
+        </div>
+
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-5 shadow-xl">
+          {isScanning ? (
+            <div className="space-y-4">
+              <p className="text-xs text-slate-300">
+                Point your camera at a friend&apos;s TripSync QR code to open and accept the group trip.
+              </p>
+              <div
+                id={scannerRegionId}
+                className="w-full min-h-[260px] rounded-xl overflow-hidden bg-black border border-slate-700"
+              />
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex-1 py-3 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700"
+                >
+                  <Upload className="w-4 h-4" /> Scan QR Image
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsScanning(false)}
+                  className="px-5 py-3 bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold"
+                >
+                  Enter Code
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-xs text-slate-400">
+                Enter the 6-character trip code shared by the trip admin, or tap{' '}
+                <strong className="text-emerald-400">Scan</strong> at the top right.
+              </p>
+              <div>
+                <label className="text-xs font-semibold text-slate-400 block mb-1.5">Trip Code</label>
+                <input
+                  type="text"
+                  placeholder="A7K9P2"
+                  value={joinCodeInput}
+                  onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3.5 text-center text-2xl font-mono font-black text-indigo-400 tracking-widest focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              {scanError && (
+                <div className="bg-rose-950/60 border border-rose-500/40 rounded-xl p-3 text-xs text-rose-300 space-y-2">
+                  <p>{scanError}</p>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-lg font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Upload className="w-4 h-4" /> Pick QR Image Instead
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 border border-slate-700"
+                >
+                  <Upload className="w-4 h-4" /> Upload QR Image
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!joinCodeInput.trim()) {
+                      alert('Please enter a Trip Code or scan QR.');
+                      return;
+                    }
+                    onJoinTrip(joinCodeInput);
+                    setJoinCodeInput('');
+                    setSubPage('main');
+                  }}
+                  className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-sm font-bold shadow-lg"
+                >
+                  Join Group Trip
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="p-4 max-w-5xl mx-auto space-y-6">
@@ -534,13 +856,13 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           </p>
           <div className="flex justify-center gap-3 pt-2">
             <button
-              onClick={() => setShowCreateModal(true)}
+              onClick={openCreatePage}
               className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm rounded-xl shadow-lg"
             >
               Create Trip
             </button>
             <button
-              onClick={() => setShowJoinModal(true)}
+              onClick={openJoinPage}
               className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm rounded-xl border border-slate-700"
             >
               Join Trip
@@ -766,268 +1088,6 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
             >
               <Share2 className="w-4 h-4" /> Share to WhatsApp / Instagram / Others
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Create Trip Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-md space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white">Create New Group Trip</h3>
-              <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-white">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">Trip Name</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Pondicherry Weekend Coastal Run"
-                  value={tripForm.name}
-                  onChange={(e) => setTripForm({ ...tripForm, name: e.target.value })}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-sm text-white focus:outline-none"
-                />
-              </div>
-              <div className="space-y-3">
-                <div className="relative z-20">
-                  <LocationSearchField
-                    label="Start Location"
-                    placeholder="Search start place or pin on map"
-                    value={tripForm.startLocation}
-                    hasPinnedCoords={tripForm.startLat != null && tripForm.startLng != null}
-                    userLocation={userLocation}
-                    onChangeText={(text) =>
-                      setTripForm((prev) => ({
-                        ...prev,
-                        startLocation: text,
-                        startLat: undefined,
-                        startLng: undefined
-                      }))
-                    }
-                    onSelectLocation={(loc) =>
-                      setTripForm((prev) => ({
-                        ...prev,
-                        startLocation: loc.name,
-                        startLat: loc.lat,
-                        startLng: loc.lng
-                      }))
-                    }
-                    onOpenMapPicker={() => setMapPickerTarget('start')}
-                  />
-                </div>
-                <div className="relative z-10">
-                  <LocationSearchField
-                    label="Destination"
-                    placeholder="Search destination or pin on map"
-                    value={tripForm.destination}
-                    hasPinnedCoords={tripForm.destLat != null && tripForm.destLng != null}
-                    userLocation={userLocation}
-                    onChangeText={(text) =>
-                      setTripForm((prev) => ({
-                        ...prev,
-                        destination: text,
-                        destLat: undefined,
-                        destLng: undefined
-                      }))
-                    }
-                    onSelectLocation={(loc) =>
-                      setTripForm((prev) => ({
-                        ...prev,
-                        destination: loc.name,
-                        destLat: loc.lat,
-                        destLng: loc.lng
-                      }))
-                    }
-                    onOpenMapPicker={() => setMapPickerTarget('dest')}
-                  />
-                </div>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button onClick={() => setShowCreateModal(false)} className="px-4 py-2 bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold">
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  if (!tripForm.name.trim() || !tripForm.destination.trim()) {
-                    alert('Please enter Trip Name and Destination.');
-                    return;
-                  }
-                  onCreateTrip(tripForm);
-                  setShowCreateModal(false);
-                  setTripForm({
-                    name: '',
-                    startLocation: '',
-                    destination: '',
-                    dateTime: new Date().toISOString().slice(0, 16),
-                    description: '',
-                    tripType: 'road_trip',
-                    maxMembers: 10
-                  });
-                }}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-lg"
-              >
-                Create Trip
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Map Pin Picker Modal for Create Group Trip */}
-      <LocationPickerModal
-        isOpen={mapPickerTarget !== null}
-        title={mapPickerTarget === 'start' ? 'Pin Start Location' : 'Pin Destination Location'}
-        initialLocation={
-          mapPickerTarget === 'start' && tripForm.startLat != null && tripForm.startLng != null
-            ? { lat: tripForm.startLat, lng: tripForm.startLng }
-            : mapPickerTarget === 'dest' && tripForm.destLat != null && tripForm.destLng != null
-              ? { lat: tripForm.destLat, lng: tripForm.destLng }
-              : userLocation || null
-        }
-        onClose={() => setMapPickerTarget(null)}
-        onConfirm={(picked) => {
-          if (mapPickerTarget === 'start') {
-            setTripForm((prev) => ({
-              ...prev,
-              startLocation: picked.name,
-              startLat: picked.lat,
-              startLng: picked.lng
-            }));
-          } else if (mapPickerTarget === 'dest') {
-            setTripForm((prev) => ({
-              ...prev,
-              destination: picked.name,
-              destLat: picked.lat,
-              destLng: picked.lng
-            }));
-          }
-          setMapPickerTarget(null);
-        }}
-      />
-
-      {/* Join Trip Modal */}
-      {showJoinModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-sm space-y-4">
-            <div id={fileScannerRegionId} className="hidden" />
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleScanImageFile}
-              className="hidden"
-            />
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-lg font-bold text-white">Join Group Trip</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  if (isScanning) {
-                    setIsScanning(false);
-                  } else {
-                    handleOpenScanner();
-                  }
-                }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors ${
-                  isScanning
-                    ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                    : 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-500/40'
-                }`}
-              >
-                <ScanLine className="w-3.5 h-3.5" />
-                <span>{isScanning ? 'Type Code' : 'Scan'}</span>
-              </button>
-            </div>
-
-            {isScanning ? (
-              <div className="space-y-3">
-                <p className="text-xs text-slate-400">
-                  Point your camera at a friend&apos;s TripSync QR code to accept the group trip.
-                </p>
-                <div
-                  id={scannerRegionId}
-                  className="w-full min-h-[230px] rounded-xl overflow-hidden bg-black border border-slate-700"
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700"
-                  >
-                    <Upload className="w-3.5 h-3.5" /> Scan QR Image
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsScanning(false);
-                      setShowJoinModal(false);
-                    }}
-                    className="px-4 py-2 bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <p className="text-xs text-slate-400">
-                  Enter the trip code shared by the trip admin, or tap <strong className="text-emerald-400">Scan</strong> above.
-                </p>
-                <input
-                  type="text"
-                  placeholder="A7K9P2"
-                  value={joinCodeInput}
-                  onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-center text-lg font-mono font-bold text-indigo-400 tracking-wider focus:outline-none"
-                />
-                {scanError && (
-                  <div className="bg-rose-950/60 border border-rose-500/40 rounded-xl p-2.5 text-[11px] text-rose-300 space-y-2">
-                    <p>{scanError}</p>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="w-full py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-lg font-semibold flex items-center justify-center gap-1.5"
-                    >
-                      <Upload className="w-3.5 h-3.5" /> Pick QR Image Instead
-                    </button>
-                  </div>
-                )}
-                <div className="flex justify-between items-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-xl text-xs font-semibold flex items-center gap-1 border border-slate-700"
-                  >
-                    <Upload className="w-3.5 h-3.5" /> QR Image
-                  </button>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => {
-                        setScanError('');
-                        setShowJoinModal(false);
-                      }}
-                      className="px-4 py-2 bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (!joinCodeInput.trim()) return;
-                        onJoinTrip(joinCodeInput);
-                        setShowJoinModal(false);
-                      }}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-lg"
-                    >
-                      Join Trip
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
           </div>
         </div>
       )}
