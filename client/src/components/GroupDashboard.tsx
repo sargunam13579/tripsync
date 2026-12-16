@@ -22,6 +22,7 @@ import QRCode from 'qrcode';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Trip, TripMember, MeetingPoint } from '../types';
 import { getDistanceKm } from '../utils/geo';
+import { LocationPickerModal } from './LocationPickerModal';
 
 interface GroupDashboardProps {
   activeTrip: Trip | null;
@@ -73,15 +74,28 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   const scannerRegionId = 'tripsync-qr-reader';
   const fileScannerRegionId = 'tripsync-qr-file-reader';
 
-  const [tripForm, setTripForm] = useState({
+  const [tripForm, setTripForm] = useState<{
+    name: string;
+    startLocation: string;
+    startLat?: number;
+    startLng?: number;
+    destination: string;
+    destLat?: number;
+    destLng?: number;
+    dateTime: string;
+    description: string;
+    tripType: string;
+    maxMembers: number;
+  }>({
     name: '',
-    startLocation: 'Chennai',
-    destination: 'Pondicherry',
+    startLocation: '',
+    destination: '',
     dateTime: new Date().toISOString().slice(0, 16),
     description: '',
     tripType: 'road_trip',
     maxMembers: 10
   });
+  const [mapPickerTarget, setMapPickerTarget] = useState<'start' | 'dest' | null>(null);
 
   const [joinCodeInput, setJoinCodeInput] = useState('');
 
@@ -565,24 +579,68 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-sm text-white focus:outline-none"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="text-xs text-slate-400 block mb-1">Start Location</label>
-                  <input
-                    type="text"
-                    value={tripForm.startLocation}
-                    onChange={(e) => setTripForm({ ...tripForm, startLocation: e.target.value })}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-sm text-white"
-                  />
+                  <div className="relative flex items-center">
+                    <input
+                      type="text"
+                      placeholder="Type or pin on map"
+                      value={tripForm.startLocation}
+                      onChange={(e) =>
+                        setTripForm({
+                          ...tripForm,
+                          startLocation: e.target.value,
+                          startLat: undefined,
+                          startLng: undefined
+                        })
+                      }
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-3 pr-10 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setMapPickerTarget('start')}
+                      className={`absolute right-1.5 p-1.5 rounded-lg border transition-colors ${
+                        tripForm.startLat != null
+                          ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
+                          : 'bg-slate-700/70 hover:bg-indigo-600 border-slate-600 text-indigo-300 hover:text-white'
+                      }`}
+                      title="Pin Start Location on Map"
+                    >
+                      <MapPin className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="text-xs text-slate-400 block mb-1">Destination</label>
-                  <input
-                    type="text"
-                    value={tripForm.destination}
-                    onChange={(e) => setTripForm({ ...tripForm, destination: e.target.value })}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-sm text-white"
-                  />
+                  <div className="relative flex items-center">
+                    <input
+                      type="text"
+                      placeholder="Type or pin on map"
+                      value={tripForm.destination}
+                      onChange={(e) =>
+                        setTripForm({
+                          ...tripForm,
+                          destination: e.target.value,
+                          destLat: undefined,
+                          destLng: undefined
+                        })
+                      }
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-3 pr-10 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setMapPickerTarget('dest')}
+                      className={`absolute right-1.5 p-1.5 rounded-lg border transition-colors ${
+                        tripForm.destLat != null
+                          ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
+                          : 'bg-slate-700/70 hover:bg-indigo-600 border-slate-600 text-indigo-300 hover:text-white'
+                      }`}
+                      title="Pin Destination on Map"
+                    >
+                      <MapPin className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -592,7 +650,10 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
               </button>
               <button
                 onClick={() => {
-                  if (!tripForm.name.trim()) return;
+                  if (!tripForm.name.trim() || !tripForm.destination.trim()) {
+                    alert('Please enter Trip Name and Destination.');
+                    return;
+                  }
                   onCreateTrip(tripForm);
                   setShowCreateModal(false);
                 }}
@@ -604,6 +665,38 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* Map Pin Picker Modal for Create Group Trip */}
+      <LocationPickerModal
+        isOpen={mapPickerTarget !== null}
+        title={mapPickerTarget === 'start' ? 'Pin Start Location' : 'Pin Destination Location'}
+        initialLocation={
+          mapPickerTarget === 'start' && tripForm.startLat != null && tripForm.startLng != null
+            ? { lat: tripForm.startLat, lng: tripForm.startLng }
+            : mapPickerTarget === 'dest' && tripForm.destLat != null && tripForm.destLng != null
+              ? { lat: tripForm.destLat, lng: tripForm.destLng }
+              : userLocation || null
+        }
+        onClose={() => setMapPickerTarget(null)}
+        onConfirm={(picked) => {
+          if (mapPickerTarget === 'start') {
+            setTripForm((prev) => ({
+              ...prev,
+              startLocation: picked.name,
+              startLat: picked.lat,
+              startLng: picked.lng
+            }));
+          } else if (mapPickerTarget === 'dest') {
+            setTripForm((prev) => ({
+              ...prev,
+              destination: picked.name,
+              destLat: picked.lat,
+              destLng: picked.lng
+            }));
+          }
+          setMapPickerTarget(null);
+        }}
+      />
 
       {/* Join Trip Modal */}
       {showJoinModal && (

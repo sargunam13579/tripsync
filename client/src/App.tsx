@@ -32,6 +32,7 @@ import {
 } from './types';
 import { api, getSocket } from './services/api';
 import { watchAccurateLocation } from './utils/gps';
+import { geocodeSearch } from './utils/geocode';
 import {
   geocodeLocation,
   getLocalTripBundles,
@@ -992,18 +993,42 @@ export function App() {
 
   // Stop & Trip Handlers
   const handleCreateTrip = async (tripData: any) => {
-    const startCoords =
-      (await geocodeLocation(tripData.startLocation)) ||
-      userLocation || { lat: 13.0827, lng: 80.2707 };
-    const destCoords = (await geocodeLocation(tripData.destination)) || { lat: 11.9416, lng: 79.8083 };
+    let startCoords: { lat: number; lng: number } | null =
+      tripData.startLat != null && tripData.startLng != null
+        ? { lat: Number(tripData.startLat), lng: Number(tripData.startLng) }
+        : null;
+    if (!startCoords && tripData.startLocation?.trim()) {
+      const startHits = await geocodeSearch(tripData.startLocation, userLocation);
+      if (startHits[0]) {
+        startCoords = { lat: parseFloat(startHits[0].lat), lng: parseFloat(startHits[0].lon) };
+      } else {
+        startCoords = await geocodeLocation(tripData.startLocation);
+      }
+    }
+    const resolvedStart = startCoords || userLocation || { lat: 13.0827, lng: 80.2707 };
+
+    let destCoords: { lat: number; lng: number } | null =
+      tripData.destLat != null && tripData.destLng != null
+        ? { lat: Number(tripData.destLat), lng: Number(tripData.destLng) }
+        : null;
+    if (!destCoords && tripData.destination?.trim()) {
+      const destHits = await geocodeSearch(tripData.destination, resolvedStart);
+      if (destHits[0]) {
+        destCoords = { lat: parseFloat(destHits[0].lat), lng: parseFloat(destHits[0].lon) };
+      } else {
+        destCoords = await geocodeLocation(tripData.destination);
+      }
+    }
+    const resolvedDest = destCoords || { lat: 11.9416, lng: 79.8083 };
 
     try {
       const res = await api.post('/trips/create', {
         ...tripData,
-        startLat: startCoords.lat,
-        startLng: startCoords.lng,
-        destLat: destCoords.lat,
-        destLng: destCoords.lng,
+        startLocation: tripData.startLocation?.trim() || 'Current Location',
+        startLat: resolvedStart.lat,
+        startLng: resolvedStart.lng,
+        destLat: resolvedDest.lat,
+        destLng: resolvedDest.lng,
         userId: user.id,
         userName: user.name,
         userAvatar: user.avatar,
@@ -1028,7 +1053,7 @@ export function App() {
         alert(err.response.data.error);
         return;
       }
-      const bundle = createLocalTripBundle(tripData, user, startCoords, destCoords, userLocation, batteryLevel);
+      const bundle = createLocalTripBundle(tripData, user, resolvedStart, resolvedDest, userLocation, batteryLevel);
       setUserTrips((prev) => [bundle.trip, ...prev]);
       setActiveTrip(bundle.trip);
       setGroupMembers(bundle.members);
