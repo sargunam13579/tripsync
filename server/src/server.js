@@ -18,6 +18,8 @@ const setupSockets = require('./sockets/socketHandler');
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
+  pingInterval: 10000,
+  pingTimeout: 10000,
   cors: {
     origin: '*',
     methods: ['GET', 'POST', 'PUT', 'DELETE']

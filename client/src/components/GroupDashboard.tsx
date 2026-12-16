@@ -380,7 +380,11 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   </button>
                   {onLeaveTrip && (
                     <button
-                      onClick={() => onLeaveTrip(activeTrip.id)}
+                      onClick={() => {
+                        if (window.confirm(`Leave "${activeTrip.name}" group trip?`)) {
+                          onLeaveTrip(activeTrip.id);
+                        }
+                      }}
                       className="p-2 bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white rounded-lg border border-amber-500/40 transition-colors"
                       title="Leave Trip"
                     >
@@ -389,7 +393,11 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   )}
                   {onDeleteTrip && isAdmin && (
                     <button
-                      onClick={() => onDeleteTrip(activeTrip.id)}
+                      onClick={() => {
+                        if (window.confirm(`Delete "${activeTrip.name}" for all group members?`)) {
+                          onDeleteTrip(activeTrip.id);
+                        }
+                      }}
                       className="p-2 bg-rose-600/20 hover:bg-rose-600 text-rose-400 hover:text-white rounded-lg border border-rose-500/40 transition-colors"
                       title="Delete Trip (Admin Only)"
                     >

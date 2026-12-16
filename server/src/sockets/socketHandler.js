@@ -83,11 +83,23 @@ function setupSockets(io) {
       socket.userId = userId;
       if (userName) socket.userName = userName;
       deliverPendingForUser(socket, userId);
+      let becameOnline = false;
       try {
+        const existingSession = db
+          .prepare('SELECT is_online FROM location_sessions WHERE trip_id = ? AND user_id = ?')
+          .get(tripId, userId);
+        becameOnline = !existingSession || existingSession.is_online === 0;
         db.prepare(
           'UPDATE location_sessions SET is_online = 1, last_updated = CURRENT_TIMESTAMP WHERE trip_id = ? AND user_id = ?'
         ).run(tripId, userId);
       } catch (err) {}
+      if (becameOnline) {
+        io.to(`trip-${tripId}`).emit('member-online', {
+          userId,
+          userName: socket.userName || 'Member',
+          timestamp: new Date()
+        });
+      }
     });
 
     // 1-to-1 WebRTC Voice & Video Call Signaling (with 25s pending delivery + missed call fallback)
@@ -271,19 +283,31 @@ function setupSockets(io) {
     });
 
     socket.on('disconnect', () => {
-      if (socket.tripId && socket.userId) {
+      if (socket.userId) {
+        // Only mark offline if user has NO other active sockets connected
+        const remainingSockets = io.sockets.adapter.rooms.get(`user-${socket.userId}`);
+        if (remainingSockets && remainingSockets.size > 0) {
+          return;
+        }
         try {
-          db.prepare('UPDATE location_sessions SET is_online = 0 WHERE trip_id = ? AND user_id = ?').run(socket.tripId, socket.userId);
-          let offlineName = socket.userName;
-          if (!offlineName) {
-            const u = db.prepare('SELECT name FROM users WHERE id = ?').get(socket.userId);
-            offlineName = u?.name || 'Member';
+          if (socket.tripId) {
+            db.prepare('UPDATE location_sessions SET is_online = 0 WHERE trip_id = ? AND user_id = ?').run(
+              socket.tripId,
+              socket.userId
+            );
+            let offlineName = socket.userName;
+            if (!offlineName) {
+              const u = db.prepare('SELECT name FROM users WHERE id = ?').get(socket.userId);
+              offlineName = u?.name || 'Member';
+            }
+            io.to(`trip-${socket.tripId}`).emit('member-offline', {
+              userId: socket.userId,
+              userName: offlineName,
+              lastSeen: new Date()
+            });
+          } else {
+            db.prepare('UPDATE location_sessions SET is_online = 0 WHERE user_id = ?').run(socket.userId);
           }
-          io.to(`trip-${socket.tripId}`).emit('member-offline', {
-            userId: socket.userId,
-            userName: offlineName,
-            lastSeen: new Date()
-          });
         } catch (err) {}
       }
     });

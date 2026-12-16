@@ -14,8 +14,8 @@ function generateTripCode() {
   return code;
 }
 
-function getTripMembers(tripId) {
-  return db.prepare(`
+function getTripMembers(tripId, io = null) {
+  const rows = db.prepare(`
     SELECT tm.role, u.id, u.name, u.avatar, u.age, u.gender, ls.lat, ls.lng, ls.speed, ls.battery_level, ls.is_online, ls.sharing_active, ls.last_updated
     FROM trip_members tm
     JOIN users u ON tm.user_id = u.id
@@ -23,6 +23,13 @@ function getTripMembers(tripId) {
     WHERE tm.trip_id = ?
     ORDER BY CASE WHEN tm.role = 'admin' THEN 0 ELSE 1 END, tm.joined_at ASC, tm.rowid ASC
   `).all(tripId);
+
+  if (!io) return rows;
+  return rows.map((m) => {
+    const liveRoom = io.sockets.adapter.rooms.get(`user-${m.id}`);
+    const isLive = Boolean(liveRoom && liveRoom.size > 0);
+    return { ...m, is_online: isLive ? 1 : 0 };
+  });
 }
 
 function upsertMemberLocation(tripId, userId, lat, lng, batteryLevel) {
@@ -91,7 +98,7 @@ router.post('/create', (req, res) => {
     upsertMemberLocation(tripId, userId, userLat, userLng, batteryLevel);
 
     const createdTrip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId);
-    const members = getTripMembers(tripId);
+    const members = getTripMembers(tripId, req.app.get('io'));
     res.json({
       success: true,
       trip: createdTrip,
@@ -151,8 +158,8 @@ router.post('/join', (req, res) => {
 
     upsertMemberLocation(trip.id, userId, lat, lng, batteryLevel);
 
-    const members = getTripMembers(trip.id);
     const io = req.app.get('io');
+    const members = getTripMembers(trip.id, io);
     if (io && !existing) {
       io.to(`trip-${trip.id}`).emit('member-joined', {
         userId,
@@ -171,7 +178,18 @@ router.post('/join', (req, res) => {
 // Ensure a local/cached trip exists on Render SQLite and merge members by trip_code
 router.post('/sync', (req, res) => {
   try {
-    const { trip: clientTrip, userId, userName, userAvatar, userAge, userGender, lat, lng, batteryLevel } = req.body;
+    const {
+      trip: clientTrip,
+      userId,
+      userName,
+      userAvatar,
+      userAge,
+      userGender,
+      lat,
+      lng,
+      batteryLevel,
+      cachedMembers
+    } = req.body;
     if (!clientTrip?.trip_code || !clientTrip?.name || !clientTrip?.destination || !userId) {
       return res.status(400).json({ error: 'Trip data and userId are required.' });
     }
@@ -180,8 +198,22 @@ router.post('/sync', (req, res) => {
     db.ensureGuestUser(userId, userName, userAvatar, userAge, userGender);
 
     let trip = db.prepare('SELECT * FROM trips WHERE id = ? OR trip_code = ?').get(clientTrip.id || '', cleanCode);
+    const wasRecreated = !trip;
     if (!trip) {
       const tripId = clientTrip.id || 'trip-' + Date.now();
+      const canonicalOwnerId = clientTrip.owner_id || userId;
+      if (canonicalOwnerId !== userId) {
+        const cachedAdmin = Array.isArray(cachedMembers)
+          ? cachedMembers.find((m) => m.id === canonicalOwnerId)
+          : null;
+        db.ensureGuestUser(
+          canonicalOwnerId,
+          cachedAdmin?.name || 'Admin',
+          cachedAdmin?.avatar,
+          cachedAdmin?.age,
+          cachedAdmin?.gender
+        );
+      }
       db.prepare(`
         INSERT INTO trips (id, name, start_location, start_lat, start_lng, destination, dest_lat, dest_lng, date_time, description, trip_type, max_members, trip_code, owner_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -199,12 +231,25 @@ router.post('/sync', (req, res) => {
         clientTrip.trip_type || 'road_trip',
         clientTrip.max_members || 10,
         cleanCode,
-        userId
+        canonicalOwnerId
       );
       trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId);
     }
 
-    const desiredRole = clientTrip.owner_id === userId ? 'admin' : 'member';
+    if (wasRecreated && Array.isArray(cachedMembers)) {
+      for (const cm of cachedMembers) {
+        if (!cm?.id || cm.id === userId) continue;
+        db.ensureGuestUser(cm.id, cm.name, cm.avatar, cm.age, cm.gender);
+        const roleToKeep = cm.role === 'admin' || cm.id === trip.owner_id ? 'admin' : 'member';
+        db.prepare('INSERT OR IGNORE INTO trip_members (trip_id, user_id, role) VALUES (?, ?, ?)').run(
+          trip.id,
+          cm.id,
+          roleToKeep
+        );
+      }
+    }
+
+    const desiredRole = clientTrip.owner_id === userId || trip.owner_id === userId ? 'admin' : 'member';
     const existing = db.prepare('SELECT * FROM trip_members WHERE trip_id = ? AND user_id = ?').get(trip.id, userId);
     if (!existing) {
       db.prepare('INSERT INTO trip_members (trip_id, user_id, role) VALUES (?, ?, ?)').run(trip.id, userId, desiredRole);
@@ -214,8 +259,8 @@ router.post('/sync', (req, res) => {
 
     upsertMemberLocation(trip.id, userId, lat, lng, batteryLevel);
 
-    const members = getTripMembers(trip.id);
     const io = req.app.get('io');
+    const members = getTripMembers(trip.id, io);
     if (io && !existing) {
       io.to(`trip-${trip.id}`).emit('member-joined', {
         userId,
@@ -257,7 +302,7 @@ router.get('/:tripId', (req, res) => {
     const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId);
     if (!trip) return res.status(404).json({ error: 'Trip not found.' });
 
-    const members = getTripMembers(tripId);
+    const members = getTripMembers(tripId, req.app.get('io'));
 
     const stops = db.prepare('SELECT * FROM trip_stops WHERE trip_id = ? ORDER BY stop_order ASC').all(tripId);
     const messages = db.prepare('SELECT * FROM messages WHERE trip_id = ? ORDER BY created_at ASC LIMIT 100').all(tripId);

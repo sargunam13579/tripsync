@@ -183,21 +183,14 @@ export function App() {
         return;
       }
       const prevMap = new Map(prevSnap.members.map((m) => [m.id, m]));
-      const nextMap = new Map(nextMembers.map((m) => [m.id, m]));
 
       nextMembers.forEach((nm) => {
-        const pm = prevMap.get(nm.id);
-        if (!pm) {
+        if (!prevMap.has(nm.id) && nm.id !== liveSyncRef.current.user.id) {
           pushNotification('joined', nm.name);
         }
       });
 
-      prevSnap.members.forEach((pm) => {
-        if (!nextMap.has(pm.id)) {
-          pushNotification('left', pm.name);
-        }
-      });
-
+      // Left notifications come from explicit server 'member-left' socket events so redeploy/sync never causes false "left" alerts
       prevMembersSnapRef.current = { tripId, members: nextMembers };
     },
     [pushNotification]
@@ -280,11 +273,13 @@ export function App() {
             userGender: curUser.gender,
             lat: curLoc?.lat ?? null,
             lng: curLoc?.lng ?? null,
-            batteryLevel: curBat
+            batteryLevel: curBat,
+            cachedMembers: localBundle.members
           });
           if (syncRes.data?.trip) {
             const syncedTrip: Trip = syncRes.data.trip;
             const syncedMembers: TripMember[] = syncRes.data.members || [];
+            prevMembersSnapRef.current = { tripId: syncedTrip.id, members: syncedMembers };
             upsertLocalTripBundle(syncedTrip, syncedMembers, localBundle.trip.id);
             setUserTrips((prev) => {
               const filtered = prev.filter((t) => t.id !== localBundle.trip.id && t.id !== syncedTrip.id);
