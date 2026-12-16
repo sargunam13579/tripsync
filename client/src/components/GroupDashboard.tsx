@@ -23,6 +23,7 @@ import { Html5Qrcode } from 'html5-qrcode';
 import { Trip, TripMember, MeetingPoint } from '../types';
 import { getDistanceKm } from '../utils/geo';
 import { LocationPickerModal } from './LocationPickerModal';
+import { LocationSearchField } from './LocationSearchField';
 
 interface GroupDashboardProps {
   activeTrip: Trip | null;
@@ -579,68 +580,58 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-sm text-white focus:outline-none"
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">Start Location</label>
-                  <div className="relative flex items-center">
-                    <input
-                      type="text"
-                      placeholder="Type or pin on map"
-                      value={tripForm.startLocation}
-                      onChange={(e) =>
-                        setTripForm({
-                          ...tripForm,
-                          startLocation: e.target.value,
-                          startLat: undefined,
-                          startLng: undefined
-                        })
-                      }
-                      className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-3 pr-10 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setMapPickerTarget('start')}
-                      className={`absolute right-1.5 p-1.5 rounded-lg border transition-colors ${
-                        tripForm.startLat != null
-                          ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
-                          : 'bg-slate-700/70 hover:bg-indigo-600 border-slate-600 text-indigo-300 hover:text-white'
-                      }`}
-                      title="Pin Start Location on Map"
-                    >
-                      <MapPin className="w-4 h-4" />
-                    </button>
-                  </div>
+              <div className="space-y-3">
+                <div className="relative z-20">
+                  <LocationSearchField
+                    label="Start Location"
+                    placeholder="Search start place or pin on map"
+                    value={tripForm.startLocation}
+                    hasPinnedCoords={tripForm.startLat != null && tripForm.startLng != null}
+                    userLocation={userLocation}
+                    onChangeText={(text) =>
+                      setTripForm((prev) => ({
+                        ...prev,
+                        startLocation: text,
+                        startLat: undefined,
+                        startLng: undefined
+                      }))
+                    }
+                    onSelectLocation={(loc) =>
+                      setTripForm((prev) => ({
+                        ...prev,
+                        startLocation: loc.name,
+                        startLat: loc.lat,
+                        startLng: loc.lng
+                      }))
+                    }
+                    onOpenMapPicker={() => setMapPickerTarget('start')}
+                  />
                 </div>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">Destination</label>
-                  <div className="relative flex items-center">
-                    <input
-                      type="text"
-                      placeholder="Type or pin on map"
-                      value={tripForm.destination}
-                      onChange={(e) =>
-                        setTripForm({
-                          ...tripForm,
-                          destination: e.target.value,
-                          destLat: undefined,
-                          destLng: undefined
-                        })
-                      }
-                      className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-3 pr-10 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setMapPickerTarget('dest')}
-                      className={`absolute right-1.5 p-1.5 rounded-lg border transition-colors ${
-                        tripForm.destLat != null
-                          ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
-                          : 'bg-slate-700/70 hover:bg-indigo-600 border-slate-600 text-indigo-300 hover:text-white'
-                      }`}
-                      title="Pin Destination on Map"
-                    >
-                      <MapPin className="w-4 h-4" />
-                    </button>
-                  </div>
+                <div className="relative z-10">
+                  <LocationSearchField
+                    label="Destination"
+                    placeholder="Search destination or pin on map"
+                    value={tripForm.destination}
+                    hasPinnedCoords={tripForm.destLat != null && tripForm.destLng != null}
+                    userLocation={userLocation}
+                    onChangeText={(text) =>
+                      setTripForm((prev) => ({
+                        ...prev,
+                        destination: text,
+                        destLat: undefined,
+                        destLng: undefined
+                      }))
+                    }
+                    onSelectLocation={(loc) =>
+                      setTripForm((prev) => ({
+                        ...prev,
+                        destination: loc.name,
+                        destLat: loc.lat,
+                        destLng: loc.lng
+                      }))
+                    }
+                    onOpenMapPicker={() => setMapPickerTarget('dest')}
+                  />
                 </div>
               </div>
             </div>
