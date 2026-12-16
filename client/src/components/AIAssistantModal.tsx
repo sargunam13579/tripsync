@@ -138,14 +138,6 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
     }
   };
 
-  const promptChips = [
-    'Find vegetarian restaurant within 5 km',
-    'Suggest a place where everyone can meet',
-    'Where is everyone in our group?',
-    'Plan a 2-day trip under ₹8000',
-    'Traffic & weather update'
-  ];
-
   const getActionButton = (msg: AIChatMessage) => {
     if (!msg.action) return null;
     if (msg.action === 'SHOW_MEETING_POINT_SUGGESTION') {
@@ -225,20 +217,6 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
           </button>
         </div>
-      </div>
-
-      {/* Quick Suggestion Chips */}
-      <div className="shrink-0 flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
-        {promptChips.map((chip, idx) => (
-          <button
-            key={idx}
-            type="button"
-            onClick={() => handleSend(chip)}
-            className="px-3 py-1.5 rounded-full bg-slate-900/80 hover:bg-indigo-950 text-slate-300 hover:text-indigo-300 border border-slate-700/80 text-[11px] font-medium whitespace-nowrap transition-all shrink-0"
-          >
-            💬 {chip}
-          </button>
-        ))}
       </div>
 
       {/* Chat Messages Stream */}

@@ -7,9 +7,6 @@ import {
   Upload,
   Share2,
   MapPin,
-  Battery,
-  Wifi,
-  WifiOff,
   BarChart3,
   X,
   Trash2,
@@ -415,13 +412,12 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {members.map((member) => {
                     const { distLabel, etaLabel } = getMemberDistanceInfo(member);
-                    const metaLine = [member.age ? `${member.age} yrs` : null, member.gender || null]
-                      .filter(Boolean)
-                      .join(' • ');
                     return (
                       <div
                         key={member.id}
-                        className="bg-slate-800/80 border border-slate-700/70 p-3 rounded-xl flex items-center justify-between gap-2"
+                        className={`bg-slate-800/80 border-2 p-3 rounded-xl flex items-center justify-between gap-2 transition-colors ${
+                          member.is_online ? 'border-emerald-500' : 'border-rose-500'
+                        }`}
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <img
@@ -438,22 +434,6 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                                 </span>
                               )}
                             </h5>
-                            {metaLine && <p className="text-[10px] text-slate-400">{metaLine}</p>}
-                            <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
-                              <span className="flex items-center gap-1">
-                                <Battery className="w-3 h-3 text-indigo-400" />
-                                {member.battery_level != null ? `${Math.round(member.battery_level)}%` : '--%'}
-                              </span>
-                              <span>•</span>
-                              <span className="flex items-center gap-1">
-                                {member.is_online ? (
-                                  <Wifi className="w-3 h-3 text-emerald-400" />
-                                ) : (
-                                  <WifiOff className="w-3 h-3 text-rose-400" />
-                                )}
-                                {member.is_online ? 'Online' : 'Offline'}
-                              </span>
-                            </div>
                           </div>
                         </div>
 
