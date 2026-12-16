@@ -1768,6 +1768,10 @@ export function App() {
             onSendMessage={handleSendMessage}
             onCreatePoll={handleCreatePoll}
             onVotePoll={handleVotePoll}
+            onCallMember={handleStartCall}
+            onFinishTrip={handleFinishTrip}
+            onLeaveTrip={handleLeaveTrip}
+            onDeleteTrip={handleDeleteTrip}
             onOpenGroupTab={() => setActiveTab('group')}
           />
         )}

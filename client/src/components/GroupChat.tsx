@@ -1,5 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Send, Vote, Users, Mic, AtSign, X } from 'lucide-react';
+import {
+  MessageSquare,
+  Send,
+  Vote,
+  Users,
+  Mic,
+  AtSign,
+  X,
+  Phone,
+  Video,
+  MoreVertical,
+  QrCode,
+  CheckCircle2,
+  LogOut,
+  Trash2,
+  ArrowLeft,
+  Share2
+} from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { Share } from '@capacitor/share';
+import QRCode from 'qrcode';
 import { Message, Poll, Trip, TripMember } from '../types';
 
 interface GroupChatProps {
@@ -11,6 +31,10 @@ interface GroupChatProps {
   onSendMessage: (text: string, attachment?: { type: string; data: any }) => void;
   onCreatePoll: (question: string, options: string[]) => void;
   onVotePoll: (pollId: string, optionIndex: number) => void;
+  onCallMember?: (member: TripMember, callType: 'voice' | 'video') => void;
+  onFinishTrip?: (tripId: string) => void;
+  onLeaveTrip?: (tripId: string) => void;
+  onDeleteTrip?: (tripId: string) => void;
   onOpenGroupTab?: () => void;
 }
 
@@ -29,8 +53,17 @@ export const GroupChat: React.FC<GroupChatProps> = ({
   onSendMessage,
   onCreatePoll,
   onVotePoll,
+  onCallMember,
+  onFinishTrip,
+  onLeaveTrip,
+  onDeleteTrip,
   onOpenGroupTab
 }) => {
+  const [chatView, setChatView] = useState<'chat' | 'group_info' | 'scan_join'>('chat');
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  const [callPickerType, setCallPickerType] = useState<'voice' | 'video' | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+
   const [inputText, setInputText] = useState('');
   const [showPollModal, setShowPollModal] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('Where should we stop for lunch?');
@@ -50,6 +83,7 @@ export const GroupChat: React.FC<GroupChatProps> = ({
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -58,8 +92,43 @@ export const GroupChat: React.FC<GroupChatProps> = ({
   const recordSecondsRef = useRef(0);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+    setChatView('chat');
+    setShowHeaderMenu(false);
+    setCallPickerType(null);
+  }, [activeTrip?.id]);
+
+  useEffect(() => {
+    if (chatView === 'chat') {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages.length, chatView]);
+
+  useEffect(() => {
+    if (!showHeaderMenu) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setShowHeaderMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [showHeaderMenu]);
+
+  useEffect(() => {
+    if (chatView === 'scan_join' && activeTrip?.trip_code) {
+      const params = new URLSearchParams({
+        code: activeTrip.trip_code,
+        name: activeTrip.name,
+        start: activeTrip.start_location || '',
+        dest: activeTrip.destination || '',
+        dlat: String(activeTrip.dest_lat || 11.9416),
+        dlng: String(activeTrip.dest_lng || 79.8083)
+      });
+      QRCode.toDataURL(`tripsync://join?${params.toString()}`, { width: 250, margin: 2 })
+        .then(setQrDataUrl)
+        .catch(() => setQrDataUrl(''));
+    }
+  }, [chatView, activeTrip?.trip_code, activeTrip?.name, activeTrip?.start_location, activeTrip?.destination, activeTrip?.dest_lat, activeTrip?.dest_lng]);
 
   useEffect(() => {
     return () => {
@@ -77,6 +146,65 @@ export const GroupChat: React.FC<GroupChatProps> = ({
       });
     };
   }, []);
+
+  const currentMember = members.find((m) => m.id === currentUser?.id);
+  const isAdmin = currentMember
+    ? currentMember.role === 'admin'
+    : activeTrip
+      ? activeTrip.owner_id === currentUser?.id
+      : false;
+  const otherMembers = members.filter((m) => m.id !== currentUser?.id);
+
+  const handleHeaderCall = (callType: 'voice' | 'video') => {
+    setShowHeaderMenu(false);
+    if (otherMembers.length === 0) {
+      alert('No other group members yet. Invite friends to start a call!');
+      return;
+    }
+    if (otherMembers.length === 1) {
+      onCallMember?.(otherMembers[0], callType);
+      return;
+    }
+    setCallPickerType((cur) => (cur === callType ? null : callType));
+  };
+
+  const handleShareInvite = async () => {
+    if (!activeTrip) return;
+    const deepParams = new URLSearchParams({
+      code: activeTrip.trip_code,
+      name: activeTrip.name,
+      start: activeTrip.start_location || '',
+      dest: activeTrip.destination || '',
+      dlat: String(activeTrip.dest_lat || 11.9416),
+      dlng: String(activeTrip.dest_lng || 79.8083)
+    });
+    const deepLink = `tripsync://join?${deepParams.toString()}`;
+    const webUrl = `https://tripsync-5z4z.onrender.com/?join=${encodeURIComponent(activeTrip.trip_code)}&name=${encodeURIComponent(activeTrip.name)}`;
+    const shareMessage = `Join my TripSync group trip "${activeTrip.name}"!\n\nOpen in TripSync App: ${deepLink}\nWeb Link: ${webUrl}\nTrip Code: ${activeTrip.trip_code}`;
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await Share.share({
+          title: `Join ${activeTrip.name} on TripSync`,
+          text: shareMessage,
+          dialogTitle: 'Share Trip Invite'
+        });
+        return;
+      } catch {}
+    }
+
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: `Join ${activeTrip.name}`, text: shareMessage, url: webUrl });
+        return;
+      } catch {}
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareMessage);
+      alert('Trip invite copied!');
+    } catch {}
+  };
 
   const handleInputChange = (val: string) => {
     setInputText(val);
@@ -303,30 +431,313 @@ export const GroupChat: React.FC<GroupChatProps> = ({
     );
   }
 
-  return (
-    <div className="p-4 max-w-4xl mx-auto space-y-4">
-      {/* Header */}
-      <div className="bg-slate-900/90 border border-slate-800 p-5 rounded-2xl shadow-xl flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-xl font-bold text-white flex items-center gap-2">
-            <MessageSquare className="w-6 h-6 text-indigo-400 shrink-0" />
-            <span className="truncate">{activeTrip.name} Chat</span>
-          </h2>
-          <p className="text-xs text-slate-400 mt-1 flex items-center gap-2 flex-wrap">
-            <span>Real-time group chat &amp; polls</span>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-              {activeTrip.trip_code}
-            </span>
+  // Group Info View (Opened when clicking Group Name at top-left)
+  if (chatView === 'group_info') {
+    return (
+      <div className="p-4 pb-24 max-w-2xl mx-auto space-y-5">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setChatView('chat')}
+            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-bold text-slate-200 flex items-center gap-1.5"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+        </div>
+
+        {/* Top Center Group Name */}
+        <div className="text-center space-y-1 py-2">
+          <div className="w-14 h-14 rounded-2xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-300 mx-auto mb-2">
+            <Users className="w-7 h-7" />
+          </div>
+          <h2 className="text-2xl font-black text-white">{activeTrip.name}</h2>
+          <p className="text-xs text-slate-400">
+            {activeTrip.start_location} ➔ <span className="text-emerald-400 font-semibold">{activeTrip.destination}</span>
           </p>
         </div>
 
-        <button
-          onClick={() => setShowPollModal(true)}
-          className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-purple-600/30 flex items-center gap-1.5 transition-all shrink-0"
-        >
-          <Vote className="w-4 h-4" /> Create Poll
-        </button>
+        {/* All Group Members */}
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3 shadow-xl">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            Group Members ({members.length})
+          </h3>
+          <div className="space-y-2.5">
+            {members.map((member) => {
+              const memberIsAdmin = member.role === 'admin';
+              return (
+                <div
+                  key={member.id}
+                  className={`relative bg-slate-800/80 border-2 p-3 ${
+                    memberIsAdmin ? 'pt-6' : ''
+                  } rounded-xl flex items-center justify-between gap-2 ${
+                    member.is_online ? 'border-emerald-500' : 'border-rose-500'
+                  }`}
+                >
+                  {memberIsAdmin && (
+                    <span className="absolute top-1.5 left-2 text-[8px] leading-none px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-300 font-bold border border-indigo-500/40 tracking-wider">
+                      ADMIN
+                    </span>
+                  )}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={member.avatar}
+                      alt={member.name}
+                      className="w-10 h-10 rounded-full object-cover bg-slate-700 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-white truncate">
+                        {member.name} {member.id === currentUser?.id ? '(You)' : ''}
+                      </p>
+                      <span className={`text-[10px] font-semibold ${member.is_online ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {member.is_online ? 'Online' : 'Offline'}
+                      </span>
+                    </div>
+                  </div>
+                  {onCallMember && member.id !== currentUser?.id && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onCallMember(member, 'voice')}
+                        className="p-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40"
+                        title={`Voice Call ${member.name}`}
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onCallMember(member, 'video')}
+                        className="p-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40"
+                        title={`Video Call ${member.name}`}
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bottom Actions: Leave from Group Trip & Delete Group Trip */}
+        <div className="space-y-2.5">
+          {onLeaveTrip && (
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`Leave "${activeTrip.name}" group trip?`)) {
+                  onLeaveTrip(activeTrip.id);
+                }
+              }}
+              className="w-full py-3.5 bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/40 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+            >
+              <LogOut className="w-4 h-4" /> Leave from Group Trip
+            </button>
+          )}
+          {onDeleteTrip && isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`Delete "${activeTrip.name}" for all group members?`)) {
+                  onDeleteTrip(activeTrip.id);
+                }
+              }}
+              className="w-full py-3.5 bg-rose-600/20 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/40 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+            >
+              <Trash2 className="w-4 h-4" /> Delete Group Trip
+            </button>
+          )}
+        </div>
       </div>
+    );
+  }
+
+  // Scan & Join View (Opened from Three-Dot -> Scan & Join)
+  if (chatView === 'scan_join') {
+    return (
+      <div className="p-4 pb-24 max-w-md mx-auto space-y-5">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setChatView('chat')}
+            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-bold text-slate-200 flex items-center gap-1.5"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+          <h2 className="text-base font-extrabold text-white">Scan &amp; Join Trip</h2>
+          <div className="w-12" />
+        </div>
+
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 text-center space-y-4 shadow-xl">
+          <p className="text-xs text-slate-300">
+            Friends can scan this QR code or use the Trip Code to join <strong className="text-white">{activeTrip.name}</strong>.
+          </p>
+          {qrDataUrl && (
+            <img
+              src={qrDataUrl}
+              alt="Trip Join QR Code"
+              className="mx-auto rounded-xl border-4 border-white shadow-xl"
+            />
+          )}
+          <div className="bg-slate-800 border border-slate-700 rounded-xl py-2.5 px-4 inline-block">
+            <span className="text-[10px] text-slate-400 block font-medium">TRIP CODE</span>
+            <span className="text-xl font-mono font-black text-indigo-400">{activeTrip.trip_code}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleShareInvite}
+            className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-lg"
+          >
+            <Share2 className="w-4 h-4" /> Share Invite Link
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-4 max-w-4xl mx-auto space-y-4">
+      {/* Header: Left Clickable Group Name | Right Voice Call, Video Call, Three-Dot (Poll, Scan & Join, Finish Group Trip) */}
+      <div className="relative bg-slate-900/90 border border-slate-800 px-4 py-3 rounded-2xl shadow-xl flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setShowHeaderMenu(false);
+            setCallPickerType(null);
+            setChatView('group_info');
+          }}
+          className="min-w-0 flex items-center gap-2.5 text-left hover:opacity-85 transition-opacity"
+        >
+          <div className="w-9 h-9 rounded-full bg-indigo-600/25 border border-indigo-500/40 flex items-center justify-center text-indigo-300 shrink-0">
+            <Users className="w-4 h-4" />
+          </div>
+          <span className="text-base sm:text-lg font-extrabold text-white truncate">
+            {activeTrip.name}
+          </span>
+        </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleHeaderCall('voice')}
+            className="p-2.5 rounded-xl bg-slate-800/90 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-slate-700 transition-colors"
+            title="Voice Call"
+          >
+            <Phone className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleHeaderCall('video')}
+            className="p-2.5 rounded-xl bg-slate-800/90 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-slate-700 transition-colors"
+            title="Video Call"
+          >
+            <Video className="w-4 h-4" />
+          </button>
+
+          <div className="relative" ref={headerMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setCallPickerType(null);
+                setShowHeaderMenu((prev) => !prev);
+              }}
+              className="p-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+              title="Chat Options"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+
+            {showHeaderMenu && (
+              <div className="absolute right-0 top-12 z-40 w-48 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHeaderMenu(false);
+                    setShowPollModal(true);
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-lg text-xs font-semibold text-purple-300 hover:bg-purple-600/20 flex items-center gap-2 transition-colors"
+                >
+                  <Vote className="w-4 h-4" />
+                  <span>Poll</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHeaderMenu(false);
+                    setChatView('scan_join');
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-lg text-xs font-semibold text-indigo-300 hover:bg-indigo-600/20 flex items-center gap-2 transition-colors"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Scan &amp; Join</span>
+                </button>
+                {onFinishTrip && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHeaderMenu(false);
+                      if (
+                        window.confirm(
+                          `Finish "${activeTrip.name}"? Full trip details will be saved to Trip History and group chat will be cleared.`
+                        )
+                      ) {
+                        onFinishTrip(activeTrip.id);
+                      }
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-lg text-xs font-semibold text-emerald-300 hover:bg-emerald-600/20 flex items-center gap-2 transition-colors"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Finish Group Trip</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Member Picker when tapping Voice/Video Call with >1 other member */}
+      {callPickerType && (
+        <div className="bg-slate-900/95 border border-slate-700 rounded-2xl p-3 space-y-2 shadow-xl">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-bold text-slate-200">
+              Select member for {callPickerType === 'video' ? 'Video' : 'Voice'} Call
+            </span>
+            <button
+              type="button"
+              onClick={() => setCallPickerType(null)}
+              className="text-slate-400 hover:text-white p-1"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {otherMembers.map((member) => (
+              <button
+                key={member.id}
+                type="button"
+                onClick={() => {
+                  const chosen = callPickerType;
+                  setCallPickerType(null);
+                  onCallMember?.(member, chosen);
+                }}
+                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-800 hover:bg-indigo-600/30 border border-slate-700 text-xs font-semibold text-white transition-colors"
+              >
+                <img src={member.avatar} alt={member.name} className="w-5 h-5 rounded-full object-cover" />
+                <span>{member.name}</span>
+                {callPickerType === 'video' ? (
+                  <Video className="w-3.5 h-3.5 text-indigo-400" />
+                ) : (
+                  <Phone className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Active Group Polls */}
       {polls.length > 0 && (
