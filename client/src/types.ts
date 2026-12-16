@@ -166,7 +166,7 @@ export interface AIChatMessage {
 
 export interface GroupNotification {
   id: string;
-  type: 'joined' | 'left' | 'online' | 'offline';
+  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call';
   userName: string;
   message: string;
   timestamp: string;

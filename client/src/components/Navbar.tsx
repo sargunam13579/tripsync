@@ -32,7 +32,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     joined: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
     left: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
     online: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
-    offline: 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+    offline: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    missed_call: 'bg-purple-500/20 text-purple-300 border-purple-500/40'
   };
   return (
     <header className="shrink-0 z-40 h-14 bg-slate-900/95 backdrop-blur-md border-b border-slate-800/90 px-3 sm:px-4 flex items-center justify-between gap-2 select-none">

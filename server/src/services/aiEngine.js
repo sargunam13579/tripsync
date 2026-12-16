@@ -168,12 +168,30 @@ function processAIQuery(queryText, context = {}) {
     };
   }
 
-  // Greeting / Help
-  if (/^(hi|hello|hey|vanakkam|hai)\b/.test(q) || q.includes('help') || q.includes('use')) {
-    const tripHint = trip ? `Active trip: "${trip.name}" (${trip.start_location} to ${trip.destination}). ` : '';
+  // Greeting / Casual Chat
+  if (/^(hi|hello|hey|vanakkam|hai|hii+)\b/.test(q) || q.includes('epdi iruk') || q.includes('how are you')) {
+    const tripHint = trip ? ` We're tracking "${trip.name}" (${trip.start_location} to ${trip.destination}).` : '';
     return {
       intent: 'ASSISTANT_HELP',
-      response: `${tripHint}I'm Nexus, your TripSync travel assistant! Ask me to find veg/non-veg food or petrol bunks, suggest a midpoint meeting place, check where your group members are, plan a trip itinerary, or add an expense.`,
+      response: `Vanakkam! I'm doing great and ready to help.${tripHint} Ask me anything about places to visit, weather, food stops, meeting points, or trip plans!`,
+      action: 'NONE',
+      data: {}
+    };
+  }
+
+  if (q.includes('thank') || q.includes('nandri') || q === 'ok' || q === 'okay' || q === 'super' || q === 'nice') {
+    return {
+      intent: 'CONVERSATION',
+      response: `You're welcome! Let me know anytime you need help with routes, food stops, weather, or group status.`,
+      action: 'NONE',
+      data: {}
+    };
+  }
+
+  if (q.includes('help') || q.includes('what can you do') || q.includes('use')) {
+    return {
+      intent: 'ASSISTANT_HELP',
+      response: `I can help you search nearby restaurants/fuel/stays, find the best meeting point for your group, check member distances, plan multi-day trips, fetch live weather & place info, or open expense split!`,
       action: 'NONE',
       data: {}
     };
@@ -182,68 +200,153 @@ function processAIQuery(queryText, context = {}) {
   // Default Fallback Handler
   return {
     intent: 'GENERAL_QUERY',
-    response: `Nexus Assistant: Here's what I can do for "${queryText}" — try asking "Find vegetarian restaurant", "Where is everyone?", "Suggest meeting point", "Plan a 2-day trip", or "Add ₹500 food expense"!`,
-    action: 'ASSISTANT_HELP',
+    response: `Let me look up "${queryText}" for you — ask about any city, tourist spots, live weather, food stops, meeting points, or trip plans!`,
+    action: 'NONE',
     data: {}
   };
 }
 
+function buildGeminiContents(historyItems, currentQuery) {
+  const raw = [];
+  for (const item of historyItems) {
+    if (!item || !item.text) continue;
+    const role = item.sender === 'user' ? 'user' : 'model';
+    raw.push({ role, text: String(item.text).trim() });
+  }
+  raw.push({ role: 'user', text: String(currentQuery).trim() });
+
+  // Gemini requires first message role='user' and strictly alternating roles
+  const firstUserIdx = raw.findIndex((m) => m.role === 'user');
+  const sliced = firstUserIdx >= 0 ? raw.slice(firstUserIdx) : [{ role: 'user', text: String(currentQuery).trim() }];
+
+  const contents = [];
+  for (const msg of sliced) {
+    if (!msg.text) continue;
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === msg.role) {
+      prev.parts[0].text += `\n${msg.text}`;
+    } else {
+      contents.push({ role: msg.role, parts: [{ text: msg.text }] });
+    }
+  }
+  return contents;
+}
+
+async function fetchFreeOpenWeather(queryText, context = {}) {
+  try {
+    let lat = context.currentLocation?.lat || context.trip?.dest_lat;
+    let lng = context.currentLocation?.lng || context.trip?.dest_lng;
+    let placeLabel = context.trip?.destination || 'your location';
+
+    const inMatch = queryText.match(/(?:in|at|for)\s+([a-zA-Z\s]{2,30})/i);
+    if (inMatch && inMatch[1]) {
+      const city = inMatch[1].trim();
+      const geo = await axios.get(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1`,
+        { timeout: 5000 }
+      );
+      if (geo.data?.results?.[0]) {
+        lat = geo.data.results[0].latitude;
+        lng = geo.data.results[0].longitude;
+        placeLabel = geo.data.results[0].name;
+      }
+    }
+
+    if (!lat || !lng) return null;
+    const w = await axios.get(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code`,
+      { timeout: 5000 }
+    );
+    const cur = w.data?.current;
+    if (!cur) return null;
+    return `Live weather in ${placeLabel}: ${cur.temperature_2m}°C, humidity ${cur.relative_humidity_2m}%, wind ${cur.wind_speed_10m} km/h.`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFreeKnowledgeAnswer(queryText) {
+  try {
+    const cleaned = queryText
+      .replace(/^(what is|who is|tell me about|best places to visit in|best places in|places in|visit in|famous in|about)\s+/i, '')
+      .replace(/[?!.]+$/g, '')
+      .trim();
+    const searchTerm = cleaned.length >= 2 ? cleaned : queryText.trim();
+    const sRes = await axios.get(
+      `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(searchTerm)}&limit=1&namespace=0&format=json`,
+      { timeout: 5000, headers: { 'User-Agent': 'TripSyncApp/1.0' } }
+    );
+    const title = sRes.data?.[1]?.[0];
+    if (!title) return null;
+    const sumRes = await axios.get(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
+      { timeout: 5000, headers: { 'User-Agent': 'TripSyncApp/1.0' } }
+    );
+    if (sumRes.data?.extract) {
+      return sumRes.data.extract.split(/(?<=[.!?])\s+/).slice(0, 3).join(' ');
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function processAIQueryAsync(queryText, context = {}) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return processAIQuery(queryText, context);
+  const ruleResult = processAIQuery(queryText, context);
+  const hasSpecificAction =
+    ruleResult.intent !== 'GENERAL_QUERY' && ruleResult.intent !== 'ASSISTANT_HELP' && ruleResult.intent !== 'CONVERSATION';
+
+  if (apiKey) {
+    try {
+      const tripSummary = context.trip
+        ? `Active trip "${context.trip.name}" from ${context.trip.start_location} to ${context.trip.destination}.`
+        : 'No active trip.';
+      const memberNames = (context.members || []).map((m) => m.name).join(', ');
+      const systemPrompt = `You are Nexus, a friendly conversational AI assistant inside the TripSync app (like ChatGPT / Google Gemini). Respond naturally in the user's style and language (English, Tamil, or Tanglish if they use it). Answer any general or travel question clearly and helpfully. TripSync context: ${tripSummary} Group members (${(context.members || []).length}): ${memberNames || 'None'}.`;
+
+      const contents = buildGeminiContents(
+        Array.isArray(context.history) ? context.history.slice(-10) : [],
+        queryText
+      );
+
+      const payload = {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents
+      };
+
+      for (const modelName of ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite']) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+          const resp = await axios.post(url, payload, { timeout: 12000 });
+          const text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (text) {
+            return hasSpecificAction
+              ? { ...ruleResult, response: text }
+              : { intent: 'CONVERSATION', response: text, action: 'NONE', data: {} };
+          }
+        } catch {}
+      }
+    } catch {}
   }
 
-  try {
-    const tripSummary = context.trip
-      ? `Active trip "${context.trip.name}" from ${context.trip.start_location} to ${context.trip.destination}.`
-      : 'No active trip.';
-    const memberNames = (context.members || []).map((m) => m.name).join(', ');
-    const systemPrompt = `You are Nexus, a friendly conversational AI assistant inside the TripSync travel app (like ChatGPT / Google Gemini). Respond naturally in the user's style and language (English, Tamil, or Tanglish if they use it). Answer any general or travel question clearly and helpfully. TripSync context: ${tripSummary} Group members (${(context.members || []).length}): ${memberNames || 'None'}.`;
-
-    const historyItems = Array.isArray(context.history) ? context.history.slice(-10) : [];
-    const contents = [];
-    for (const item of historyItems) {
-      if (!item || !item.text) continue;
-      contents.push({
-        role: item.sender === 'user' ? 'user' : 'model',
-        parts: [{ text: String(item.text) }]
-      });
+  // Smart online open-data fallback even before GEMINI_API_KEY is configured
+  const qLower = (queryText || '').toLowerCase();
+  if (qLower.includes('weather') || qLower.includes('rain') || qLower.includes('temp') || qLower.includes('climate')) {
+    const liveWeather = await fetchFreeOpenWeather(queryText, context);
+    if (liveWeather) {
+      return { intent: 'SHOW_TRAFFIC_WEATHER', response: liveWeather, action: 'NONE', data: {} };
     }
-    const lastContent = contents[contents.length - 1];
-    if (!lastContent || lastContent.role !== 'user' || lastContent.parts[0].text !== queryText) {
-      contents.push({ role: 'user', parts: [{ text: queryText }] });
-    }
-
-    const payload = {
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents
-    };
-
-    let llmText = null;
-    for (const modelName of ['gemini-2.0-flash', 'gemini-1.5-flash']) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
-        const resp = await axios.post(url, payload, { timeout: 12000 });
-        const text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) {
-          llmText = text;
-          break;
-        }
-      } catch {}
-    }
-
-    const ruleResult = processAIQuery(queryText, context);
-    if (llmText) {
-      const hasAction = ruleResult.intent !== 'GENERAL_QUERY' && ruleResult.intent !== 'ASSISTANT_HELP';
-      return hasAction
-        ? { ...ruleResult, response: llmText }
-        : { intent: 'CONVERSATION', response: llmText, action: 'NONE', data: {} };
-    }
-    return ruleResult;
-  } catch (err) {
-    return processAIQuery(queryText, context);
   }
+
+  if (ruleResult.intent === 'GENERAL_QUERY') {
+    const wikiAnswer = await fetchFreeKnowledgeAnswer(queryText);
+    if (wikiAnswer) {
+      return { intent: 'CONVERSATION', response: wikiAnswer, action: 'NONE', data: {} };
+    }
+  }
+
+  return ruleResult;
 }
 
 module.exports = {

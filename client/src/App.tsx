@@ -153,7 +153,8 @@ export function App() {
         joined: `${cleanName} joined the group trip`,
         left: `${cleanName} left the group trip`,
         online: `${cleanName} is now Online`,
-        offline: `${cleanName} went Offline`
+        offline: `${cleanName} went Offline`,
+        missed_call: `${cleanName} missed call`
       };
       const entry: GroupNotification = {
         id: `notif-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -724,7 +725,7 @@ export function App() {
       const reason = payload?.reason;
       cleanupCall();
       if (reason === 'offline') {
-        alert('This member is currently offline and cannot receive calls.');
+        alert('Friend app open pannala (offline). Un friend TripSync open panna udane Missed Call notification theriyum.');
       } else if (reason === 'busy') {
         alert('Member is currently on another call.');
       } else {
@@ -736,12 +737,19 @@ export function App() {
       cleanupCall();
     };
 
+    const onMissedCall = (payload: any) => {
+      const caller = payload?.fromUserName || 'Group Member';
+      const kind = payload?.callType === 'video' ? 'video' : 'voice';
+      pushNotification('missed_call', caller, `Missed ${kind} call from ${caller}`);
+    };
+
     socket.on('connect', registerUser);
     socket.on('call-offer', onCallOffer);
     socket.on('call-answer', onCallAnswer);
     socket.on('call-ice-candidate', onCallIce);
     socket.on('call-reject', onCallReject);
     socket.on('call-end', onCallEnd);
+    socket.on('missed-call', onMissedCall);
 
     return () => {
       socket.off('connect', registerUser);
@@ -750,8 +758,9 @@ export function App() {
       socket.off('call-ice-candidate', onCallIce);
       socket.off('call-reject', onCallReject);
       socket.off('call-end', onCallEnd);
+      socket.off('missed-call', onMissedCall);
     };
-  }, [user.id, user.name, cleanupCall]);
+  }, [user.id, user.name, cleanupCall, pushNotification]);
 
   const handleStartCall = async (member: TripMember, callType: 'voice' | 'video') => {
     if (!activeTrip || member.id === user.id) return;
@@ -837,7 +846,9 @@ export function App() {
       } else {
         getSocket().emit('call-end', {
           toUserId: curCall.peerId,
-          fromUserId: user.id
+          fromUserId: user.id,
+          fromUserName: user.name,
+          callType: curCall.callType
         });
       }
     }
@@ -1474,9 +1485,11 @@ export function App() {
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                   : activeToast.type === 'left'
                     ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                    : activeToast.type === 'online'
-                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                    : activeToast.type === 'missed_call'
+                      ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                      : activeToast.type === 'online'
+                        ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
               }`}
             >
               {activeToast.type}

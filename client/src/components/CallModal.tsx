@@ -40,6 +40,38 @@ export const CallModal: React.FC<CallModalProps> = ({
   }, [call?.peerId, call?.callType]);
 
   useEffect(() => {
+    if (call?.status !== 'incoming') return;
+    let audioCtx: any = null;
+    const ringOnce = () => {
+      try {
+        navigator.vibrate?.([350, 200, 350]);
+        const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+        if (!Ctx) return;
+        audioCtx = audioCtx || new Ctx();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(660, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.45);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.45);
+      } catch {}
+    };
+    ringOnce();
+    const ringTimer = setInterval(ringOnce, 2200);
+    return () => {
+      clearInterval(ringTimer);
+      try {
+        navigator.vibrate?.(0);
+        audioCtx?.close?.();
+      } catch {}
+    };
+  }, [call?.status]);
+
+  useEffect(() => {
     if (call?.status !== 'connected') {
       setElapsedSeconds(0);
       return;

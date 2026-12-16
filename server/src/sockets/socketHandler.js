@@ -1,6 +1,28 @@
 const db = require('../database/db');
 
 function setupSockets(io) {
+  // Temporary 25s queue for calls to briefly disconnected/reconnecting members + missed call alerts
+  const pendingCalls = new Map();
+  const missedCalls = new Map();
+
+  const deliverPendingForUser = (socket, userId) => {
+    if (!userId) return;
+    const pending = pendingCalls.get(userId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingCalls.delete(userId);
+      socket.emit('call-offer', pending.payload);
+      if (Array.isArray(pending.iceCandidates)) {
+        pending.iceCandidates.forEach((icePayload) => socket.emit('call-ice-candidate', icePayload));
+      }
+    }
+    const missedList = missedCalls.get(userId);
+    if (missedList && missedList.length > 0) {
+      missedCalls.delete(userId);
+      missedList.forEach((m) => socket.emit('missed-call', m));
+    }
+  };
+
   io.on('connection', (socket) => {
     console.log(`Socket connected: ${socket.id}`);
 
@@ -10,6 +32,7 @@ function setupSockets(io) {
       socket.userId = userId;
       if (userName) socket.userName = userName;
       socket.join(`user-${userId}`);
+      deliverPendingForUser(socket, userId);
     });
 
     // Join a specific trip room
@@ -20,6 +43,7 @@ function setupSockets(io) {
       socket.tripId = tripId;
       socket.userId = userId;
       socket.userName = userName || 'Member';
+      deliverPendingForUser(socket, userId);
 
       let shouldAnnounceOnline = false;
       try {
@@ -58,6 +82,7 @@ function setupSockets(io) {
       socket.tripId = tripId;
       socket.userId = userId;
       if (userName) socket.userName = userName;
+      deliverPendingForUser(socket, userId);
       try {
         db.prepare(
           'UPDATE location_sessions SET is_online = 1, last_updated = CURRENT_TIMESTAMP WHERE trip_id = ? AND user_id = ?'
@@ -65,13 +90,27 @@ function setupSockets(io) {
       } catch (err) {}
     });
 
-    // 1-to-1 WebRTC Voice & Video Call Signaling
+    // 1-to-1 WebRTC Voice & Video Call Signaling (with 25s pending delivery + missed call fallback)
     socket.on('call-offer', (payload) => {
-      const { toUserId, fromUserId } = payload || {};
+      const { toUserId, fromUserId, fromUserName, callType } = payload || {};
       if (!toUserId || !fromUserId) return;
       const targetRoom = io.sockets.adapter.rooms.get(`user-${toUserId}`);
       if (!targetRoom || targetRoom.size === 0) {
-        socket.emit('call-reject', { fromUserId: toUserId, reason: 'offline' });
+        const existing = pendingCalls.get(toUserId);
+        if (existing) clearTimeout(existing.timer);
+        const timer = setTimeout(() => {
+          pendingCalls.delete(toUserId);
+          const list = missedCalls.get(toUserId) || [];
+          list.push({
+            fromUserId,
+            fromUserName: fromUserName || 'Group Member',
+            callType: callType || 'voice',
+            timestamp: new Date().toISOString()
+          });
+          missedCalls.set(toUserId, list.slice(-10));
+          io.to(`user-${fromUserId}`).emit('call-reject', { fromUserId: toUserId, reason: 'offline' });
+        }, 25000);
+        pendingCalls.set(toUserId, { payload, timer, iceCandidates: [] });
         return;
       }
       io.to(`user-${toUserId}`).emit('call-offer', payload);
@@ -86,17 +125,39 @@ function setupSockets(io) {
     socket.on('call-ice-candidate', (payload) => {
       const { toUserId } = payload || {};
       if (!toUserId) return;
+      const pending = pendingCalls.get(toUserId);
+      if (pending && payload?.candidate) {
+        pending.iceCandidates.push(payload);
+        return;
+      }
       io.to(`user-${toUserId}`).emit('call-ice-candidate', payload);
     });
 
     socket.on('call-reject', (payload) => {
-      const { toUserId } = payload || {};
+      const { toUserId, fromUserId } = payload || {};
+      if (fromUserId && pendingCalls.has(fromUserId)) {
+        clearTimeout(pendingCalls.get(fromUserId).timer);
+        pendingCalls.delete(fromUserId);
+      }
       if (!toUserId) return;
       io.to(`user-${toUserId}`).emit('call-reject', payload);
     });
 
     socket.on('call-end', (payload) => {
-      const { toUserId } = payload || {};
+      const { toUserId, fromUserId, fromUserName, callType } = payload || {};
+      if (toUserId && pendingCalls.has(toUserId)) {
+        const p = pendingCalls.get(toUserId);
+        clearTimeout(p.timer);
+        pendingCalls.delete(toUserId);
+        const list = missedCalls.get(toUserId) || [];
+        list.push({
+          fromUserId,
+          fromUserName: fromUserName || p.payload?.fromUserName || 'Group Member',
+          callType: callType || p.payload?.callType || 'voice',
+          timestamp: new Date().toISOString()
+        });
+        missedCalls.set(toUserId, list.slice(-10));
+      }
       if (!toUserId) return;
       io.to(`user-${toUserId}`).emit('call-end', payload);
     });
