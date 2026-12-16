@@ -20,6 +20,7 @@ const server = http.createServer(app);
 const io = new Server(server, {
   pingInterval: 10000,
   pingTimeout: 10000,
+  maxHttpBufferSize: 5e6,
   cors: {
     origin: '*',
     methods: ['GET', 'POST', 'PUT', 'DELETE']

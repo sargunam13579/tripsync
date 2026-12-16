@@ -1457,7 +1457,7 @@ export function App() {
     }
   };
 
-  const handleSendMessage = (text: string) => {
+  const handleSendMessage = (text: string, attachment?: { type: string; data: any }) => {
     if (!activeTrip) {
       alert('Please create or join a group trip first to use group chat.');
       return;
@@ -1469,6 +1469,8 @@ export function App() {
       sender_id: user.id,
       sender_name: user.name,
       text,
+      attachment_type: attachment?.type,
+      attachment_data: attachment?.data,
       created_at: new Date().toISOString()
     };
     const socket = getSocket();
@@ -1477,7 +1479,9 @@ export function App() {
         tripId: activeTrip.id,
         senderId: user.id,
         senderName: user.name,
-        text
+        text,
+        attachmentType: attachment?.type,
+        attachmentData: attachment?.data
       });
     } else {
       setMessages((prev) => {
@@ -1757,6 +1761,7 @@ export function App() {
         {activeTab === 'chat' && (
           <GroupChat
             activeTrip={activeTrip}
+            members={groupMembers}
             messages={messages}
             polls={polls}
             currentUser={user}

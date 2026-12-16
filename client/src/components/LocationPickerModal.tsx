@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { Check, LocateFixed, MapPin, Search, Loader2 } from 'lucide-react';
@@ -26,22 +26,30 @@ const pickerPinIcon = L.divIcon({
 
 function PickerMapController({
   center,
+  flySeq,
   onPick
 }: {
   center: { lat: number; lng: number };
+  flySeq: number;
   onPick: (lat: number, lng: number) => void;
 }) {
   const map = useMap();
+  const lastFlySeqRef = useRef(-1);
 
   useEffect(() => {
-    const sync = () => {
-      map.invalidateSize({ animate: false });
-      map.flyTo([center.lat, center.lng], Math.max(map.getZoom(), 14), { duration: 0.45 });
-    };
-    sync();
+    map.invalidateSize({ animate: false });
     const timer = setTimeout(() => map.invalidateSize({ animate: false }), 150);
     return () => clearTimeout(timer);
-  }, [center.lat, center.lng, map]);
+  }, [map]);
+
+  // Only fly/zoom when explicitly triggered (initial open, search pick, or Use GPS click)
+  useEffect(() => {
+    if (flySeq !== lastFlySeqRef.current) {
+      lastFlySeqRef.current = flySeq;
+      map.invalidateSize({ animate: false });
+      map.flyTo([center.lat, center.lng], Math.max(map.getZoom(), 14), { duration: 0.45 });
+    }
+  }, [flySeq, center.lat, center.lng, map]);
 
   useMapEvents({
     click(e) {
@@ -61,15 +69,25 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 }) => {
   const fallbackCenter = initialLocation || { lat: 11.1271, lng: 78.6569 };
   const [pin, setPin] = useState<{ lat: number; lng: number }>(fallbackCenter);
+  const [flySeq, setFlySeq] = useState(0);
   const [label, setLabel] = useState<string>('Tap anywhere on map to drop pin');
   const [isResolving, setIsResolving] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [results, setResults] = useState<GeocodeCandidate[]>([]);
+  const initializedTitleRef = useRef<string | null>(null);
 
+  // Initialize pin ONLY once when opened (never reset on 5-second background GPS ticks)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initializedTitleRef.current = null;
+      return;
+    }
+    if (initializedTitleRef.current === title) return;
+    initializedTitleRef.current = title;
+
     const startCenter = initialLocation || { lat: 11.1271, lng: 78.6569 };
     setPin(startCenter);
+    setFlySeq((s) => s + 1);
     setSearchText('');
     setResults([]);
     if (initialLocation) {
@@ -80,12 +98,13 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
     } else {
       setLabel('Tap map or use GPS to pick location');
     }
-  }, [isOpen, initialLocation?.lat, initialLocation?.lng]);
+  }, [isOpen, title]);
 
   if (!isOpen) return null;
 
-  const handleMapTap = async (lat: number, lng: number) => {
+  const handleMapTap = async (lat: number, lng: number, shouldFly = false) => {
     setPin({ lat, lng });
+    if (shouldFly) setFlySeq((s) => s + 1);
     setResults([]);
     setIsResolving(true);
     try {
@@ -105,6 +124,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
       if (found.length > 0) {
         const top = found[0];
         setPin({ lat: parseFloat(top.lat), lng: parseFloat(top.lon) });
+        setFlySeq((s) => s + 1);
         setLabel(top.display_name);
         setResults([]);
       }
@@ -117,7 +137,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
     setIsResolving(true);
     try {
       const fix = await getAccurateCurrentLocation();
-      await handleMapTap(fix.lat, fix.lng);
+      await handleMapTap(fix.lat, fix.lng, true);
     } catch {
       alert('Unable to fetch GPS. Please turn on Location/GPS.');
     } finally {
@@ -174,6 +194,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                   const lat = parseFloat(r.lat);
                   const lng = parseFloat(r.lon);
                   setPin({ lat, lng });
+                  setFlySeq((s) => s + 1);
                   setLabel(r.display_name);
                   setSearchText(r.display_name.split(',')[0]);
                   setResults([]);
@@ -197,7 +218,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
             attributionControl={false}
           >
             <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <PickerMapController center={pin} onPick={handleMapTap} />
+            <PickerMapController center={pin} flySeq={flySeq} onPick={(lat, lng) => handleMapTap(lat, lng, false)} />
             <Marker position={[pin.lat, pin.lng]} icon={pickerPinIcon} />
           </MapContainer>
         </div>
