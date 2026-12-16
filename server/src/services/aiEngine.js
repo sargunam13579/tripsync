@@ -198,21 +198,47 @@ async function processAIQueryAsync(queryText, context = {}) {
     const tripSummary = context.trip
       ? `Active trip "${context.trip.name}" from ${context.trip.start_location} to ${context.trip.destination}.`
       : 'No active trip.';
-    const prompt = `You are Nexus, a concise AI travel assistant inside the TripSync mobile app.
-Context: ${tripSummary} Members online: ${(context.members || []).length}.
-User query: "${queryText}"
-Respond in 1-3 clear, helpful sentences.`;
+    const memberNames = (context.members || []).map((m) => m.name).join(', ');
+    const systemPrompt = `You are Nexus, a friendly conversational AI assistant inside the TripSync travel app (like ChatGPT / Google Gemini). Respond naturally in the user's style and language (English, Tamil, or Tanglish if they use it). Answer any general or travel question clearly and helpfully. TripSync context: ${tripSummary} Group members (${(context.members || []).length}): ${memberNames || 'None'}.`;
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
-    const resp = await axios.post(
-      url,
-      { contents: [{ parts: [{ text: prompt }] }] },
-      { timeout: 8000 }
-    );
-    const llmText = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    const historyItems = Array.isArray(context.history) ? context.history.slice(-10) : [];
+    const contents = [];
+    for (const item of historyItems) {
+      if (!item || !item.text) continue;
+      contents.push({
+        role: item.sender === 'user' ? 'user' : 'model',
+        parts: [{ text: String(item.text) }]
+      });
+    }
+    const lastContent = contents[contents.length - 1];
+    if (!lastContent || lastContent.role !== 'user' || lastContent.parts[0].text !== queryText) {
+      contents.push({ role: 'user', parts: [{ text: queryText }] });
+    }
+
+    const payload = {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents
+    };
+
+    let llmText = null;
+    for (const modelName of ['gemini-2.0-flash', 'gemini-1.5-flash']) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+        const resp = await axios.post(url, payload, { timeout: 12000 });
+        const text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (text) {
+          llmText = text;
+          break;
+        }
+      } catch {}
+    }
+
     const ruleResult = processAIQuery(queryText, context);
     if (llmText) {
-      return { ...ruleResult, response: llmText };
+      const hasAction = ruleResult.intent !== 'GENERAL_QUERY' && ruleResult.intent !== 'ASSISTANT_HELP';
+      return hasAction
+        ? { ...ruleResult, response: llmText }
+        : { intent: 'CONVERSATION', response: llmText, action: 'NONE', data: {} };
     }
     return ruleResult;
   } catch (err) {

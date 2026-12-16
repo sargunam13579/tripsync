@@ -4,10 +4,19 @@ function setupSockets(io) {
   io.on('connection', (socket) => {
     console.log(`Socket connected: ${socket.id}`);
 
+    // Register device user room so calls reach user on any screen
+    socket.on('register-user', ({ userId, userName }) => {
+      if (!userId) return;
+      socket.userId = userId;
+      if (userName) socket.userName = userName;
+      socket.join(`user-${userId}`);
+    });
+
     // Join a specific trip room
     socket.on('join-trip', ({ tripId, userId, userName }) => {
       if (!tripId || !userId) return;
       socket.join(`trip-${tripId}`);
+      socket.join(`user-${userId}`);
       socket.tripId = tripId;
       socket.userId = userId;
       socket.userName = userName || 'Member';
@@ -45,6 +54,7 @@ function setupSockets(io) {
     socket.on('heartbeat', ({ tripId, userId, userName }) => {
       if (!tripId || !userId) return;
       socket.join(`trip-${tripId}`);
+      socket.join(`user-${userId}`);
       socket.tripId = tripId;
       socket.userId = userId;
       if (userName) socket.userName = userName;
@@ -53,6 +63,42 @@ function setupSockets(io) {
           'UPDATE location_sessions SET is_online = 1, last_updated = CURRENT_TIMESTAMP WHERE trip_id = ? AND user_id = ?'
         ).run(tripId, userId);
       } catch (err) {}
+    });
+
+    // 1-to-1 WebRTC Voice & Video Call Signaling
+    socket.on('call-offer', (payload) => {
+      const { toUserId, fromUserId } = payload || {};
+      if (!toUserId || !fromUserId) return;
+      const targetRoom = io.sockets.adapter.rooms.get(`user-${toUserId}`);
+      if (!targetRoom || targetRoom.size === 0) {
+        socket.emit('call-reject', { fromUserId: toUserId, reason: 'offline' });
+        return;
+      }
+      io.to(`user-${toUserId}`).emit('call-offer', payload);
+    });
+
+    socket.on('call-answer', (payload) => {
+      const { toUserId } = payload || {};
+      if (!toUserId) return;
+      io.to(`user-${toUserId}`).emit('call-answer', payload);
+    });
+
+    socket.on('call-ice-candidate', (payload) => {
+      const { toUserId } = payload || {};
+      if (!toUserId) return;
+      io.to(`user-${toUserId}`).emit('call-ice-candidate', payload);
+    });
+
+    socket.on('call-reject', (payload) => {
+      const { toUserId } = payload || {};
+      if (!toUserId) return;
+      io.to(`user-${toUserId}`).emit('call-reject', payload);
+    });
+
+    socket.on('call-end', (payload) => {
+      const { toUserId } = payload || {};
+      if (!toUserId) return;
+      io.to(`user-${toUserId}`).emit('call-end', payload);
     });
 
     // Handle live location & battery update

@@ -6,7 +6,7 @@ const router = express.Router();
 
 router.post('/query', async (req, res) => {
   try {
-    const { query, tripId, userId, currentLocation } = req.body;
+    const { query, tripId, userId, currentLocation, history } = req.body;
     if (!query) return res.status(400).json({ error: 'Query text required.' });
 
     let trip = null;
@@ -31,7 +31,8 @@ router.post('/query', async (req, res) => {
       trip,
       members,
       currentLocation,
-      userPreferences
+      userPreferences,
+      history: Array.isArray(history) ? history : []
     };
 
     const aiResult = await processAIQueryAsync(query, context);

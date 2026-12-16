@@ -11,7 +11,9 @@ import {
   X,
   Trash2,
   RefreshCw,
-  LogOut
+  LogOut,
+  Phone,
+  Video
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -35,6 +37,7 @@ interface GroupDashboardProps {
   onDeleteTrip?: (tripId: string) => void;
   onLeaveTrip?: (tripId: string) => void;
   onRefreshTrip?: () => void;
+  onCallMember?: (member: TripMember, callType: 'voice' | 'video') => void;
   onAcceptMeetingPoint: (mp: MeetingPoint) => void;
   onFindMeetingPoints?: () => void;
   onOpenAnalytics?: () => void;
@@ -55,6 +58,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onDeleteTrip,
   onLeaveTrip,
   onRefreshTrip,
+  onCallMember,
   onOpenAnalytics
 }) => {
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -447,9 +451,31 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                           </div>
                         </div>
 
-                        <div className="text-right shrink-0">
-                          <span className="text-xs font-bold text-emerald-400 block">{distLabel}</span>
-                          <span className="text-[10px] text-slate-400">{etaLabel}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right">
+                            <span className="text-xs font-bold text-emerald-400 block">{distLabel}</span>
+                            <span className="text-[10px] text-slate-400">{etaLabel}</span>
+                          </div>
+                          {onCallMember && member.id !== currentUserId && (
+                            <div className="flex items-center gap-1.5 pl-1">
+                              <button
+                                type="button"
+                                onClick={() => onCallMember(member, 'voice')}
+                                className="p-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 transition-colors"
+                                title={`Voice Call ${member.name}`}
+                              >
+                                <Phone className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onCallMember(member, 'video')}
+                                className="p-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 transition-colors"
+                                title={`Video Call ${member.name}`}
+                              >
+                                <Video className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );

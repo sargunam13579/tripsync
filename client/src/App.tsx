@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import { Camera } from '@capacitor/camera';
 import { Navbar } from './components/Navbar';
 import { NavigationTabs, TabType } from './components/NavigationTabs';
 import { MapView } from './components/MapView';
@@ -11,6 +12,7 @@ import { GroupChat } from './components/GroupChat';
 import { SOSModule } from './components/SOSModule';
 import { ProfilePage } from './components/ProfilePage';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
+import { CallModal, ActiveCallSession } from './components/CallModal';
 import {
   User,
   UserPreferences,
@@ -101,6 +103,17 @@ export function App() {
       text: 'Vanakkam! I am Nexus, your AI travel co-pilot. Ask me for vegetarian food, petrol/EV stops, best meeting points for your group, member locations, or trip plans!'
     }
   ]);
+
+  // 1-to-1 Voice & Video Call (WebRTC over Socket.IO) state
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
+  const [remoteCallStream, setRemoteCallStream] = useState<MediaStream | null>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const incomingOfferRef = useRef<any>(null);
+  const pendingIceRef = useRef<any[]>([]);
+  const activeCallRef = useRef<ActiveCallSession | null>(null);
+  activeCallRef.current = activeCall;
 
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [batteryLevel, setBatteryLevel] = useState(94);
@@ -569,6 +582,268 @@ export function App() {
     };
   }, [activeTrip?.id, user?.id, loadTripDetails, pushNotification]);
 
+  const cleanupCall = useCallback(() => {
+    try {
+      pcRef.current?.close();
+    } catch {}
+    pcRef.current = null;
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      localStreamRef.current = null;
+    }
+    incomingOfferRef.current = null;
+    pendingIceRef.current = [];
+    setLocalCallStream(null);
+    setRemoteCallStream(null);
+    setActiveCall(null);
+  }, []);
+
+  const acquireCallMedia = useCallback(async (callType: 'voice' | 'video') => {
+    if (Capacitor.isNativePlatform() && callType === 'video') {
+      try {
+        await Camera.requestPermissions({ permissions: ['camera'] });
+      } catch {}
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone/Camera is not supported on this device.');
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: callType === 'video' ? { facingMode: 'user' } : false
+    });
+    localStreamRef.current = stream;
+    setLocalCallStream(stream);
+    return stream;
+  }, []);
+
+  const createCallPeerConnection = useCallback(
+    (peerId: string, stream: MediaStream) => {
+      const pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+      });
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+      const inbound = new MediaStream();
+      pc.ontrack = (event) => {
+        if (event.streams && event.streams[0]) {
+          setRemoteCallStream(event.streams[0]);
+        } else if (event.track) {
+          inbound.addTrack(event.track);
+          setRemoteCallStream(inbound);
+        }
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          getSocket().emit('call-ice-candidate', {
+            toUserId: peerId,
+            fromUserId: user.id,
+            candidate: event.candidate
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') {
+          setActiveCall((cur) => (cur ? { ...cur, status: 'connected' } : cur));
+        } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          cleanupCall();
+        }
+      };
+
+      pcRef.current = pc;
+      return pc;
+    },
+    [user.id, cleanupCall]
+  );
+
+  // Global Socket User Registration + WebRTC Call Signaling Listeners
+  useEffect(() => {
+    const socket = getSocket();
+    const registerUser = () => {
+      socket.emit('register-user', { userId: user.id, userName: user.name });
+    };
+    registerUser();
+
+    const onCallOffer = (payload: any) => {
+      if (!payload?.fromUserId || !payload?.sdp) return;
+      if (activeCallRef.current) {
+        socket.emit('call-reject', {
+          toUserId: payload.fromUserId,
+          fromUserId: user.id,
+          reason: 'busy'
+        });
+        return;
+      }
+      incomingOfferRef.current = payload;
+      pendingIceRef.current = [];
+      setActiveCall({
+        status: 'incoming',
+        callType: payload.callType === 'video' ? 'video' : 'voice',
+        peerId: payload.fromUserId,
+        peerName: payload.fromUserName || 'Group Member',
+        peerAvatar: payload.fromAvatar
+      });
+    };
+
+    const onCallAnswer = async (payload: any) => {
+      const pc = pcRef.current;
+      if (!pc || !payload?.sdp) return;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        for (const c of pendingIceRef.current) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(c));
+          } catch {}
+        }
+        pendingIceRef.current = [];
+        setActiveCall((cur) => (cur ? { ...cur, status: 'connected' } : cur));
+      } catch {}
+    };
+
+    const onCallIce = async (payload: any) => {
+      if (!payload?.candidate) return;
+      const pc = pcRef.current;
+      if (pc && pc.remoteDescription) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } catch {}
+      } else {
+        pendingIceRef.current.push(payload.candidate);
+      }
+    };
+
+    const onCallReject = (payload: any) => {
+      const reason = payload?.reason;
+      cleanupCall();
+      if (reason === 'offline') {
+        alert('This member is currently offline and cannot receive calls.');
+      } else if (reason === 'busy') {
+        alert('Member is currently on another call.');
+      } else {
+        alert('Call declined.');
+      }
+    };
+
+    const onCallEnd = () => {
+      cleanupCall();
+    };
+
+    socket.on('connect', registerUser);
+    socket.on('call-offer', onCallOffer);
+    socket.on('call-answer', onCallAnswer);
+    socket.on('call-ice-candidate', onCallIce);
+    socket.on('call-reject', onCallReject);
+    socket.on('call-end', onCallEnd);
+
+    return () => {
+      socket.off('connect', registerUser);
+      socket.off('call-offer', onCallOffer);
+      socket.off('call-answer', onCallAnswer);
+      socket.off('call-ice-candidate', onCallIce);
+      socket.off('call-reject', onCallReject);
+      socket.off('call-end', onCallEnd);
+    };
+  }, [user.id, user.name, cleanupCall]);
+
+  const handleStartCall = async (member: TripMember, callType: 'voice' | 'video') => {
+    if (!activeTrip || member.id === user.id) return;
+    if (activeCallRef.current) return;
+
+    try {
+      const stream = await acquireCallMedia(callType);
+      setActiveCall({
+        status: 'outgoing',
+        callType,
+        peerId: member.id,
+        peerName: member.name,
+        peerAvatar: member.avatar,
+        statusNote: member.is_online ? 'Ringing...' : 'Connecting...'
+      });
+
+      const pc = createCallPeerConnection(member.id, stream);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      getSocket().emit('call-offer', {
+        tripId: activeTrip.id,
+        toUserId: member.id,
+        fromUserId: user.id,
+        fromUserName: user.name,
+        fromAvatar: user.avatar,
+        callType,
+        sdp: offer
+      });
+    } catch (err: any) {
+      cleanupCall();
+      alert(err?.message || 'Unable to access microphone/camera for calling.');
+    }
+  };
+
+  const handleAcceptCall = async () => {
+    const offerPayload = incomingOfferRef.current;
+    const curCall = activeCallRef.current;
+    if (!offerPayload || !curCall) return;
+
+    try {
+      const stream = await acquireCallMedia(curCall.callType);
+      const pc = createCallPeerConnection(offerPayload.fromUserId, stream);
+      await pc.setRemoteDescription(new RTCSessionDescription(offerPayload.sdp));
+
+      for (const c of pendingIceRef.current) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(c));
+        } catch {}
+      }
+      pendingIceRef.current = [];
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      getSocket().emit('call-answer', {
+        toUserId: offerPayload.fromUserId,
+        fromUserId: user.id,
+        sdp: answer
+      });
+
+      setActiveCall((cur) => (cur ? { ...cur, status: 'connected' } : cur));
+    } catch (err: any) {
+      getSocket().emit('call-reject', {
+        toUserId: offerPayload.fromUserId,
+        fromUserId: user.id,
+        reason: 'declined'
+      });
+      cleanupCall();
+      alert(err?.message || 'Unable to access microphone/camera to answer call.');
+    }
+  };
+
+  const handleRejectOrEndCall = () => {
+    const curCall = activeCallRef.current;
+    if (curCall) {
+      if (curCall.status === 'incoming') {
+        getSocket().emit('call-reject', {
+          toUserId: curCall.peerId,
+          fromUserId: user.id,
+          reason: 'declined'
+        });
+      } else {
+        getSocket().emit('call-end', {
+          toUserId: curCall.peerId,
+          fromUserId: user.id
+        });
+      }
+    }
+    cleanupCall();
+  };
+
   const handleSaveProfileAndPreferences = async (
     profile: { name: string; age: number | null; gender: string; avatar: string },
     nextPrefs: UserPreferences
@@ -613,7 +888,8 @@ export function App() {
         query,
         tripId: activeTrip?.id,
         userId: user?.id,
-        currentLocation: userLocation
+        currentLocation: userLocation,
+        history: aiChatHistory.slice(-10).map((m) => ({ sender: m.sender, text: m.text }))
       });
       if (res.data?.response) return res.data;
     } catch {}
@@ -1286,6 +1562,7 @@ export function App() {
             onRefreshTrip={() => {
               if (activeTrip) loadTripDetails(activeTrip.id);
             }}
+            onCallMember={handleStartCall}
             onAcceptMeetingPoint={(mp) => {
               setActiveMeetingPoint(mp);
               setActiveTab('map');
@@ -1365,6 +1642,14 @@ export function App() {
       )}
 
       {/* Global Modals */}
+      <CallModal
+        call={activeCall}
+        localStream={localCallStream}
+        remoteStream={remoteCallStream}
+        onAccept={handleAcceptCall}
+        onRejectOrEnd={handleRejectOrEndCall}
+      />
+
       {showAnalyticsModal && (
         <TripAnalyticsModal activeTrip={activeTrip} onClose={() => setShowAnalyticsModal(false)} />
       )}
