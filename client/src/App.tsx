@@ -45,6 +45,7 @@ import {
   getLocalTripHistory,
   mergeTripHistoryLists,
   saveLocalTripHistoryEntry,
+  deleteLocalTripHistoryEntry,
   buildLocalTripHistoryEntry
 } from './utils/localStore';
 
@@ -522,7 +523,12 @@ export function App() {
     };
 
     const onNewMessage = (msg: Message) => {
-      setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === msg.id)) return prev;
+        const next = [...prev, msg];
+        updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, messages: next }));
+        return next;
+      });
     };
 
     const onPollCreated = (poll: Poll) => {
@@ -1224,7 +1230,7 @@ export function App() {
       stops,
       expenses,
       totalExpense,
-      messagesCount: messages.length
+      messagesCount: 0
     });
 
     let savedEntry: TripHistoryItem = fallbackEntry;
@@ -1254,6 +1260,30 @@ export function App() {
         clearActiveTripUIState();
       }
     }
+  };
+
+  const handleDeleteHistory = async (historyId: string) => {
+    try {
+      await api.delete(`/trips/history/${user.id}/${historyId}`);
+    } catch {}
+    deleteLocalTripHistoryEntry(user.id, historyId);
+    setTripHistory((prev) => prev.filter((h) => h.id !== historyId));
+  };
+
+  const handleStartTripAgain = async (item: TripHistoryItem) => {
+    await handleCreateTrip({
+      name: item.trip_name,
+      startLocation: item.start_location,
+      startLat: item.start_lat ?? undefined,
+      startLng: item.start_lng ?? undefined,
+      destination: item.destination,
+      destLat: item.dest_lat ?? undefined,
+      destLng: item.dest_lng ?? undefined,
+      dateTime: new Date().toISOString().slice(0, 16),
+      description: item.description || '',
+      tripType: item.trip_type || 'road_trip',
+      maxMembers: 10
+    });
   };
 
   const handleAcceptInvite = async () => {
@@ -1429,15 +1459,7 @@ export function App() {
 
   const handleSendMessage = (text: string) => {
     if (!activeTrip) {
-      const localMsg: Message = {
-        id: 'msg-' + Date.now(),
-        trip_id: 'local',
-        sender_id: user.id,
-        sender_name: user.name,
-        text,
-        created_at: new Date().toISOString()
-      };
-      setMessages((prev) => [...prev, localMsg]);
+      alert('Please create or join a group trip first to use group chat.');
       return;
     }
 
@@ -1693,6 +1715,8 @@ export function App() {
             onDeleteTrip={handleDeleteTrip}
             onLeaveTrip={handleLeaveTrip}
             onFinishTrip={handleFinishTrip}
+            onDeleteHistory={handleDeleteHistory}
+            onStartTripAgain={handleStartTripAgain}
             onRefreshTrip={() => {
               if (activeTrip) loadTripDetails(activeTrip.id);
             }}
@@ -1732,12 +1756,14 @@ export function App() {
 
         {activeTab === 'chat' && (
           <GroupChat
+            activeTrip={activeTrip}
             messages={messages}
             polls={polls}
             currentUser={user}
             onSendMessage={handleSendMessage}
             onCreatePoll={handleCreatePoll}
             onVotePoll={handleVotePoll}
+            onOpenGroupTab={() => setActiveTab('group')}
           />
         )}
 

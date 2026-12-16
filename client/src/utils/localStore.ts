@@ -234,6 +234,15 @@ export function saveLocalTripHistoryEntry(entry: TripHistoryItem) {
   } catch {}
 }
 
+export function deleteLocalTripHistoryEntry(userId: string, historyId: string) {
+  try {
+    const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
+    const all: TripHistoryItem[] = raw ? JSON.parse(raw) : [];
+    const next = all.filter((h) => !(h.user_id === userId && h.id === historyId));
+    localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(next));
+  } catch {}
+}
+
 export function buildLocalTripHistoryEntry(params: {
   trip: Trip;
   user: User;

@@ -512,8 +512,7 @@ router.post('/:tripId/finish', (req, res) => {
     const stops = db.prepare('SELECT id, stop_order, name, category, address, scheduled_time, notes FROM trip_stops WHERE trip_id = ? ORDER BY stop_order ASC').all(tripId);
     const expenses = db.prepare('SELECT id, payer_id, payer_name, amount, category, description, created_at FROM expenses WHERE trip_id = ? ORDER BY created_at DESC').all(tripId);
     const totalExpense = Math.round(expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0) * 100) / 100;
-    const msgRow = db.prepare('SELECT COUNT(*) as cnt FROM messages WHERE trip_id = ?').get(tripId);
-    const messagesCount = msgRow?.cnt || 0;
+    const messagesCount = 0;
     const distanceKm = haversineDistanceKm(trip.start_lat, trip.start_lng, trip.dest_lat, trip.dest_lng);
 
     const memberSnapshots = members.map((m) => ({
@@ -584,6 +583,17 @@ router.post('/:tripId/leave', (req, res) => {
 
     const { nextAdminUserId } = leaveTripAndTransferAdmin(tripId, userId, userName, req.app.get('io'));
     res.json({ success: true, nextAdminUserId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete a saved Trip History entry for a user (must be registered BEFORE DELETE /:tripId)
+router.delete('/history/:userId/:historyId', (req, res) => {
+  try {
+    const { userId, historyId } = req.params;
+    db.prepare('DELETE FROM trip_history WHERE id = ? AND user_id = ?').run(historyId, userId);
+    res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -20,7 +20,8 @@ import {
   Clock,
   Route,
   Receipt,
-  ArrowLeft
+  MoreVertical,
+  RotateCcw
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -47,6 +48,8 @@ interface GroupDashboardProps {
   onDeleteTrip?: (tripId: string) => void;
   onLeaveTrip?: (tripId: string) => void;
   onFinishTrip?: (tripId: string) => void;
+  onDeleteHistory?: (historyId: string) => void;
+  onStartTripAgain?: (item: TripHistoryItem) => void;
   onRefreshTrip?: () => void;
   onCallMember?: (member: TripMember, callType: 'voice' | 'video') => void;
   onAcceptMeetingPoint: (mp: MeetingPoint) => void;
@@ -70,6 +73,8 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onDeleteTrip,
   onLeaveTrip,
   onFinishTrip,
+  onDeleteHistory,
+  onStartTripAgain,
   onRefreshTrip,
   onCallMember,
   onOpenAnalytics
@@ -108,6 +113,19 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   });
   const [mapPickerTarget, setMapPickerTarget] = useState<'start' | 'dest' | null>(null);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+  const [openHistoryMenuId, setOpenHistoryMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openHistoryMenuId) return;
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('[data-history-menu-root]')) {
+        setOpenHistoryMenuId(null);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [openHistoryMenuId]);
 
   const [joinCodeInput, setJoinCodeInput] = useState('');
 
@@ -337,16 +355,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
     return (
       <div className="p-4 pb-24 max-w-2xl mx-auto space-y-5">
         <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setSubPage('main')}
-            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-bold text-slate-200 flex items-center gap-1.5"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
-          </button>
           <h2 className="text-lg font-extrabold text-white">Create Group Trip</h2>
-          <div className="w-14" />
         </div>
 
         <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4 shadow-xl">
@@ -522,18 +531,6 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
         />
 
         <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              setIsScanning(false);
-              setScanError('');
-              setSubPage('main');
-            }}
-            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-xs font-bold text-slate-200 flex items-center gap-1.5"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
-          </button>
           <h2 className="text-lg font-extrabold text-white">Join Group Trip</h2>
           <button
             type="button"
@@ -565,7 +562,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 id={scannerRegionId}
                 className="w-full min-h-[260px] rounded-xl overflow-hidden bg-black border border-slate-700"
               />
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -576,9 +573,20 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsScanning(false)}
-                  className="px-5 py-3 bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold"
+                  className="px-4 py-3 bg-slate-800 text-slate-200 rounded-xl text-xs font-semibold"
                 >
                   Enter Code
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsScanning(false);
+                    setScanError('');
+                    setSubPage('main');
+                  }}
+                  className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"
+                >
+                  Cancel
                 </button>
               </div>
             </div>
@@ -612,7 +620,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 </div>
               )}
 
-              <div className="flex flex-col sm:flex-row gap-3 pt-1">
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -620,21 +628,34 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 >
                   <Upload className="w-4 h-4" /> Upload QR Image
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!joinCodeInput.trim()) {
-                      alert('Please enter a Trip Code or scan QR.');
-                      return;
-                    }
-                    onJoinTrip(joinCodeInput);
-                    setJoinCodeInput('');
-                    setSubPage('main');
-                  }}
-                  className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-sm font-bold shadow-lg"
-                >
-                  Join Group Trip
-                </button>
+                <div className="flex gap-2.5 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsScanning(false);
+                      setScanError('');
+                      setSubPage('main');
+                    }}
+                    className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!joinCodeInput.trim()) {
+                        alert('Please enter a Trip Code or scan QR.');
+                        return;
+                      }
+                      onJoinTrip(joinCodeInput);
+                      setJoinCodeInput('');
+                      setSubPage('main');
+                    }}
+                    className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-sm font-bold shadow-lg"
+                  >
+                    Join Group Trip
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -878,9 +899,6 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
             <History className="w-4 h-4 text-emerald-400" />
             <span>Trip History ({tripHistory.length})</span>
           </h4>
-          {tripHistory.length > 0 && (
-            <span className="text-[11px] text-slate-400">Tap a trip to view full details</span>
-          )}
         </div>
 
         {tripHistory.length === 0 ? (
@@ -888,9 +906,10 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
             No completed trips yet. Tap <span className="text-emerald-400 font-semibold">Finish Trip</span> when your trip ends to save full trip details here and unlock creating or joining your next group trip.
           </p>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {tripHistory.map((item) => {
               const isExpanded = expandedHistoryId === item.id;
+              const isMenuOpen = openHistoryMenuId === item.id;
               const finishedLabel = item.finished_at
                 ? new Date(item.finished_at).toLocaleString([], {
                     dateStyle: 'medium',
@@ -907,59 +926,106 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
               return (
                 <div
                   key={item.id}
-                  className="bg-slate-800/70 border border-slate-700/80 rounded-xl overflow-hidden"
+                  className="relative bg-slate-800/70 border border-slate-700/80 rounded-xl"
                 >
-                  <button
-                    type="button"
-                    onClick={() => setExpandedHistoryId(isExpanded ? null : item.id)}
-                    className="w-full text-left p-3.5 hover:bg-slate-800 transition-colors flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-bold text-white truncate">{item.trip_name}</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                          {item.trip_code}
-                        </span>
-                        <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">
-                          {item.user_role}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-300 flex items-center gap-1 flex-wrap">
-                        <MapPin className="w-3 h-3 text-indigo-400 shrink-0" />
-                        <span>{item.start_location}</span> ➔{' '}
-                        <span className="text-emerald-400 font-semibold">{item.destination}</span>
-                      </p>
-                      <div className="flex items-center gap-3 text-[11px] text-slate-400 flex-wrap pt-0.5">
+                  {/* Summary Row: Trip Name, Members Count, Date, More Detail Button, Top-Right Three-Dot Menu */}
+                  <div className="p-3.5 flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <h5 className="text-sm font-bold text-white truncate">{item.trip_name}</h5>
+                      <div className="flex items-center gap-3 text-[11px] text-slate-400 flex-wrap">
                         <span className="inline-flex items-center gap-1">
-                          <Clock className="w-3 h-3" /> {finishedLabel}
+                          <Users className="w-3.5 h-3.5 text-indigo-400" />
+                          <span>{item.member_count} {item.member_count === 1 ? 'member' : 'members'}</span>
                         </span>
                         <span className="inline-flex items-center gap-1">
-                          <Users className="w-3 h-3" /> {item.member_count} members
+                          <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>{finishedLabel}</span>
                         </span>
-                        {item.distance_km > 0 && (
-                          <span className="inline-flex items-center gap-1">
-                            <Route className="w-3 h-3" /> {item.distance_km} km
-                          </span>
-                        )}
-                        {item.total_expense > 0 && (
-                          <span className="inline-flex items-center gap-1 text-amber-300">
-                            <Receipt className="w-3 h-3" /> ₹{item.total_expense}
-                          </span>
-                        )}
+                      </div>
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedHistoryId(isExpanded ? null : item.id)}
+                          className="px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+                        >
+                          <span>{isExpanded ? 'Hide Detail' : 'More Detail'}</span>
+                          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        </button>
                       </div>
                     </div>
-                    <div className="text-slate-400 shrink-0 pt-1">
-                      {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                    </div>
-                  </button>
 
+                    {/* Top-Right Three-Dot Menu */}
+                    <div className="relative shrink-0" data-history-menu-root="true">
+                      <button
+                        type="button"
+                        onClick={() => setOpenHistoryMenuId(isMenuOpen ? null : item.id)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700/80 transition-colors"
+                        title="Trip History Options"
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+
+                      {isMenuOpen && (
+                        <div className="absolute right-0 top-8 z-30 w-40 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenHistoryMenuId(null);
+                              onStartTripAgain?.(item);
+                            }}
+                            className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-emerald-300 hover:bg-emerald-600/20 flex items-center gap-2 transition-colors"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Start Again</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenHistoryMenuId(null);
+                              if (window.confirm(`Delete "${item.trip_name}" from Trip History?`)) {
+                                onDeleteHistory?.(item.id);
+                              }
+                            }}
+                            className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-rose-400 hover:bg-rose-600/20 flex items-center gap-2 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Expanded Full Details */}
                   {isExpanded && (
-                    <div className="border-t border-slate-700/80 bg-slate-900/60 p-3.5 space-y-3 text-xs">
+                    <div className="border-t border-slate-700/80 bg-slate-900/60 p-3.5 space-y-3 text-xs rounded-b-xl">
+                      <div className="space-y-1.5">
+                        <p className="text-xs text-slate-300 flex items-center gap-1 flex-wrap">
+                          <MapPin className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                          <span>{item.start_location}</span> ➔{' '}
+                          <span className="text-emerald-400 font-semibold">{item.destination}</span>
+                        </p>
+                      </div>
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300">
+                        <div>
+                          <span className="text-slate-400">Trip Code:</span>{' '}
+                          <span className="font-mono font-bold text-indigo-300">{item.trip_code}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Your Role:</span>{' '}
+                          <span className="uppercase font-semibold text-emerald-300">{item.user_role}</span>
+                        </div>
                         <div>
                           <span className="text-slate-400">Trip Type:</span>{' '}
                           <span className="capitalize">{(item.trip_type || 'road_trip').replace('_', ' ')}</span>
                         </div>
+                        {item.distance_km > 0 && (
+                          <div className="flex items-center gap-1">
+                            <Route className="w-3 h-3 text-indigo-400" />
+                            <span className="text-slate-400">Distance:</span> {item.distance_km} km
+                          </div>
+                        )}
                         {createdLabel && (
                           <div>
                             <span className="text-slate-400">Started:</span> {createdLabel}
@@ -967,9 +1033,6 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                         )}
                         <div>
                           <span className="text-slate-400">Finished:</span> {finishedLabel}
-                        </div>
-                        <div>
-                          <span className="text-slate-400">Chat Messages:</span> {item.messages_count || 0}
                         </div>
                         {item.start_lat != null && item.start_lng != null && (
                           <div>
@@ -1036,8 +1099,9 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
 
                       {item.expenses && item.expenses.length > 0 && (
                         <div>
-                          <span className="text-[11px] font-bold text-slate-300 block mb-1">
-                            Expenses (Total: ₹{item.total_expense})
+                          <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1 mb-1">
+                            <Receipt className="w-3.5 h-3.5 text-amber-300" />
+                            <span>Expenses (Total: ₹{item.total_expense})</span>
                           </span>
                           <div className="space-y-1">
                             {item.expenses.map((exp, idx) => (
