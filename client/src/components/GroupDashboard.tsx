@@ -92,26 +92,18 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
 
   const [tripForm, setTripForm] = useState<{
     name: string;
-    startLocation: string;
-    startLat?: number;
-    startLng?: number;
     destination: string;
     destLat?: number;
     destLng?: number;
-    dateTime: string;
     description: string;
-    tripType: string;
     maxMembers: number;
   }>({
     name: '',
-    startLocation: '',
     destination: '',
-    dateTime: new Date().toISOString().slice(0, 16),
     description: '',
-    tripType: 'road_trip',
     maxMembers: 10
   });
-  const [mapPickerTarget, setMapPickerTarget] = useState<'start' | 'dest' | null>(null);
+  const [showDestPicker, setShowDestPicker] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [openHistoryMenuId, setOpenHistoryMenuId] = useState<string | null>(null);
 
@@ -351,36 +343,25 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
     setSubPage('join');
   };
 
-  if (subPage === 'create' && mapPickerTarget !== null) {
+  if (subPage === 'create' && showDestPicker) {
     return (
       <LocationPickerModal
         isOpen={true}
-        title={mapPickerTarget === 'start' ? 'Pin Start Location' : 'Pin Destination Location'}
+        title="Pin Destination Location"
         initialLocation={
-          mapPickerTarget === 'start' && tripForm.startLat != null && tripForm.startLng != null
-            ? { lat: tripForm.startLat, lng: tripForm.startLng }
-            : mapPickerTarget === 'dest' && tripForm.destLat != null && tripForm.destLng != null
-              ? { lat: tripForm.destLat, lng: tripForm.destLng }
-              : userLocation || null
+          tripForm.destLat != null && tripForm.destLng != null
+            ? { lat: tripForm.destLat, lng: tripForm.destLng }
+            : userLocation || null
         }
-        onClose={() => setMapPickerTarget(null)}
+        onClose={() => setShowDestPicker(false)}
         onConfirm={(picked) => {
-          if (mapPickerTarget === 'start') {
-            setTripForm((prev) => ({
-              ...prev,
-              startLocation: picked.name,
-              startLat: picked.lat,
-              startLng: picked.lng
-            }));
-          } else if (mapPickerTarget === 'dest') {
-            setTripForm((prev) => ({
-              ...prev,
-              destination: picked.name,
-              destLat: picked.lat,
-              destLng: picked.lng
-            }));
-          }
-          setMapPickerTarget(null);
+          setTripForm((prev) => ({
+            ...prev,
+            destination: picked.name,
+            destLat: picked.lat,
+            destLng: picked.lng
+          }));
+          setShowDestPicker(false);
         }}
       />
     );
@@ -402,33 +383,6 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
               value={tripForm.name}
               onChange={(e) => setTripForm({ ...tripForm, name: e.target.value })}
               className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
-
-          <div className="relative z-20">
-            <LocationSearchField
-              label="Start Location"
-              placeholder="Search start place or pin on map"
-              value={tripForm.startLocation}
-              hasPinnedCoords={tripForm.startLat != null && tripForm.startLng != null}
-              userLocation={userLocation}
-              onChangeText={(text) =>
-                setTripForm((prev) => ({
-                  ...prev,
-                  startLocation: text,
-                  startLat: undefined,
-                  startLng: undefined
-                }))
-              }
-              onSelectLocation={(loc) =>
-                setTripForm((prev) => ({
-                  ...prev,
-                  startLocation: loc.name,
-                  startLat: loc.lat,
-                  startLng: loc.lng
-                }))
-              }
-              onOpenMapPicker={() => setMapPickerTarget('start')}
             />
           </div>
 
@@ -455,34 +409,8 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   destLng: loc.lng
                 }))
               }
-              onOpenMapPicker={() => setMapPickerTarget('dest')}
+              onOpenMapPicker={() => setShowDestPicker(true)}
             />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <div>
-              <label className="text-xs font-semibold text-slate-400 block mb-1.5">Trip Type</label>
-              <select
-                value={tripForm.tripType}
-                onChange={(e) => setTripForm({ ...tripForm, tripType: e.target.value })}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500"
-              >
-                <option value="road_trip">Road Trip</option>
-                <option value="bike_ride">Bike Ride</option>
-                <option value="weekend_getaway">Weekend Getaway</option>
-                <option value="family_tour">Family Tour</option>
-                <option value="trek">Adventure / Trek</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-400 block mb-1.5">Start Date & Time</label>
-              <input
-                type="datetime-local"
-                value={tripForm.dateTime}
-                onChange={(e) => setTripForm({ ...tripForm, dateTime: e.target.value })}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500"
-              />
-            </div>
           </div>
 
           <div className="flex items-center gap-3 pt-2">
@@ -500,15 +428,16 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   alert('Please enter Trip Name and Destination.');
                   return;
                 }
-                onCreateTrip(tripForm);
+                onCreateTrip({
+                  ...tripForm,
+                  dateTime: new Date().toISOString(),
+                  tripType: 'road_trip'
+                });
                 setSubPage('main');
                 setTripForm({
                   name: '',
-                  startLocation: '',
                   destination: '',
-                  dateTime: new Date().toISOString().slice(0, 16),
                   description: '',
-                  tripType: 'road_trip',
                   maxMembers: 10
                 });
               }}
