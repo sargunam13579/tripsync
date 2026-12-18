@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { MapContainer, Marker, Popup, Polyline, Polygon, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import {
   Car,
   Bike,
   Footprints,
+  TrainFront,
   Search,
   Navigation,
   Layers,
@@ -17,44 +18,129 @@ import {
   X,
   LocateFixed,
   CornerUpRight,
-  ArrowUp
+  ArrowUp,
+  ArrowLeft,
+  ArrowRight,
+  RotateCcw,
+  Activity,
+  Box,
+  Download,
+  Store,
+  Camera,
+  Compass,
+  Info
 } from 'lucide-react';
-import { Place, TripMember, TripStop, MeetingPoint } from '../types';
-import { DirectionModal } from './DirectionModal';
-import { getAccurateCurrentLocation } from '../utils/gps';
+import { Place, TripMember, TripStop, MeetingPoint, User } from '../types';
+import { DirectionModal, MapTravelMode } from './DirectionModal';
+import { StreetViewModal } from './StreetViewModal';
+import { OfflineMapModal } from './OfflineMapModal';
+import { PlaceDetailSheet, RichPlace } from './PlaceDetailSheet';
+import { getAccurateCurrentLocation, watchCompassHeading, formatCompassDirection } from '../utils/gps';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
+import { getDistanceKm } from '../utils/geo';
+import { api } from '../services/api';
+import { createCachedOsmTileLayer } from '../utils/offlineTiles';
+import {
+  formatOsrmStepInstruction,
+  minDistanceToPolylineMeters,
+  NavigationStep
+} from '../utils/mapExtras';
 
-// Custom Marker Icons setup
-const createUserIcon = (name: string, avatar?: string) => {
+interface SpeedSegment {
+  positions: [number, number][];
+  color: string;
+}
+
+interface RouteOption {
+  index: number;
+  label: string;
+  coords: [number, number][];
+  distanceKm: number;
+  durationMins: number;
+  steps: NavigationStep[];
+  speedSegments: SpeedSegment[];
+  bounds: L.LatLngBounds;
+  isTransit?: boolean;
+  transitSummary?: string;
+}
+
+interface OsmBuilding {
+  id: string;
+  name: string;
+  heightM: number;
+  coords: [number, number][];
+}
+
+interface TransitStop {
+  id: string;
+  name: string;
+  transitType: 'bus' | 'metro' | 'rail';
+  lines: string;
+  lat: number;
+  lng: number;
+  distanceKm: number;
+}
+
+const CACHED_ROUTE_KEY = 'tripsync_cached_route';
+
+// User Avatar + Rotating Directional Bearing Cone
+const createUserIcon = (name: string, avatar?: string, headingDeg?: number | null) => {
+  const rot = headingDeg != null && Number.isFinite(headingDeg) ? Math.round(headingDeg) : null;
+  const coneHtml =
+    rot !== null
+      ? `<div style="position: absolute; inset: -10px; transform: rotate(${rot}deg); pointer-events: none; display: flex; justify-content: center;">
+           <div style="width: 0; height: 0; border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 16px solid #38bdf8; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.6));"></div>
+         </div>`
+      : '';
+
   return L.divIcon({
     className: 'custom-user-marker',
     html: `
-      <div style="position: relative; width: 42px; height: 42px; display: flex; align-items: center; justify-content: center;">
-        <div style="position: absolute; width: 42px; height: 42px; background: rgba(99, 102, 241, 0.35); border-radius: 50%; animation: pulse 2s infinite;"></div>
-        <img src="${avatar || 'https://api.dicebear.com/7.x/avataaars/svg?seed=' + name}" style="width: 34px; height: 34px; border-radius: 50%; border: 3px solid #6366f1; background: #0f172a; box-shadow: 0 4px 12px rgba(0,0,0,0.5); object-fit: cover;" />
+      <div style="position: relative; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;">
+        ${coneHtml}
+        <div style="position: absolute; width: 42px; height: 42px; background: rgba(99, 102, 241, 0.32); border-radius: 50%; animation: pulse 2s infinite;"></div>
+        <img src="${avatar || 'https://api.dicebear.com/7.x/avataaars/svg?seed=' + name}" style="position: relative; width: 34px; height: 34px; border-radius: 50%; border: 3px solid #6366f1; background: #0f172a; box-shadow: 0 4px 12px rgba(0,0,0,0.5); object-fit: cover;" />
       </div>
     `,
-    iconSize: [42, 42],
-    iconAnchor: [21, 21]
+    iconSize: [44, 44],
+    iconAnchor: [22, 22]
   });
 };
 
 const createPlaceIcon = (category: string) => {
   let color = '#6366f1';
-  if (category === 'food') color = '#f59e0b';
-  if (category === 'stay') color = '#8b5cf6';
-  if (category === 'essential') color = '#ef4444';
-  if (category === 'entertainment') color = '#10b981';
+  let emoji = '📍';
+  if (category === 'food') { color = '#f59e0b'; emoji = '🍽️'; }
+  else if (category === 'fuel') { color = '#06b6d4'; emoji = '⛽'; }
+  else if (category === 'stay') { color = '#8b5cf6'; emoji = '🏨'; }
+  else if (category === 'hospital' || category === 'essential') { color = '#ef4444'; emoji = '🏥'; }
+  else if (category === 'atm') { color = '#10b981'; emoji = '🏧'; }
+  else if (category === 'signals') { color = '#f97316'; emoji = '🚦'; }
+  else if (category === 'sights' || category === 'entertainment') { color = '#10b981'; emoji = '📸'; }
 
   return L.divIcon({
     className: 'custom-place-marker',
     html: `
-      <div style="background: ${color}; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid white; box-shadow: 0 4px 10px rgba(0,0,0,0.4); color: white; font-weight: bold;">
-        📍
+      <div style="background: ${color}; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid white; box-shadow: 0 4px 10px rgba(0,0,0,0.45); font-size: 13px;">
+        ${emoji}
       </div>
     `,
     iconSize: [30, 30],
     iconAnchor: [15, 15]
+  });
+};
+
+const createTransitIcon = (type: TransitStop['transitType']) => {
+  const emoji = type === 'metro' ? '🚇' : type === 'rail' ? '🚆' : '🚌';
+  return L.divIcon({
+    className: 'transit-stop-marker',
+    html: `
+      <div style="background: #7c3aed; width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center; border: 2px solid white; box-shadow: 0 4px 10px rgba(124,58,237,0.5); font-size: 14px;">
+        ${emoji}
+      </div>
+    `,
+    iconSize: [28, 28],
+    iconAnchor: [14, 14]
   });
 };
 
@@ -84,32 +170,52 @@ const createMeetingPointIcon = () => {
   });
 };
 
-interface MapViewProps {
-  userLocation?: { lat: number; lng: number } | null;
-  userSpeed?: number;
-  batteryLevel?: number;
-  destination?: { lat: number; lng: number; name: string };
-  hasActiveTrip?: boolean;
-  isKeyboardOpen?: boolean;
-  groupMembers?: TripMember[];
-  places?: Place[];
-  stops?: TripStop[];
-  meetingPointSuggestion?: MeetingPoint | null;
-  onSelectPlaceToNavigate?: (place: { lat: number; lng: number; name: string }) => void;
-  onUpdateUserLocation?: (loc: { lat: number; lng: number }) => void;
-  onAddStop?: (place: Place) => void;
-  onAcceptMeetingPoint?: (mp: MeetingPoint) => void;
+/** Leaflet TileLayer powered by CacheStorage for instant offline tile serving. */
+function CachedMapTileLayer({ mapLayer }: { mapLayer: 'standard' | 'satellite' }) {
+  const map = useMap();
+  useEffect(() => {
+    const url =
+      mapLayer === 'standard'
+        ? 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+        : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+    const attr =
+      mapLayer === 'standard'
+        ? '&copy; OpenStreetMap contributors'
+        : 'Tiles &copy; Esri';
+    const layer = createCachedOsmTileLayer(url, attr);
+    layer.addTo(map);
+    return () => {
+      map.removeLayer(layer);
+    };
+  }, [map, mapLayer]);
+  return null;
 }
 
-// Controller component to re-center map ONLY on explicit trigger, new search, or first GPS fix
+/** Tracks viewport center cleanly without causing unnecessary parent state thrashing. */
+function ViewportObserver({
+  onCenterChange
+}: {
+  onCenterChange: (center: { lat: number; lng: number; zoom: number }) => void;
+}) {
+  const map = useMapEvents({
+    moveend() {
+      const c = map.getCenter();
+      onCenterChange({ lat: c.lat, lng: c.lng, zoom: map.getZoom() });
+    }
+  });
+  return null;
+}
+
 function MapRecenter({
   userLocation,
   searchedLocation,
-  recenterTarget
+  recenterTarget,
+  compassFollow
 }: {
   userLocation?: { lat: number; lng: number } | null;
   searchedLocation?: { lat: number; lng: number; name?: string } | null;
   recenterTarget?: { lat: number; lng: number; seq: number } | null;
+  compassFollow?: boolean;
 }) {
   const map = useMap();
   const hasCenteredInitialRef = useRef(false);
@@ -145,6 +251,11 @@ function MapRecenter({
       return;
     }
 
+    if (compassFollow && userLocation) {
+      map.panTo([userLocation.lat, userLocation.lng], { animate: true });
+      return;
+    }
+
     if (searchedLocation) {
       const key = `${searchedLocation.lat},${searchedLocation.lng},${searchedLocation.name}`;
       if (key !== lastSearchKeyRef.current) {
@@ -170,13 +281,13 @@ function MapRecenter({
     recenterTarget?.seq,
     recenterTarget?.lat,
     recenterTarget?.lng,
+    compassFollow,
     map
   ]);
 
   return null;
 }
 
-// Controller component to auto-fit map bounds ONLY when destination/route target changes
 function MapFitBounds({
   bounds,
   routeKey
@@ -200,10 +311,71 @@ function MapFitBounds({
   return null;
 }
 
+function buildSpeedSegmentsFromOsrm(coords: [number, number][], legs: any[]): SpeedSegment[] {
+  const speeds: number[] = [];
+  if (Array.isArray(legs)) {
+    legs.forEach((leg) => {
+      if (Array.isArray(leg?.annotation?.speed)) {
+        speeds.push(...leg.annotation.speed);
+      }
+    });
+  }
+  if (speeds.length === 0 || coords.length < 2) {
+    return coords.length > 1 ? [{ positions: coords, color: '#3b82f6' }] : [];
+  }
+
+  const bucketColor = (mps: number) => {
+    const kmh = mps * 3.6;
+    if (kmh < 22) return '#ef4444'; // Heavy / slow urban zone
+    if (kmh < 45) return '#f59e0b'; // Moderate flow
+    return '#10b981'; // Free-flowing road
+  };
+
+  const segments: SpeedSegment[] = [];
+  let curColor = bucketColor(speeds[0]);
+  let curPts: [number, number][] = [coords[0], coords[1]];
+
+  for (let i = 1; i < coords.length - 1; i++) {
+    const nextColor = bucketColor(speeds[Math.min(i, speeds.length - 1)] ?? 12);
+    if (nextColor === curColor) {
+      curPts.push(coords[i + 1]);
+    } else {
+      segments.push({ positions: curPts, color: curColor });
+      curColor = nextColor;
+      curPts = [coords[i], coords[i + 1]];
+    }
+  }
+  segments.push({ positions: curPts, color: curColor });
+  return segments;
+}
+
+interface MapViewProps {
+  userLocation?: { lat: number; lng: number } | null;
+  userSpeed?: number;
+  userHeading?: number | null;
+  batteryLevel?: number;
+  currentUser?: User | null;
+  defaultAvoidTolls?: boolean;
+  destination?: { lat: number; lng: number; name: string };
+  hasActiveTrip?: boolean;
+  isKeyboardOpen?: boolean;
+  groupMembers?: TripMember[];
+  places?: Place[];
+  stops?: TripStop[];
+  meetingPointSuggestion?: MeetingPoint | null;
+  onSelectPlaceToNavigate?: (place: { lat: number; lng: number; name: string }) => void;
+  onUpdateUserLocation?: (loc: { lat: number; lng: number }) => void;
+  onAddStop?: (place: Place) => void;
+  onAcceptMeetingPoint?: (mp: MeetingPoint) => void;
+}
+
 export const MapView: React.FC<MapViewProps> = ({
   userLocation,
   userSpeed = 0,
+  userHeading = null,
   batteryLevel = 100,
+  currentUser = null,
+  defaultAvoidTolls = false,
   destination,
   hasActiveTrip = false,
   isKeyboardOpen = false,
@@ -216,13 +388,36 @@ export const MapView: React.FC<MapViewProps> = ({
   onAddStop,
   onAcceptMeetingPoint
 }) => {
-  const [travelMode, setTravelMode] = useState<'driving' | 'two_wheeler' | 'walking'>('driving');
+  const [travelMode, setTravelMode] = useState<MapTravelMode>('driving');
+  const [avoidTolls, setAvoidTolls] = useState<boolean>(defaultAvoidTolls);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [mapLayer, setMapLayer] = useState<'standard' | 'satellite'>('standard');
   const [isNavigating, setIsNavigating] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [showAlongRouteDrawer, setShowAlongRouteDrawer] = useState(false);
+
+  // Advanced Google-Maps-Style Layers & Feature States
+  const [showTrafficLayer, setShowTrafficLayer] = useState(true);
+  const [show3DBuildings, setShow3DBuildings] = useState(false);
+  const [buildings, setBuildings] = useState<OsmBuilding[]>([]);
+  const [showNearbyBar, setShowNearbyBar] = useState(false);
+  const [selectedNearbyCategory, setSelectedNearbyCategory] = useState<string | null>(null);
+  const [osmPlaces, setOsmPlaces] = useState<RichPlace[]>([]);
+  const [signalMarkers, setSignalMarkers] = useState<RichPlace[]>([]);
+  const [isLoadingNearby, setIsLoadingNearby] = useState(false);
+  const [transitStops, setTransitStops] = useState<TransitStop[]>([]);
+
+  // Compass / Heading Lock
+  const [compassFollow, setCompassFollow] = useState(false);
+  const [deviceCompass, setDeviceCompass] = useState<number | null>(null);
+
+  // Modals: Street View Photos, Offline Maps, Rich Place Details
+  const [streetViewTarget, setStreetViewTarget] = useState<{ lat: number; lng: number; name: string } | null>(null);
+  const [showOfflineModal, setShowOfflineModal] = useState(false);
+  const [selectedPlaceDetail, setSelectedPlaceDetail] = useState<RichPlace | null>(null);
+
+  // Viewport tracking for 3D buildings / Nearby / Offline downloads
+  const [viewportCenter, setViewportCenter] = useState<{ lat: number; lng: number; zoom: number } | null>(null);
 
   // Real Geocoding Search States
   const [isSearching, setIsSearching] = useState(false);
@@ -236,52 +431,66 @@ export const MapView: React.FC<MapViewProps> = ({
   const [isLocating, setIsLocating] = useState(false);
   const [recenterTarget, setRecenterTarget] = useState<{ lat: number; lng: number; seq: number } | null>(null);
 
-  // Direction Button Modal Overlay State (Google Maps Style)
+  // Direction Button Modal Overlay State
   const [showDirectionModal, setShowDirectionModal] = useState(false);
 
-  // User Searched History state (stored in localStorage, only actual user searches)
+  // Search History
   const [searchHistory, setSearchHistory] = useState<{ name: string; address: string; lat: number; lng: number }[]>(() => {
     try {
       const saved = localStorage.getItem('tripsync_search_history');
       return saved ? JSON.parse(saved) : [];
-    } catch (e) {
+    } catch {
       return [];
     }
   });
 
   const addToSearchHistory = (place: { name: string; address?: string; lat: number; lng: number }) => {
-    setSearchHistory(prev => {
+    setSearchHistory((prev) => {
       const cleanName = place.name.split(',')[0].trim();
-      const filtered = prev.filter(item => item.name.toLowerCase() !== cleanName.toLowerCase());
+      const filtered = prev.filter((item) => item.name.toLowerCase() !== cleanName.toLowerCase());
       const updated = [
-        {
-          name: cleanName,
-          address: place.address || place.name,
-          lat: place.lat,
-          lng: place.lng
-        },
+        { name: cleanName, address: place.address || place.name, lat: place.lat, lng: place.lng },
         ...filtered
       ].slice(0, 10);
       try {
         localStorage.setItem('tripsync_search_history', JSON.stringify(updated));
-      } catch (e) { }
+      } catch {}
       return updated;
     });
   };
 
-  // Separate Searched Location (top search bar pin) from Active Route Destination
+  // Multi-Route & Turn-by-Turn Navigation States
   const [routeDestination, setRouteDestination] = useState<{ lat: number; lng: number; name: string } | null>(null);
-
   const activeDestination = destination || routeDestination;
   const activeDestinationName = activeDestination?.name;
 
-  // Real OSRM Road Network Routing Algorithm State
-  const [routePoints, setRoutePoints] = useState<[number, number][]>([]);
-  const [routeDistanceKm, setRouteDistanceKm] = useState<number | null>(null);
-  const [routeDurationMins, setRouteDurationMins] = useState<number | null>(null);
-  const [routeInstructions, setRouteInstructions] = useState<string[]>([]);
-  const [isLoadingRoute, setIsLoadingRoute] = useState<boolean>(false);
-  const [routeBounds, setRouteBounds] = useState<L.LatLngBoundsExpression | null>(null);
+  const [allRoutes, setAllRoutes] = useState<RouteOption[]>([]);
+  const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);
+  const [isLoadingRoute, setIsLoadingRoute] = useState(false);
+  const [rerouteSeq, setRerouteSeq] = useState(0);
+  const [isRerouting, setIsRerouting] = useState(false);
+  const [currentStepIdx, setCurrentStepIdx] = useState(0);
+  const [distToNextStepM, setDistToNextStepM] = useState<number | null>(null);
+
+  const spokenStepKeysRef = useRef<Set<string>>(new Set());
+  const lastRerouteAtRef = useRef<number>(0);
+
+  const activeRoute = allRoutes[selectedRouteIdx] || allRoutes[0] || null;
+  const routePoints = activeRoute?.coords || [];
+  const routeDistanceKm = activeRoute?.distanceKm ?? null;
+  const routeDurationMins = activeRoute?.durationMins ?? null;
+  const routeBounds = activeRoute?.bounds ?? null;
+
+  // Device compass heading subscription when Compass mode is ON
+  useEffect(() => {
+    if (!compassFollow) {
+      setDeviceCompass(null);
+      return;
+    }
+    return watchCompassHeading((deg) => setDeviceCompass(deg));
+  }, [compassFollow]);
+
+  const effectiveHeading = deviceCompass ?? userHeading ?? null;
 
   useEffect(() => {
     if (activeDestination && !userLocation) {
@@ -291,86 +500,186 @@ export const MapView: React.FC<MapViewProps> = ({
     }
   }, [activeDestination?.lat, activeDestination?.lng, userLocation]);
 
-  // Fetch real-world mode-specific road graph route using OSRM Contraction Hierarchies (A*/Dijkstra)
+  // Fetch Multiple Alternate Routes + Speed Segments (or Transit multi-modal stops & route)
   useEffect(() => {
     if (!activeDestination || !userLocation) {
-      setRoutePoints([]);
-      setRouteDistanceKm(null);
-      setRouteDurationMins(null);
-      setRouteInstructions([]);
-      setRouteBounds(null);
+      setAllRoutes([]);
+      setSelectedRouteIdx(0);
+      setTransitStops([]);
       setIsLoadingRoute(false);
       return;
     }
 
     let isMounted = true;
     setIsLoadingRoute(true);
-
-    // Mode-specific routing profile:
-    // Driving (Car) -> OSRM driving
-    // 2-Wheeler (Bike) -> OSRM bike (secondary roads, small lanes, 2-wheeler shortcuts)
-    // Walking (Walk) -> OSRM foot (pedestrian walkways, sidewalks, shortcuts)
-    let osrmProfile = 'driving';
-    if (travelMode === 'walking') osrmProfile = 'foot';
-    else if (travelMode === 'two_wheeler') osrmProfile = 'bike';
+    setCurrentStepIdx(0);
+    spokenStepKeysRef.current.clear();
 
     const startLat = userLocation.lat;
     const startLng = userLocation.lng;
 
-    // Waypoints array: userLocation / start -> intermediate stops -> activeDestination
-    const pointsList = [
-      `${startLng},${startLat}`,
-      ...stops.map(s => `${s.lng},${s.lat}`),
-      `${activeDestination.lng},${activeDestination.lat}`
-    ];
-    const coordsPath = pointsList.join(';');
+    const loadRoutes = async () => {
+      // Public Transit Multi-Modal Routing (Walk -> Bus/Metro/Rail -> Walk)
+      if (travelMode === 'transit') {
+        try {
+          const [origRes, destRes] = await Promise.all([
+            api.get('/places/transit-nearby', { params: { lat: startLat, lng: startLng, radius: 5000 } }),
+            api.get('/places/transit-nearby', { params: { lat: activeDestination.lat, lng: activeDestination.lng, radius: 5000 } })
+          ]);
+          const origStops: TransitStop[] = origRes.data?.stops || [];
+          const destStops: TransitStop[] = destRes.data?.stops || [];
+          if (!isMounted) return;
 
-    const fetchOSRMRoute = async () => {
-      // Public OSRM servers commonly expose only the driving profile.
-      // Try the selected profile first, then retry with driving so we keep
-      // a real road geometry instead of drawing an artificial straight line.
+          setTransitStops([...origStops.slice(0, 6), ...destStops.slice(0, 6)]);
+
+          const originStop = origStops[0];
+          const destStop = destStops[0];
+
+          if (originStop && destStop) {
+            const walk1Coords = `${startLng},${startLat};${originStop.lng},${originStop.lat}`;
+            const walk2Coords = `${destStop.lng},${destStop.lat};${activeDestination.lng},${activeDestination.lat}`;
+            const [w1Res, w2Res] = await Promise.all([
+              fetch(`https://router.project-osrm.org/route/v1/foot/${walk1Coords}?overview=full&geometries=geojson`).then((r) => r.json()).catch(() => null),
+              fetch(`https://router.project-osrm.org/route/v1/foot/${walk2Coords}?overview=full&geometries=geojson`).then((r) => r.json()).catch(() => null)
+            ]);
+
+            const w1Pts: [number, number][] = w1Res?.routes?.[0]?.geometry?.coordinates?.map((p: [number, number]) => [p[1], p[0]]) || [[startLat, startLng], [originStop.lat, originStop.lng]];
+            const w2Pts: [number, number][] = w2Res?.routes?.[0]?.geometry?.coordinates?.map((p: [number, number]) => [p[1], p[0]]) || [[destStop.lat, destStop.lng], [activeDestination.lat, activeDestination.lng]];
+
+            const transitDistKm = getDistanceKm(originStop.lat, originStop.lng, destStop.lat, destStop.lng);
+            const totalKm = Math.round((originStop.distanceKm + transitDistKm + destStop.distanceKm) * 10) / 10;
+            const walkMins = Math.round(((originStop.distanceKm + destStop.distanceKm) / 4.5) * 60);
+            const transitMins = Math.max(5, Math.round((transitDistKm / 26) * 60));
+            const combinedCoords: [number, number][] = [...w1Pts, [originStop.lat, originStop.lng], [destStop.lat, destStop.lng], ...w2Pts];
+
+            const transitStepList: NavigationStep[] = [
+              {
+                instruction: `Walk ${Math.round(originStop.distanceKm * 1000)}m to ${originStop.name}`,
+                roadName: originStop.name,
+                maneuverType: 'depart',
+                modifier: 'straight',
+                lat: originStop.lat,
+                lng: originStop.lng,
+                distanceM: Math.round(originStop.distanceKm * 1000)
+              },
+              {
+                instruction: `Take ${originStop.transitType.toUpperCase()}${originStop.lines ? ` (${originStop.lines})` : ''} toward ${destStop.name}`,
+                roadName: destStop.name,
+                maneuverType: 'continue',
+                modifier: 'straight',
+                lat: destStop.lat,
+                lng: destStop.lng,
+                distanceM: Math.round(transitDistKm * 1000)
+              },
+              {
+                instruction: `Walk ${Math.round(destStop.distanceKm * 1000)}m to ${activeDestination.name}`,
+                roadName: activeDestination.name,
+                maneuverType: 'arrive',
+                modifier: 'straight',
+                lat: activeDestination.lat,
+                lng: activeDestination.lng,
+                distanceM: Math.round(destStop.distanceKm * 1000)
+              }
+            ];
+
+            if (isMounted) {
+              setAllRoutes([
+                {
+                  index: 0,
+                  label: `${originStop.transitType.toUpperCase()} Transit`,
+                  coords: combinedCoords,
+                  distanceKm: totalKm,
+                  durationMins: walkMins + transitMins,
+                  steps: transitStepList,
+                  speedSegments: [{ positions: combinedCoords, color: '#8b5cf6' }],
+                  bounds: L.latLngBounds(combinedCoords),
+                  isTransit: true,
+                  transitSummary: `Walk -> ${originStop.name} (${originStop.transitType.toUpperCase()}) -> ${destStop.name}`
+                }
+              ]);
+              setSelectedRouteIdx(0);
+              setIsLoadingRoute(false);
+              return;
+            }
+          }
+        } catch {}
+      }
+
+      setTransitStops([]);
+      let osrmProfile = 'driving';
+      if (travelMode === 'walking') osrmProfile = 'foot';
+      else if (travelMode === 'two_wheeler') osrmProfile = 'bike';
+
+      const pointsList = [
+        `${startLng},${startLat}`,
+        ...stops.map((s) => `${s.lng},${s.lat}`),
+        `${activeDestination.lng},${activeDestination.lat}`
+      ];
+      const coordsPath = pointsList.join(';');
       const profilesToTry = Array.from(new Set([osrmProfile, 'driving']));
+      const excludeParam = avoidTolls && travelMode === 'driving' ? '&exclude=toll' : '';
 
       try {
         for (const profile of profilesToTry) {
-          const response = await fetch(
-            `https://router.project-osrm.org/route/v1/${profile}/${coordsPath}?overview=full&geometries=geojson&steps=true`
-          );
+          const url = `https://router.project-osrm.org/route/v1/${profile}/${coordsPath}?alternatives=true&overview=full&geometries=geojson&steps=true&annotations=speed,duration,distance${excludeParam}`;
+          const response = await fetch(url);
           const data = await response.json();
 
-          if (isMounted && data && data.code === 'Ok' && data.routes && data.routes.length > 0) {
-            const primary = data.routes[0];
-            // OSRM coordinates format: [lng, lat] -> convert to Leaflet [lat, lng]
-            const coords: [number, number][] = primary.geometry.coordinates.map(
-              (pt: [number, number]) => [pt[1], pt[0]] as [number, number]
-            );
+          if (isMounted && data?.code === 'Ok' && Array.isArray(data.routes) && data.routes.length > 0) {
+            const parsedRoutes: RouteOption[] = data.routes.slice(0, 3).map((r: any, idx: number) => {
+              const coords: [number, number][] = r.geometry.coordinates.map(
+                (pt: [number, number]) => [pt[1], pt[0]] as [number, number]
+              );
+              const distKm = Math.round((r.distance / 1000) * 10) / 10;
+              let durationMin = Math.max(1, Math.round(r.duration / 60));
+              if (travelMode === 'two_wheeler') durationMin = Math.max(1, Math.round(durationMin * 0.92));
 
-            const distKm = parseFloat((primary.distance / 1000).toFixed(1));
-            let durationMin = Math.round(primary.duration / 60);
-
-            if (travelMode === 'two_wheeler') {
-              durationMin = Math.round(durationMin * 0.95);
-            }
-
-            const steps: string[] = [];
-            if (primary.legs) {
-              primary.legs.forEach((leg: any) => {
-                if (leg.steps) {
-                  leg.steps.forEach((st: any) => {
-                    if (st.name && st.name.trim().length > 0) {
-                      steps.push(`Head on ${st.name}`);
-                    }
+              const steps: NavigationStep[] = [];
+              if (Array.isArray(r.legs)) {
+                r.legs.forEach((leg: any) => {
+                  (leg.steps || []).forEach((st: any) => {
+                    const loc = st?.maneuver?.location;
+                    if (!Array.isArray(loc) || loc.length < 2) return;
+                    steps.push({
+                      instruction: formatOsrmStepInstruction(st),
+                      roadName: st.name || '',
+                      maneuverType: st.maneuver?.type || 'continue',
+                      modifier: st.maneuver?.modifier || 'straight',
+                      lat: loc[1],
+                      lng: loc[0],
+                      distanceM: Math.round(st.distance || 0)
+                    });
                   });
-                }
-              });
-            }
+                });
+              }
 
-            setRoutePoints(coords);
-            setRouteDistanceKm(distKm);
-            setRouteDurationMins(durationMin);
-            setRouteInstructions(steps.length > 0 ? steps : [`Navigate to ${activeDestination.name}`]);
-            setRouteBounds(L.latLngBounds(coords));
+              return {
+                index: idx,
+                label: idx === 0 ? 'Fastest' : `Alt ${idx + 1}`,
+                coords,
+                distanceKm: distKm,
+                durationMins: durationMin,
+                steps,
+                speedSegments: buildSpeedSegmentsFromOsrm(coords, r.legs),
+                bounds: L.latLngBounds(coords)
+              };
+            });
+
+            setAllRoutes(parsedRoutes);
+            setSelectedRouteIdx(0);
             setIsLoadingRoute(false);
+            setIsRerouting(false);
+            try {
+              localStorage.setItem(
+                CACHED_ROUTE_KEY,
+                JSON.stringify({
+                  destName: activeDestination.name,
+                  destLat: activeDestination.lat,
+                  destLng: activeDestination.lng,
+                  routes: parsedRoutes.map(({ bounds: _b, ...rest }) => rest)
+                })
+              );
+            } catch {}
             return;
           }
         }
@@ -378,45 +687,139 @@ export const MapView: React.FC<MapViewProps> = ({
         console.error('OSRM fetch error:', err);
       }
 
-      // Never draw a fake straight/curved route when real routing fails.
+      // Offline route fallback from cache if matching destination
       if (isMounted) {
-        setRoutePoints([]);
-        setRouteDistanceKm(null);
-        setRouteDurationMins(null);
-        setRouteInstructions([]);
-        setRouteBounds(null);
+        try {
+          const cachedRaw = localStorage.getItem(CACHED_ROUTE_KEY);
+          if (cachedRaw) {
+            const cached = JSON.parse(cachedRaw);
+            if (
+              Math.abs(cached.destLat - activeDestination.lat) < 0.02 &&
+              Math.abs(cached.destLng - activeDestination.lng) < 0.02 &&
+              Array.isArray(cached.routes)
+            ) {
+              setAllRoutes(
+                cached.routes.map((r: any) => ({ ...r, bounds: L.latLngBounds(r.coords) }))
+              );
+              setIsLoadingRoute(false);
+              setIsRerouting(false);
+              return;
+            }
+          }
+        } catch {}
+
+        setAllRoutes([]);
         setIsLoadingRoute(false);
+        setIsRerouting(false);
       }
     };
 
-    fetchOSRMRoute();
-
+    loadRoutes();
     return () => {
       isMounted = false;
     };
-  }, [userLocation?.lat, userLocation?.lng, activeDestination?.lat, activeDestination?.lng, travelMode, stops]);
+  }, [
+    userLocation?.lat,
+    userLocation?.lng,
+    activeDestination?.lat,
+    activeDestination?.lng,
+    travelMode,
+    avoidTolls,
+    stops.length,
+    rerouteSeq
+  ]);
 
-  const getDynamicETA = (modeId: string) => {
-    if (!routeDistanceKm) return '---';
-    let speed = 45;
-    if (modeId === 'driving') speed = 45;
-    if (modeId === 'two_wheeler') speed = 50;
-    if (modeId === 'walking') speed = 4.5;
+  // Fetch Traffic Signals / Toll markers when Traffic layer & destination/user exist
+  useEffect(() => {
+    if (!showTrafficLayer || (!activeDestination && !userLocation)) {
+      setSignalMarkers([]);
+      return;
+    }
+    const target = activeDestination || userLocation!;
+    let cancelled = false;
+    api
+      .get('/places/osm-nearby', { params: { lat: target.lat, lng: target.lng, category: 'signals', radius: 4000 } })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.data?.places)) {
+          setSignalMarkers(res.data.places.slice(0, 18));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showTrafficLayer, activeDestination?.lat, activeDestination?.lng, userLocation?.lat, userLocation?.lng]);
 
-    const mins = Math.round((routeDistanceKm / speed) * 60);
-    if (mins < 60) return `${mins} min`;
-    const hrs = Math.floor(mins / 60);
-    const remMins = mins % 60;
-    return `${hrs}h ${remMins}m`;
-  };
+  // Fetch 2.5D/3D Building footprints when 3D toggle is ON and zoomed in
+  useEffect(() => {
+    if (!show3DBuildings) {
+      setBuildings([]);
+      return;
+    }
+    const target = viewportCenter || userLocation || searchedLocation;
+    if (!target) return;
+    let cancelled = false;
+    api
+      .get('/places/osm-buildings', { params: { lat: target.lat, lng: target.lng, radius: 450 } })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.data?.buildings)) {
+          setBuildings(res.data.buildings);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [show3DBuildings, viewportCenter?.lat, viewportCenter?.lng]);
 
-  const travelModes = [
-    { id: 'driving', label: 'Driving', icon: Car, eta: getDynamicETA('driving') },
-    { id: 'two_wheeler', label: '2-Wheeler', icon: Bike, eta: getDynamicETA('two_wheeler') },
-    { id: 'walking', label: 'Walking', icon: Footprints, eta: getDynamicETA('walking') }
-  ];
+  // Real-Time Turn-by-Turn Step Tracking + Voice Prompts + Automatic Off-Route Rerouting
+  useEffect(() => {
+    if (!isNavigating || !userLocation || !activeRoute) return;
 
-  // Voice announcement helper
+    const steps = activeRoute.steps;
+    if (steps.length > 0 && currentStepIdx < steps.length) {
+      const targetStep = steps[currentStepIdx];
+      const distM = Math.round(getDistanceKm(userLocation.lat, userLocation.lng, targetStep.lat, targetStep.lng) * 1000);
+      setDistToNextStepM(distM);
+
+      // Advance to next maneuver if within 35 meters
+      if (distM <= 35 && currentStepIdx < steps.length - 1) {
+        const nextIdx = currentStepIdx + 1;
+        setCurrentStepIdx(nextIdx);
+        const nextStep = steps[nextIdx];
+        const key = `${nextIdx}:now`;
+        if (!spokenStepKeysRef.current.has(key)) {
+          spokenStepKeysRef.current.add(key);
+          speakPrompt(nextStep.instruction);
+        }
+      } else if (distM <= 250 && distM > 45) {
+        const key = `${currentStepIdx}:250`;
+        if (!spokenStepKeysRef.current.has(key)) {
+          spokenStepKeysRef.current.add(key);
+          speakPrompt(`In ${Math.round(distM / 10) * 10} meters, ${targetStep.instruction}`);
+        }
+      } else if (distM <= 45) {
+        const key = `${currentStepIdx}:now`;
+        if (!spokenStepKeysRef.current.has(key)) {
+          spokenStepKeysRef.current.add(key);
+          speakPrompt(targetStep.instruction);
+        }
+      }
+    }
+
+    // Automatic Off-Route Detection (> 85 meters away from active polyline, 10s cooldown)
+    if (!activeRoute.isTransit && activeRoute.coords.length > 2) {
+      const offRouteM = minDistanceToPolylineMeters(userLocation.lat, userLocation.lng, activeRoute.coords);
+      const now = Date.now();
+      if (offRouteM > 85 && now - lastRerouteAtRef.current > 10000) {
+        lastRerouteAtRef.current = now;
+        setIsRerouting(true);
+        speakPrompt('Off route. Rerouting.');
+        setRerouteSeq((s) => s + 1);
+      }
+    }
+  }, [isNavigating, userLocation?.lat, userLocation?.lng, activeRoute, currentStepIdx]);
+
   const speakPrompt = (text: string) => {
     if (voiceEnabled && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -426,7 +829,6 @@ export const MapView: React.FC<MapViewProps> = ({
     }
   };
 
-  // High speed navigation toggle handler (< 0.5 seconds instant response)
   const handleToggleNavigation = () => {
     if (!activeDestination) {
       alert('Please search a location or select a place first to start turn-by-turn navigation.');
@@ -435,15 +837,19 @@ export const MapView: React.FC<MapViewProps> = ({
 
     const nextNavState = !isNavigating;
     setIsNavigating(nextNavState);
-
     if (nextNavState) {
-      speakPrompt(`Starting high-speed turn by turn navigation to ${activeDestination.name.split(',')[0]}. Head straight for 200 meters.`);
+      setCurrentStepIdx(0);
+      spokenStepKeysRef.current.clear();
+      const firstPrompt =
+        activeRoute?.steps?.[0]?.instruction || `Head toward ${activeDestination.name.split(',')[0]}`;
+      speakPrompt(`Starting navigation. ${firstPrompt}`);
     } else {
+      setDistToNextStepM(null);
+      setIsRerouting(false);
       speakPrompt('Navigation ended.');
     }
   };
 
-  // Native Capacitor / Browser GPS Location (No IP city fallback, no fake pin)
   const handleFindMyLocation = async () => {
     setIsLocating(true);
     try {
@@ -452,13 +858,37 @@ export const MapView: React.FC<MapViewProps> = ({
       onUpdateUserLocation?.(loc);
       setRecenterTarget({ lat: fix.lat, lng: fix.lng, seq: Date.now() });
     } catch (err: any) {
-      alert(err?.message || 'Unable to retrieve GPS location. Please turn on Location/GPS and allow permission.');
+      alert(err?.message || 'Unable to retrieve GPS location. Please turn on Location/GPS.');
     } finally {
       setIsLocating(false);
     }
   };
 
-  // Live debounced search suggestions while typing
+  const handleLoadNearbyCategory = async (cat: string) => {
+    if (selectedNearbyCategory === cat) {
+      setSelectedNearbyCategory(null);
+      setOsmPlaces([]);
+      return;
+    }
+    const anchor = viewportCenter || searchedLocation || userLocation;
+    if (!anchor) {
+      alert('Wait for GPS or search a city first to explore nearby places.');
+      return;
+    }
+    setSelectedNearbyCategory(cat);
+    setIsLoadingNearby(true);
+    try {
+      const res = await api.get('/places/osm-nearby', {
+        params: { lat: anchor.lat, lng: anchor.lng, category: cat, radius: 4000 }
+      });
+      setOsmPlaces(res.data?.places || []);
+    } catch {
+      setOsmPlaces([]);
+    } finally {
+      setIsLoadingNearby(false);
+    }
+  };
+
   const handleSearchInputChange = (val: string) => {
     setSearchQuery(val);
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -483,9 +913,7 @@ export const MapView: React.FC<MapViewProps> = ({
       setIsSearching(true);
       try {
         const data = await geocodeSearch(val, userLocation);
-        if (reqId === latestSearchIdRef.current) {
-          setSearchResults(data);
-        }
+        if (reqId === latestSearchIdRef.current) setSearchResults(data);
       } catch {
         if (reqId === latestSearchIdRef.current) setSearchResults([]);
       } finally {
@@ -494,7 +922,6 @@ export const MapView: React.FC<MapViewProps> = ({
     }, 320);
   };
 
-  // Pressing Enter selects the best match and immediately hides suggestions dropdown
   const handleLocationSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -510,7 +937,6 @@ export const MapView: React.FC<MapViewProps> = ({
       return;
     }
 
-    // Dismiss dropdown right away when Enter is pressed
     const cachedTop = searchResults[0];
     setSearchResults([]);
     setIsSearching(true);
@@ -519,11 +945,7 @@ export const MapView: React.FC<MapViewProps> = ({
       const data = await geocodeSearch(queryText, userLocation);
       const top = data[0] || cachedTop;
       if (top) {
-        const newLoc = {
-          lat: parseFloat(top.lat),
-          lng: parseFloat(top.lon),
-          name: top.display_name
-        };
+        const newLoc = { lat: parseFloat(top.lat), lng: parseFloat(top.lon), name: top.display_name };
         setSearchQuery(top.display_name);
         setSearchedLocation(newLoc);
         setRouteDestination(null);
@@ -545,11 +967,7 @@ export const MapView: React.FC<MapViewProps> = ({
     latestSearchIdRef.current += 1;
     searchInputRef.current?.blur();
 
-    const loc = {
-      lat: parseFloat(item.lat),
-      lng: parseFloat(item.lon),
-      name: item.display_name
-    };
+    const loc = { lat: parseFloat(item.lat), lng: parseFloat(item.lon), name: item.display_name };
     setSearchedLocation(loc);
     setRouteDestination(null);
     setSearchQuery(item.display_name);
@@ -558,44 +976,80 @@ export const MapView: React.FC<MapViewProps> = ({
     setSearchResults([]);
   };
 
-  const filteredPlaces = places.filter(p => {
-    if (!selectedCategory) return false;
-    if (selectedCategory && p.category !== selectedCategory) return false;
-    return true;
-  });
+  const currentNavStep = activeRoute?.steps?.[currentStepIdx] || activeRoute?.steps?.[0];
+  const renderStepManeuverIcon = (modifier?: string, type?: string) => {
+    if (type === 'roundabout' || type === 'rotary' || modifier === 'uturn') {
+      return <RotateCcw className="w-5 h-5" />;
+    }
+    if (modifier?.includes('left')) return <ArrowLeft className="w-5 h-5" />;
+    if (modifier?.includes('right')) return <ArrowRight className="w-5 h-5" />;
+    return <ArrowUp className="w-5 h-5 animate-bounce" />;
+  };
+
+  const travelModes = [
+    { id: 'driving', label: 'Driving', icon: Car },
+    { id: 'two_wheeler', label: '2-Wheeler', icon: Bike },
+    { id: 'walking', label: 'Walking', icon: Footprints },
+    { id: 'transit', label: 'Transit', icon: TrainFront }
+  ];
+
+  // Build 2.5D extruded roof polygons from OSM building footprints
+  const extrudedBuildings = useMemo(() => {
+    if (!show3DBuildings) return [];
+    return buildings.map((b) => {
+      const offsetLat = (b.heightM / 111320) * 0.45;
+      const offsetLng = (b.heightM / 111320) * 0.25;
+      const roofCoords: [number, number][] = b.coords.map(([lat, lng]) => [lat + offsetLat, lng + offsetLng]);
+      return { ...b, roofCoords };
+    });
+  }, [show3DBuildings, buildings]);
+
+  const displayedPlaces: RichPlace[] = osmPlaces.length > 0 ? osmPlaces : [];
 
   return (
     <div
       className="relative w-full h-full overflow-hidden bg-slate-950"
       style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}
     >
-      {/* Turn-by-Turn Live Navigation HUD Banner (Shown when isNavigating is TRUE) */}
+      {/* Live Turn-by-Turn Navigation HUD Banner */}
       {isNavigating && activeDestination && (
         <div className="absolute top-3 left-3 right-3 z-30 bg-indigo-950/95 backdrop-blur-md border border-indigo-500/80 rounded-2xl p-3 shadow-2xl text-white max-w-lg mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-indigo-600 border border-indigo-400 flex items-center justify-center text-white shrink-0 shadow-lg">
-              <ArrowUp className="w-5 h-5 animate-bounce" />
+              {renderStepManeuverIcon(currentNavStep?.modifier, currentNavStep?.maneuverType)}
             </div>
             <div className="min-w-0">
               <span className="text-[10px] font-extrabold uppercase text-indigo-300 tracking-wider block truncate">
-                {routeInstructions[0] ? `IN 200m • ${routeInstructions[0].toUpperCase()}` : 'IN 200m • HEAD STRAIGHT'}
+                {isRerouting
+                  ? 'OFF ROUTE • REROUTING...'
+                  : distToNextStepM != null
+                    ? `IN ${distToNextStepM}m • ${(currentNavStep?.instruction || 'HEAD STRAIGHT').toUpperCase()}`
+                    : (currentNavStep?.instruction || 'HEAD STRAIGHT').toUpperCase()}
               </span>
               <h4 className="text-xs sm:text-sm font-black text-white truncate">{activeDestination.name}</h4>
-              <p className="text-[10px] text-slate-300 truncate">Fastest Road Route • OSRM</p>
+              <p className="text-[10px] text-slate-300 truncate">
+                {userSpeed} km/h • {activeRoute?.isTransit ? activeRoute.transitSummary : 'Turn-by-Turn Active'}
+              </p>
             </div>
           </div>
           <div className="text-right shrink-0">
-            <span className="text-sm font-black text-emerald-400 block">{routeDurationMins ? `${routeDurationMins} min` : '---'}</span>
-            <span className="text-[11px] font-mono text-indigo-200">{routeDistanceKm ? `${routeDistanceKm} km` : '---'}</span>
+            <span className="text-sm font-black text-emerald-400 block">
+              {routeDurationMins ? `${routeDurationMins} min` : '---'}
+            </span>
+            <span className="text-[11px] font-mono text-indigo-200">
+              {routeDistanceKm ? `${routeDistanceKm} km` : '---'}
+            </span>
           </div>
         </div>
       )}
 
-      {/* Floating Location Search & Category Panel */}
+      {/* Floating Search Bar + Nearby Shops Bar */}
       {!isNavigating && (
-        <div className="absolute top-3 left-3 right-3 md:left-auto md:right-4 md:w-[420px] z-20 flex flex-col gap-2">
-          {/* Search Bar Input */}
-          <form onSubmit={handleLocationSearch} className="flex items-center gap-1.5 bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-2xl p-1.5 shadow-2xl">
+        <div className="absolute top-3 left-3 right-3 md:left-auto md:right-4 md:w-[440px] z-20 flex flex-col gap-2">
+          <form
+            onSubmit={handleLocationSearch}
+            className="flex items-center gap-1.5 bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-2xl p-1.5 shadow-2xl"
+          >
             <Search className="w-4 h-4 text-indigo-400 ml-2 shrink-0" />
             <input
               ref={searchInputRef}
@@ -625,18 +1079,51 @@ export const MapView: React.FC<MapViewProps> = ({
             <button
               type="button"
               onClick={() => setMapLayer(mapLayer === 'standard' ? 'satellite' : 'standard')}
-              className={`p-2 rounded-xl border text-xs font-semibold flex items-center transition-all shrink-0 ${mapLayer === 'satellite' ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-800 border-slate-700 text-slate-300'
-                }`}
+              className={`p-2 rounded-xl border text-xs font-semibold flex items-center transition-all shrink-0 ${
+                mapLayer === 'satellite'
+                  ? 'bg-indigo-600 border-indigo-400 text-white'
+                  : 'bg-slate-800 border-slate-700 text-slate-300'
+              }`}
               title="Toggle Satellite View"
             >
               <Layers className="w-4 h-4" />
             </button>
           </form>
 
+          {/* Optional Nearby Explorer Pills (only shown when Store button toggled) */}
+          {showNearbyBar && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {[
+                { id: 'food', label: 'Food' },
+                { id: 'fuel', label: 'Fuel / EV' },
+                { id: 'hospital', label: 'Hospitals' },
+                { id: 'stay', label: 'Stays' },
+                { id: 'atm', label: 'ATMs' },
+                { id: 'sights', label: 'Sights' }
+              ].map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => handleLoadNearbyCategory(c.id)}
+                  className={`px-3 py-1.5 rounded-full text-[11px] font-bold border whitespace-nowrap shadow transition-all ${
+                    selectedNearbyCategory === c.id
+                      ? 'bg-indigo-600 text-white border-indigo-400'
+                      : 'bg-slate-900/90 text-slate-200 border-slate-700 hover:bg-slate-800'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+              {isLoadingNearby && <Loader2 className="w-4 h-4 animate-spin text-indigo-400 shrink-0 ml-1" />}
+            </div>
+          )}
+
           {/* Geocoding Search Dropdown Results */}
           {searchResults.length > 0 && (
             <div className="bg-slate-900/95 border border-slate-700 rounded-2xl p-2 shadow-2xl space-y-1 max-h-56 overflow-y-auto">
-              <span className="text-[10px] font-bold text-slate-400 px-2 uppercase">Search Results ({searchResults.length})</span>
+              <span className="text-[10px] font-bold text-slate-400 px-2 uppercase">
+                Search Results ({searchResults.length})
+              </span>
               {searchResults.map((res, idx) => (
                 <button
                   key={idx}
@@ -652,32 +1139,116 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
-      {/* Floating Travel Mode Selector (Positioned cleanly below search bar / HUD) */}
+      {/* Left Vertical Stack: Travel Modes + Traffic/3D/Shops/Offline Map Toggles */}
       {!isKeyboardOpen && (
-        <div className={`absolute ${isNavigating ? 'top-24' : 'top-[64px] md:top-3'} left-3 z-20 bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-2xl p-1 shadow-2xl flex flex-col gap-1 transition-all`}>
-          {travelModes.map(mode => {
-            const Icon = mode.icon;
-            const isSel = travelMode === mode.id;
-            return (
-              <button
-                key={mode.id}
-                onClick={() => setTravelMode(mode.id as any)}
-                className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${isSel ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/40' : 'text-slate-400 hover:bg-slate-800'
+        <div
+          className={`absolute ${
+            isNavigating ? 'top-24' : showNearbyBar ? 'top-[106px] md:top-[64px]' : 'top-[64px] md:top-3'
+          } left-3 z-20 flex flex-col gap-2 transition-all`}
+        >
+          {/* Travel Mode Selector */}
+          <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-2xl p-1 shadow-2xl flex flex-col gap-1">
+            {travelModes.map((mode) => {
+              const Icon = mode.icon;
+              const isSel = travelMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  onClick={() => setTravelMode(mode.id as MapTravelMode)}
+                  className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${
+                    isSel
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/40'
+                      : 'text-slate-400 hover:bg-slate-800'
                   }`}
-                title={`${mode.label} (${mode.eta})`}
-              >
-                <Icon className="w-4 h-4" />
-                <span className="hidden md:inline">{mode.label}</span>
-              </button>
-            );
-          })}
+                  title={mode.label}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span className="hidden md:inline">{mode.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Map Feature Layers Bar */}
+          <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-2xl p-1 shadow-2xl flex flex-col gap-1">
+            <button
+              type="button"
+              onClick={() => setShowTrafficLayer((v) => !v)}
+              className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${
+                showTrafficLayer ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:bg-slate-800'
+              }`}
+              title="Toggle Road Speeds & Signals Layer"
+            >
+              <Activity className="w-4 h-4" />
+              <span className="hidden md:inline">Traffic</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShow3DBuildings((v) => !v)}
+              className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${
+                show3DBuildings ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:bg-slate-800'
+              }`}
+              title="Toggle 3D Buildings"
+            >
+              <Box className="w-4 h-4" />
+              <span className="hidden md:inline">3D</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowNearbyBar((v) => !v);
+                if (showNearbyBar) {
+                  setSelectedNearbyCategory(null);
+                  setOsmPlaces([]);
+                }
+              }}
+              className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${
+                showNearbyBar ? 'bg-amber-600 text-white' : 'text-slate-400 hover:bg-slate-800'
+              }`}
+              title="Explore Real Nearby Shops, Petrol & Hospitals"
+            >
+              <Store className="w-4 h-4" />
+              <span className="hidden md:inline">Explore</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowOfflineModal(true)}
+              className="p-2 rounded-xl flex items-center gap-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 transition-all"
+              title="Download Offline Maps"
+            >
+              <Download className="w-4 h-4 text-emerald-400" />
+              <span className="hidden md:inline">Offline</span>
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Floating Google Maps Style Right Controls (Directions & Current Location Buttons) */}
+      {/* Compass Bearing Pill + Right Floating Map Controls */}
       {!isKeyboardOpen && (
         <div className="absolute bottom-24 right-3 z-20 flex flex-col gap-2.5 items-center">
-          {/* Find My Location Button */}
+          {/* Compass / Heading-Up Lock */}
+          <button
+            type="button"
+            onClick={() => setCompassFollow((v) => !v)}
+            className={`w-11 h-11 rounded-full border shadow-2xl flex flex-col items-center justify-center transition-all ${
+              compassFollow
+                ? 'bg-cyan-600 border-cyan-300 text-white'
+                : 'bg-slate-900/95 border-slate-700/80 text-cyan-300 hover:text-white'
+            }`}
+            title="Toggle Compass Heading Lock"
+          >
+            <Compass className="w-4 h-4" />
+            {effectiveHeading != null && (
+              <span className="text-[8px] font-bold leading-none mt-0.5">
+                {formatCompassDirection(effectiveHeading)}
+              </span>
+            )}
+          </button>
+
+          {/* Find My Location */}
           <button
             onClick={handleFindMyLocation}
             disabled={isLocating}
@@ -691,7 +1262,7 @@ export const MapView: React.FC<MapViewProps> = ({
             )}
           </button>
 
-          {/* Directions Button */}
+          {/* Directions */}
           <button
             onClick={() => setShowDirectionModal(true)}
             className="w-12 h-12 bg-gradient-to-tr from-cyan-600 via-teal-500 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-2xl shadow-2xl shadow-cyan-500/30 flex items-center justify-center transition-all duration-200 active:scale-90 group border border-cyan-300/40"
@@ -702,26 +1273,20 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
-      {/* Smart Optional Meeting Point Suggestion Card Overlay */}
+      {/* Optional Meeting Point Card */}
       {hasActiveTrip && meetingPointSuggestion && (
-        <div className="absolute bottom-24 left-3 right-16 sm:right-4 z-20 max-w-lg mx-auto bg-slate-900/95 backdrop-blur-md border-2 border-emerald-500/60 rounded-2xl p-3.5 shadow-2xl text-slate-100">
-          <div className="flex items-start justify-between">
-            <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[11px] font-bold border border-emerald-500/40">
-              Optional Meeting Point (+{meetingPointSuggestion.avgDetourMins}m avg detour)
-            </span>
-          </div>
-
-          <h3 className="text-sm sm:text-base font-bold text-white mt-1.5 flex items-center gap-1.5">
-            📍 {meetingPointSuggestion.name}
-          </h3>
+        <div className="absolute bottom-28 left-3 right-16 sm:right-4 z-20 max-w-lg mx-auto bg-slate-900/95 backdrop-blur-md border-2 border-emerald-500/60 rounded-2xl p-3.5 shadow-2xl text-slate-100">
+          <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[11px] font-bold border border-emerald-500/40">
+            Optional Meeting Point (+{meetingPointSuggestion.avgDetourMins}m avg detour)
+          </span>
+          <h3 className="text-sm sm:text-base font-bold text-white mt-1.5">📍 {meetingPointSuggestion.name}</h3>
           <p className="text-[11px] text-slate-300 mt-1 line-clamp-2">
             {meetingPointSuggestion.rationale.join(' • ')}
           </p>
-
           <div className="flex items-center gap-2 mt-2.5">
             <button
               onClick={() => onAcceptMeetingPoint?.(meetingPointSuggestion)}
-              className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 rounded-xl text-xs shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-1"
+              className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 rounded-xl text-xs flex items-center justify-center gap-1"
             >
               <Check className="w-4 h-4" /> Accept
             </button>
@@ -735,147 +1300,309 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
-      {/* Turn-by-Turn Navigation Control Card at Bottom */}
+      {/* Alternate Routes Switcher & Bottom Navigation Bar */}
       {!isKeyboardOpen && (
-        <div className="absolute bottom-3 left-3 right-3 z-20 max-w-xl mx-auto bg-slate-900/95 backdrop-blur-md border border-slate-800 rounded-2xl p-2.5 shadow-2xl flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <button
-            onClick={handleToggleNavigation}
-            disabled={!activeDestinationName}
-            className={`px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg shrink-0 ${isNavigating
-              ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30'
-              : activeDestinationName
-                ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30'
-                : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-              }`}
-          >
-            <Navigation className={`w-4 h-4 ${isNavigating ? 'animate-spin' : ''}`} />
-            <span>{isNavigating ? 'Exit' : 'Start Nav'}</span>
-          </button>
-
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold text-white truncate flex items-center gap-1">
-              {activeDestinationName || 'Search a place'}
-              {isLoadingRoute && <Loader2 className="w-3 h-3 animate-spin text-indigo-400 inline shrink-0" />}
-            </p>
-            {routeDurationMins !== null && routeDistanceKm !== null ? (
-              <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-blue-600/30 text-blue-300 text-[10px] font-bold border border-blue-400/40">
-                {routeDurationMins < 60 ? `${routeDurationMins} min` : `${Math.floor(routeDurationMins / 60)}h ${routeDurationMins % 60}m`} • {routeDistanceKm} km
-              </span>
-            ) : (
-              <span className="text-[10px] text-slate-400 block truncate">Tap directions icon to plan route</span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {hasActiveTrip && (
-            <button
-              onClick={() => setShowAlongRouteDrawer(!showAlongRouteDrawer)}
-              className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-indigo-300 flex items-center gap-1"
-            >
-              <span className="hidden sm:inline">Places</span>
-              <MapPin className="w-3.5 h-3.5 sm:hidden" />
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+        <div className="absolute bottom-3 left-3 right-3 z-20 max-w-xl mx-auto space-y-1.5">
+          {/* Alternate Routes & Avoid Tolls Chips (when route active) */}
+          {allRoutes.length > 0 && !isNavigating && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1">
+              {allRoutes.map((rt, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setSelectedRouteIdx(idx)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shadow transition-all ${
+                    idx === selectedRouteIdx
+                      ? 'bg-indigo-600 text-white border-indigo-400'
+                      : 'bg-slate-900/90 text-slate-300 border-slate-700 hover:bg-slate-800'
+                  }`}
+                >
+                  {rt.label}: {rt.durationMins < 60 ? `${rt.durationMins}m` : `${Math.floor(rt.durationMins / 60)}h ${rt.durationMins % 60}m`} ({rt.distanceKm} km)
+                </button>
+              ))}
+              {travelMode === 'driving' && (
+                <button
+                  type="button"
+                  onClick={() => setAvoidTolls((v) => !v)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shadow transition-all ${
+                    avoidTolls
+                      ? 'bg-amber-600 text-white border-amber-400'
+                      : 'bg-slate-900/90 text-slate-300 border-slate-700 hover:bg-slate-800'
+                  }`}
+                >
+                  {avoidTolls ? 'Tolls Avoided' : 'Avoid Tolls'}
+                </button>
+              )}
+            </div>
           )}
-          <button
-            onClick={() => setVoiceEnabled(!voiceEnabled)}
-            className={`p-2.5 rounded-xl border text-xs ${voiceEnabled ? 'bg-slate-800 text-emerald-400 border-slate-700' : 'bg-slate-800 text-slate-500 border-slate-800'
-              }`}
-            title="Voice Navigation Prompts"
-          >
-            {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-          </button>
-        </div>
+
+          {/* Turn-by-Turn Navigation Control Card */}
+          <div className="bg-slate-900/95 backdrop-blur-md border border-slate-800 rounded-2xl p-2.5 shadow-2xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <button
+                onClick={handleToggleNavigation}
+                disabled={!activeDestinationName}
+                className={`px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg shrink-0 ${
+                  isNavigating
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30'
+                    : activeDestinationName
+                      ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30'
+                      : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                }`}
+              >
+                <Navigation className={`w-4 h-4 ${isNavigating ? 'animate-spin' : ''}`} />
+                <span>{isNavigating ? 'Exit' : 'Start Nav'}</span>
+              </button>
+
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-white truncate flex items-center gap-1">
+                  {activeDestinationName || 'Search a place'}
+                  {isLoadingRoute && <Loader2 className="w-3 h-3 animate-spin text-indigo-400 inline shrink-0" />}
+                </p>
+                {routeDurationMins !== null && routeDistanceKm !== null ? (
+                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-blue-600/30 text-blue-300 text-[10px] font-bold border border-blue-400/40 truncate max-w-full">
+                    {routeDurationMins < 60
+                      ? `${routeDurationMins} min`
+                      : `${Math.floor(routeDurationMins / 60)}h ${routeDurationMins % 60}m`}{' '}
+                    • {routeDistanceKm} km
+                    {activeRoute?.isTransit ? ` • ${activeRoute.label}` : ''}
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-slate-400 block truncate">
+                    Tap directions icon to plan route
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {searchedLocation && (
+                <button
+                  type="button"
+                  onClick={() => setStreetViewTarget(searchedLocation)}
+                  className="p-2.5 rounded-xl bg-slate-800 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-slate-700"
+                  title="View Street Photos"
+                >
+                  <Camera className="w-4 h-4" />
+                </button>
+              )}
+              {hasActiveTrip && (
+                <button
+                  onClick={() => setShowAlongRouteDrawer(!showAlongRouteDrawer)}
+                  className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-indigo-300 flex items-center gap-1"
+                >
+                  <span className="hidden sm:inline">Places</span>
+                  <MapPin className="w-3.5 h-3.5 sm:hidden" />
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                onClick={() => setVoiceEnabled(!voiceEnabled)}
+                className={`p-2.5 rounded-xl border text-xs ${
+                  voiceEnabled
+                    ? 'bg-slate-800 text-emerald-400 border-slate-700'
+                    : 'bg-slate-800 text-slate-500 border-slate-800'
+                }`}
+                title="Voice Navigation Prompts"
+              >
+                {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
       {/* Main Full-Height Interactive Leaflet Map Component */}
-      <div className="absolute inset-0 z-0" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 0 }}>
+      <div
+        className="absolute inset-0 z-0"
+        style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 0 }}
+      >
         <MapContainer
-          center={[searchedLocation ? searchedLocation.lat : (userLocation ? userLocation.lat : 20.5937), searchedLocation ? searchedLocation.lng : (userLocation ? userLocation.lng : 78.9629)]}
+          center={[
+            searchedLocation ? searchedLocation.lat : userLocation ? userLocation.lat : 20.5937,
+            searchedLocation ? searchedLocation.lng : userLocation ? userLocation.lng : 78.9629
+          ]}
           zoom={searchedLocation ? 15 : userLocation ? 16 : 5}
           zoomControl={false}
           attributionControl={false}
           className="w-full h-full"
           style={{ height: '100%', width: '100%' }}
         >
+          <CachedMapTileLayer mapLayer={mapLayer} />
+          <ViewportObserver onCenterChange={setViewportCenter} />
           <MapRecenter
             userLocation={userLocation}
             searchedLocation={searchedLocation}
             recenterTarget={recenterTarget}
+            compassFollow={compassFollow}
           />
           {routeBounds && (
             <MapFitBounds
               bounds={routeBounds}
-              routeKey={activeDestination ? `${activeDestination.lat},${activeDestination.lng},${travelMode},${stops.length}` : ''}
+              routeKey={
+                activeDestination
+                  ? `${activeDestination.lat},${activeDestination.lng},${travelMode},${avoidTolls},${stops.length}`
+                  : ''
+              }
             />
           )}
 
-          {/* Base Map Tile Layer */}
-          {mapLayer === 'standard' ? (
-            <TileLayer
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-            />
-          ) : (
-            <TileLayer
-              url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-              attribution="Tiles &copy; Esri"
-            />
-          )}
+          {/* 2.5D/3D Building Polygons */}
+          {show3DBuildings &&
+            extrudedBuildings.map((b) => (
+              <React.Fragment key={b.id}>
+                <Polygon
+                  positions={b.coords}
+                  pathOptions={{ color: '#0f172a', fillColor: '#1e293b', fillOpacity: 0.65, weight: 1 }}
+                />
+                <Polygon
+                  positions={b.roofCoords}
+                  pathOptions={{ color: '#38bdf8', fillColor: '#334155', fillOpacity: 0.85, weight: 1.2 }}
+                >
+                  <Popup>
+                    <div className="text-xs font-sans text-slate-900">
+                      <strong>{b.name}</strong>
+                      <p>Est. Height: ~{Math.round(b.heightM)}m</p>
+                    </div>
+                  </Popup>
+                </Polygon>
+              </React.Fragment>
+            ))}
 
-          {/* Dual-Layer Real Road Polyline (Google Maps Style) */}
+          {/* Unselected Alternate Routes (clickable to switch) */}
+          {allRoutes.map((rt, idx) => {
+            if (idx === selectedRouteIdx || rt.coords.length < 2) return null;
+            return (
+              <Polyline
+                key={`alt-${idx}`}
+                positions={rt.coords}
+                color="#64748b"
+                weight={6}
+                opacity={0.7}
+                dashArray="8, 8"
+                eventHandlers={{
+                  click: () => setSelectedRouteIdx(idx)
+                }}
+              />
+            );
+          })}
+
+          {/* Selected Active Route (Speed-colored when Traffic Layer ON, otherwise vibrant Blue) */}
           {routePoints.length > 1 && (
             <>
-              {/* Outer Casing Line */}
               <Polyline
                 positions={routePoints}
-                color="#1d4ed8"
-                weight={9}
-                opacity={0.85}
+                color="#1e3a8a"
+                weight={10}
+                opacity={0.75}
                 lineCap="round"
                 lineJoin="round"
               />
-              {/* Inner Core Vibrant Blue Polyline */}
-              <Polyline
-                positions={routePoints}
-                color="#3b82f6"
-                weight={6}
-                opacity={0.95}
-                lineCap="round"
-                lineJoin="round"
-              />
+              {showTrafficLayer && activeRoute?.speedSegments?.length ? (
+                activeRoute.speedSegments.map((seg, idx) => (
+                  <Polyline
+                    key={`seg-${idx}`}
+                    positions={seg.positions}
+                    color={seg.color}
+                    weight={6}
+                    opacity={0.95}
+                    lineCap="round"
+                    lineJoin="round"
+                  />
+                ))
+              ) : (
+                <Polyline
+                  positions={routePoints}
+                  color="#3b82f6"
+                  weight={6}
+                  opacity={0.95}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+              )}
             </>
           )}
 
+          {/* Traffic Signals & Toll Booth Markers */}
+          {showTrafficLayer &&
+            signalMarkers.map((sig) => (
+              <Marker key={sig.id} position={[sig.lat, sig.lng]} icon={createPlaceIcon('signals')}>
+                <Popup>
+                  <div className="p-1 text-slate-900 text-xs font-sans">
+                    <strong>🚦 {sig.name}</strong>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+
+          {/* Transit Station / Bus Stop Markers */}
+          {travelMode === 'transit' &&
+            transitStops.map((ts) => (
+              <Marker key={ts.id} position={[ts.lat, ts.lng]} icon={createTransitIcon(ts.transitType)}>
+                <Popup>
+                  <div className="p-1 text-slate-900 text-xs font-sans">
+                    <strong>{ts.name}</strong>
+                    <p className="capitalize">Type: {ts.transitType}</p>
+                    {ts.lines && <p>Lines: {ts.lines}</p>}
+                    <p>{ts.distanceKm} km away</p>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+
           {/* Searched Location Pin */}
           {searchedLocation && (
-            <Marker
-              position={[searchedLocation.lat, searchedLocation.lng]}
-              icon={createSearchPinIcon()}
-            >
+            <Marker position={[searchedLocation.lat, searchedLocation.lng]} icon={createSearchPinIcon()}>
               <Popup>
-                <div className="p-1 text-slate-900 max-w-xs font-sans">
+                <div className="p-1 text-slate-900 max-w-xs font-sans space-y-1.5">
                   <strong className="text-sm text-rose-600 block">🎯 Searched Location</strong>
-                  <p className="text-xs font-semibold text-slate-800 mt-1">{searchedLocation.name}</p>
-                  <button
-                    onClick={handleToggleNavigation}
-                    className="mt-2 w-full bg-indigo-600 text-white font-bold py-1 px-2 rounded text-xs shadow"
-                  >
-                    {isNavigating ? 'Exit Navigation' : 'Start Turn-by-Turn Navigation'}
-                  </button>
+                  <p className="text-xs font-semibold text-slate-800">{searchedLocation.name}</p>
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={() => {
+                        setRouteDestination(searchedLocation);
+                        handleToggleNavigation();
+                      }}
+                      className="flex-1 bg-indigo-600 text-white font-bold py-1.5 px-2 rounded text-xs shadow"
+                    >
+                      {isNavigating ? 'Exit Nav' : 'Navigate'}
+                    </button>
+                    <button
+                      onClick={() => setStreetViewTarget(searchedLocation)}
+                      className="bg-cyan-600 text-white font-bold py-1.5 px-2 rounded text-xs shadow flex items-center gap-1"
+                    >
+                      <Camera className="w-3 h-3" /> View
+                    </button>
+                    <button
+                      onClick={() =>
+                        setSelectedPlaceDetail({
+                          id: `pin-${searchedLocation.lat.toFixed(4)}-${searchedLocation.lng.toFixed(4)}`,
+                          name: searchedLocation.name.split(',')[0],
+                          category: 'place',
+                          lat: searchedLocation.lat,
+                          lng: searchedLocation.lng,
+                          address: searchedLocation.name,
+                          rating: 4.5,
+                          price_level: 2,
+                          amenities: []
+                        })
+                      }
+                      className="bg-slate-800 text-white font-bold py-1.5 px-2 rounded text-xs shadow flex items-center"
+                      title="Details & Reviews"
+                    >
+                      <Info className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </Popup>
             </Marker>
           )}
 
-          {/* Current User Location Marker (ONLY rendered when user Location permission is granted) */}
+          {/* Current User Location Marker with Rotating Directional Cone */}
           {userLocation && (
             <Marker
               position={[userLocation.lat, userLocation.lng]}
-              icon={createUserIcon('You')}
+              icon={createUserIcon('You', currentUser?.avatar, effectiveHeading)}
             >
               <Popup>
                 <div className="p-1 text-slate-900 font-sans space-y-0.5">
@@ -885,13 +1612,16 @@ export const MapView: React.FC<MapViewProps> = ({
                   </p>
                   <p className="text-xs text-slate-600">
                     Speed: {userSpeed} km/h • Battery: {batteryLevel}%
+                    {effectiveHeading != null
+                      ? ` • Heading: ${Math.round(effectiveHeading)}° (${formatCompassDirection(effectiveHeading)})`
+                      : ''}
                   </p>
                 </div>
               </Popup>
             </Marker>
           )}
 
-          {/* Live Group Members Markers (ONLY when active trip exists & member has GPS) */}
+          {/* Live Group Members Markers */}
           {hasActiveTrip &&
             groupMembers
               .filter((m) => m.lat != null && m.lng != null)
@@ -917,7 +1647,7 @@ export const MapView: React.FC<MapViewProps> = ({
                 </Marker>
               ))}
 
-          {/* Recommended Meeting Point Marker (ONLY when active trip exists) */}
+          {/* Meeting Point Marker */}
           {hasActiveTrip && meetingPointSuggestion && (
             <Marker
               position={[meetingPointSuggestion.lat, meetingPointSuggestion.lng]}
@@ -932,51 +1662,26 @@ export const MapView: React.FC<MapViewProps> = ({
             </Marker>
           )}
 
-          {/* Places Markers */}
-          {filteredPlaces.map(p => (
+          {/* Live OpenStreetMap Nearby Places Markers */}
+          {displayedPlaces.map((p) => (
             <Marker
               key={p.id}
               position={[p.lat, p.lng]}
               icon={createPlaceIcon(p.category)}
-            >
-              <Popup>
-                <div className="p-2 text-slate-900 max-w-xs font-sans">
-                  <h4 className="font-bold text-sm text-slate-900">{p.name}</h4>
-                  <p className="text-xs text-slate-600 mb-2">{p.address}</p>
-                  <button
-                    onClick={() => {
-                      setSearchedLocation({ lat: p.lat, lng: p.lng, name: p.name });
-                      setRouteDestination({ lat: p.lat, lng: p.lng, name: p.name });
-                      handleToggleNavigation();
-                    }}
-                    className="w-full bg-indigo-600 text-white font-bold py-1 px-2 rounded text-xs"
-                  >
-                    Start Navigation Here
-                  </button>
-                  {hasActiveTrip && onAddStop && (
-                    <button
-                      onClick={() => onAddStop(p)}
-                      className="mt-1.5 w-full bg-emerald-600 text-white font-bold py-1 px-2 rounded text-xs"
-                    >
-                      + Add to Trip Stops
-                    </button>
-                  )}
-                </div>
-              </Popup>
-            </Marker>
+              eventHandlers={{
+                click: () => setSelectedPlaceDetail(p)
+              }}
+            />
           ))}
         </MapContainer>
       </div>
 
-      {/* Places Along Route Slide-Over Drawer */}
+      {/* Places Along Route Drawer */}
       {hasActiveTrip && showAlongRouteDrawer && (
         <div className="absolute top-20 bottom-24 right-4 z-30 w-80 max-w-[90vw] bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-2xl p-4 shadow-2xl flex flex-col">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800">
             <h3 className="text-sm font-bold text-white">Places Along Route ({places.length})</h3>
-            <button
-              onClick={() => setShowAlongRouteDrawer(false)}
-              className="p-1 text-slate-400 hover:text-white rounded-lg"
-            >
+            <button onClick={() => setShowAlongRouteDrawer(false)} className="p-1 text-slate-400 hover:text-white rounded-lg">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -1003,6 +1708,12 @@ export const MapView: React.FC<MapViewProps> = ({
                   >
                     Route Here
                   </button>
+                  <button
+                    onClick={() => setSelectedPlaceDetail(p)}
+                    className="px-2.5 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-[11px] font-bold"
+                  >
+                    Info
+                  </button>
                   {onAddStop && (
                     <button
                       onClick={() => onAddStop(p)}
@@ -1018,7 +1729,7 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
-      {/* Direction Search Modal Component */}
+      {/* Modals: Direction Planner, Street Photos, Offline Maps, Place Details */}
       <DirectionModal
         isOpen={showDirectionModal}
         onClose={() => setShowDirectionModal(false)}
@@ -1043,6 +1754,37 @@ export const MapView: React.FC<MapViewProps> = ({
           addToSearchHistory({ name: place.name, address: place.address || place.name, lat: loc.lat, lng: loc.lng });
           onSelectPlaceToNavigate?.(loc);
         }}
+      />
+
+      <StreetViewModal target={streetViewTarget} onClose={() => setStreetViewTarget(null)} />
+
+      <OfflineMapModal
+        isOpen={showOfflineModal}
+        center={
+          searchedLocation ||
+          viewportCenter ||
+          (userLocation ? { ...userLocation, name: 'Current Area' } : { lat: 13.0827, lng: 80.2707, name: 'Chennai' })
+        }
+        onClose={() => setShowOfflineModal(false)}
+        onJumpToRegion={(lat, lng) => setRecenterTarget({ lat, lng, seq: Date.now() })}
+      />
+
+      <PlaceDetailSheet
+        place={selectedPlaceDetail}
+        currentUser={currentUser}
+        hasActiveTrip={hasActiveTrip}
+        onClose={() => setSelectedPlaceDetail(null)}
+        onNavigate={(p) => {
+          const loc = { lat: p.lat, lng: p.lng, name: p.name };
+          setSearchedLocation(loc);
+          setRouteDestination(loc);
+          setIsNavigating(true);
+        }}
+        onOpenStreetView={(p) => {
+          setSelectedPlaceDetail(null);
+          setStreetViewTarget({ lat: p.lat, lng: p.lng, name: p.name });
+        }}
+        onAddStop={onAddStop}
       />
     </div>
   );

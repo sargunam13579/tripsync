@@ -127,6 +127,7 @@ export function App() {
   const [batteryLevel, setBatteryLevel] = useState(94);
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [userSpeed, setUserSpeed] = useState<number>(0);
+  const [userHeading, setUserHeading] = useState<number | null>(null);
 
   // Modals & Navigation History state
   const [previousTab, setPreviousTab] = useState<TabType>('map');
@@ -461,6 +462,7 @@ export function App() {
     return watchAccurateLocation((fix) => {
       setUserLocation({ lat: fix.lat, lng: fix.lng });
       setUserSpeed(fix.speedKmh || 0);
+      if (fix.heading != null) setUserHeading(fix.heading);
     });
   }, []);
 
@@ -1683,7 +1685,10 @@ export function App() {
             <MapView
               userLocation={userLocation}
               userSpeed={userSpeed}
+              userHeading={userHeading}
               batteryLevel={batteryLevel}
+              currentUser={user}
+              defaultAvoidTolls={preferences.avoid_tolls}
               destination={
                 activeTrip
                   ? { lat: activeTrip.dest_lat || 11.9416, lng: activeTrip.dest_lng || 79.8083, name: activeTrip.destination }

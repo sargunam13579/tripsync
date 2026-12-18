@@ -9,16 +9,19 @@ import {
   Car,
   Bike,
   Footprints,
+  TrainFront,
   Navigation,
   X
 } from 'lucide-react';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
 
+export type MapTravelMode = 'driving' | 'two_wheeler' | 'walking' | 'transit';
+
 interface DirectionModalProps {
   isOpen: boolean;
   onClose: () => void;
-  travelMode: 'driving' | 'two_wheeler' | 'walking';
-  onTravelModeChange: (mode: 'driving' | 'two_wheeler' | 'walking') => void;
+  travelMode: MapTravelMode;
+  onTravelModeChange: (mode: MapTravelMode) => void;
   userLocation?: { lat: number; lng: number } | null;
   searchHistory: { name: string; address: string; lat: number; lng: number }[];
   onClearHistory?: () => void;
@@ -233,7 +236,8 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
           {[
             { id: 'driving', label: 'Car', icon: Car },
             { id: 'two_wheeler', label: 'Bike', icon: Bike },
-            { id: 'walking', label: 'Walk', icon: Footprints }
+            { id: 'walking', label: 'Walk', icon: Footprints },
+            { id: 'transit', label: 'Transit', icon: TrainFront }
           ].map((m) => {
             const ModeIcon = m.icon;
             const isSelected = travelMode === m.id;

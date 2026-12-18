@@ -176,4 +176,313 @@ router.post('/along-route', (req, res) => {
   }
 });
 
+// In-memory Overpass cache (5 min TTL) to prevent rate-limiting
+const overpassCache = new Map();
+
+async function queryOverpass(qlQuery) {
+  const cached = overpassCache.get(qlQuery);
+  if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+    return cached.data;
+  }
+
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter'
+  ];
+
+  for (const endpoint of endpoints) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8500);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `data=${encodeURIComponent(qlQuery)}`,
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const json = await res.json();
+      if (json && Array.isArray(json.elements)) {
+        overpassCache.set(qlQuery, { ts: Date.now(), data: json.elements });
+        if (overpassCache.size > 80) {
+          const oldestKey = overpassCache.keys().next().value;
+          overpassCache.delete(oldestKey);
+        }
+        return json.elements;
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+function mapOsmTagsToPlace(el, centerLat, centerLng, requestedCat) {
+  const tags = el.tags || {};
+  const lat = el.lat ?? el.center?.lat;
+  const lng = el.lon ?? el.center?.lon;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const rawAmenity = tags.amenity || tags.tourism || tags.highway || tags.barrier || requestedCat || 'place';
+  let category = requestedCat || 'sights';
+  if (/restaurant|cafe|fast_food|food_court|bakery|ice_cream/.test(rawAmenity)) category = 'food';
+  else if (/fuel|charging_station/.test(rawAmenity)) category = 'fuel';
+  else if (/hotel|guest_house|resort|hostel|motel/.test(rawAmenity)) category = 'stay';
+  else if (/hospital|clinic|pharmacy|doctors/.test(rawAmenity)) category = 'hospital';
+  else if (/atm|bank/.test(rawAmenity)) category = 'atm';
+  else if (/traffic_signals|toll_booth/.test(rawAmenity)) category = 'signals';
+
+  const name =
+    tags.name ||
+    tags['name:en'] ||
+    tags.brand ||
+    tags.operator ||
+    (category === 'signals'
+      ? tags.barrier === 'toll_booth'
+        ? 'Highway Toll Plaza'
+        : 'Traffic Signal'
+      : null);
+  if (!name) return null;
+
+  const addressParts = [
+    tags['addr:housenumber'],
+    tags['addr:street'],
+    tags['addr:suburb'] || tags['addr:neighbourhood'],
+    tags['addr:city'] || tags['addr:town'] || tags['addr:village']
+  ].filter(Boolean);
+
+  const amenities = [];
+  if (tags.cuisine) amenities.push(`Cuisine: ${tags.cuisine}`);
+  if (tags.brand && tags.brand !== name) amenities.push(tags.brand);
+  if (tags.internet_access === 'wlan' || tags.internet_access === 'yes') amenities.push('Free WiFi');
+  if (tags.wheelchair === 'yes') amenities.push('Wheelchair Access');
+  if (tags.takeaway === 'yes') amenities.push('Takeaway');
+  if (tags['fuel:octane_95'] || tags['fuel:diesel']) amenities.push('Petrol/Diesel');
+  if (tags['socket:type2'] || rawAmenity === 'charging_station') amenities.push('EV Charging');
+
+  const placeId = `osm-${el.type}-${el.id}`;
+  let avgRating = 4.2;
+  let reviewCount = 0;
+  try {
+    const revStats = db
+      .prepare('SELECT AVG(rating) as avgRating, COUNT(*) as cnt FROM place_reviews WHERE place_id = ?')
+      .get(placeId);
+    if (revStats && revStats.cnt > 0) {
+      avgRating = Math.round(revStats.avgRating * 10) / 10;
+      reviewCount = revStats.cnt;
+    }
+  } catch {}
+
+  return {
+    id: placeId,
+    name,
+    category,
+    subcategory: rawAmenity,
+    lat,
+    lng,
+    address: addressParts.join(', ') || tags['addr:full'] || 'OpenStreetMap Verified Location',
+    opening_hours: tags.opening_hours || (rawAmenity === 'fuel' || rawAmenity === 'hospital' ? '24/7' : undefined),
+    phone: tags.phone || tags['contact:phone'] || tags['contact:mobile'] || undefined,
+    website: tags.website || tags['contact:website'] || undefined,
+    rating: avgRating,
+    reviewCount,
+    price_level: 2,
+    amenities,
+    distanceKm: Math.round(getDistanceKm(centerLat, centerLng, lat, lng) * 10) / 10
+  };
+}
+
+// Live OpenStreetMap Places (Shops, Fuel, Hospitals, Food, Stays, Traffic Signals/Tolls)
+router.get('/osm-nearby', async (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    const category = String(req.query.category || 'all').toLowerCase();
+    const radius = Math.min(10000, Math.max(500, parseInt(req.query.radius, 10) || 3500));
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ error: 'Valid lat and lng are required.' });
+    }
+
+    const filterMap = {
+      food: `nwr["amenity"~"^(restaurant|cafe|fast_food|food_court|bakery)$"](around:${radius},${lat},${lng});`,
+      fuel: `nwr["amenity"~"^(fuel|charging_station)$"](around:${radius},${lat},${lng});`,
+      stay: `nwr["tourism"~"^(hotel|guest_house|resort|hostel|motel)$"](around:${radius},${lat},${lng});`,
+      hospital: `nwr["amenity"~"^(hospital|clinic|pharmacy)$"](around:${radius},${lat},${lng});`,
+      atm: `nwr["amenity"~"^(atm|bank)$"](around:${radius},${lat},${lng});`,
+      sights: `nwr["tourism"~"^(attraction|viewpoint|museum|monument)$"](around:${radius},${lat},${lng});`,
+      signals: `node["highway"="traffic_signals"](around:${radius},${lat},${lng});node["barrier"="toll_booth"](around:${radius},${lat},${lng});`,
+      all: `nwr["amenity"~"^(restaurant|cafe|fuel|charging_station|hospital|pharmacy|bank)$"](around:${radius},${lat},${lng});nwr["tourism"~"^(hotel|attraction|viewpoint)$"](around:${radius},${lat},${lng});`
+    };
+
+    const bodyFilter = filterMap[category] || filterMap.all;
+    const ql = `[out:json][timeout:10];(${bodyFilter});out center 45;`;
+    const elements = await queryOverpass(ql);
+
+    let places = [];
+    if (Array.isArray(elements)) {
+      const seen = new Set();
+      places = elements
+        .map((el) => mapOsmTagsToPlace(el, lat, lng, category))
+        .filter((p) => {
+          if (!p) return false;
+          const key = `${p.name.toLowerCase()}-${p.lat.toFixed(4)}-${p.lng.toFixed(4)}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .sort((a, b) => (a.distanceKm || 0) - (b.distanceKm || 0))
+        .slice(0, 40);
+    }
+
+    if (places.length === 0) {
+      // Fallback to local DB places within 60km
+      const dbPlaces = db.prepare('SELECT * FROM places').all();
+      places = dbPlaces
+        .map((p) => ({
+          ...p,
+          amenities: JSON.parse(p.amenities || '[]'),
+          distanceKm: Math.round(getDistanceKm(lat, lng, p.lat, p.lng) * 10) / 10
+        }))
+        .filter((p) => p.distanceKm <= 60)
+        .sort((a, b) => a.distanceKm - b.distanceKm);
+    }
+
+    res.json({ places, source: elements ? 'openstreetmap' : 'local_fallback' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Real 2.5D/3D Building Footprints & Heights around viewport center
+router.get('/osm-buildings', async (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    const radius = Math.min(700, Math.max(200, parseInt(req.query.radius, 10) || 450));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ error: 'Valid lat and lng required.' });
+    }
+
+    const ql = `[out:json][timeout:10];way["building"](around:${radius},${lat},${lng});out geom 85;`;
+    const elements = await queryOverpass(ql);
+    const buildings = (elements || [])
+      .filter((el) => Array.isArray(el.geometry) && el.geometry.length >= 3)
+      .slice(0, 80)
+      .map((el) => {
+        const tags = el.tags || {};
+        const parsedH = parseFloat(tags.height);
+        const parsedLevels = parseFloat(tags['building:levels']);
+        const heightM = Number.isFinite(parsedH)
+          ? parsedH
+          : Number.isFinite(parsedLevels)
+            ? parsedLevels * 3.4
+            : 9;
+        return {
+          id: String(el.id),
+          name: tags.name || tags.building || 'Building',
+          heightM: Math.min(120, Math.max(5, heightM)),
+          coords: el.geometry.map((pt) => [pt.lat, pt.lon])
+        };
+      });
+
+    res.json({ buildings });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Public Transit Stops (Bus, Metro/Subway, Railway Stations) near coordinate
+router.get('/transit-nearby', async (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    const radius = Math.min(12000, Math.max(1000, parseInt(req.query.radius, 10) || 4000));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ error: 'Valid lat and lng required.' });
+    }
+
+    const ql = `[out:json][timeout:10];(
+      node["highway"="bus_stop"](around:${radius},${lat},${lng});
+      node["amenity"="bus_station"](around:${radius},${lat},${lng});
+      node["railway"~"^(station|halt|subway_entrance)$"](around:${radius},${lat},${lng});
+      node["public_transport"="station"](around:${radius},${lat},${lng});
+    );out 35;`;
+
+    const elements = await queryOverpass(ql);
+    const stops = (elements || [])
+      .map((el) => {
+        const tags = el.tags || {};
+        const sLat = el.lat;
+        const sLng = el.lon;
+        if (!Number.isFinite(sLat) || !Number.isFinite(sLng)) return null;
+        const transitType =
+          tags.railway === 'subway_entrance' || tags.station === 'subway'
+            ? 'metro'
+            : tags.railway === 'station' || tags.railway === 'halt'
+              ? 'rail'
+              : 'bus';
+        const name = tags.name || tags['name:en'] || (transitType === 'bus' ? 'Bus Stop' : 'Transit Station');
+        const lines = tags.route_ref || tags.lines || tags.network || tags.operator || '';
+        return {
+          id: `tr-${el.id}`,
+          name,
+          transitType,
+          lines,
+          lat: sLat,
+          lng: sLng,
+          distanceKm: Math.round(getDistanceKm(lat, lng, sLat, sLng) * 100) / 100
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.distanceKm - b.distanceKm)
+      .slice(0, 20);
+
+    res.json({ stops });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get & Add User Reviews for any Map Place
+router.get('/:placeId/reviews', (req, res) => {
+  try {
+    const { placeId } = req.params;
+    const reviews = db
+      .prepare('SELECT id, place_id, user_id, user_name, rating, comment, created_at FROM place_reviews WHERE place_id = ? ORDER BY created_at DESC LIMIT 30')
+      .all(placeId);
+    const avg = reviews.length
+      ? Math.round((reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviews.length) * 10) / 10
+      : null;
+    res.json({ reviews, avgRating: avg });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:placeId/reviews', (req, res) => {
+  try {
+    const { placeId } = req.params;
+    const { userId, userName, rating, comment } = req.body || {};
+    if (!userId || !rating) {
+      return res.status(400).json({ error: 'userId and rating are required.' });
+    }
+    const numRating = Math.min(5, Math.max(1, Number(rating)));
+    db.ensureGuestUser(userId, userName);
+    const id = 'rev-' + Date.now();
+    db.prepare(
+      'INSERT INTO place_reviews (id, place_id, user_id, user_name, rating, comment) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(id, placeId, userId, userName || 'Traveler', numRating, (comment || '').trim());
+
+    const reviews = db
+      .prepare('SELECT id, place_id, user_id, user_name, rating, comment, created_at FROM place_reviews WHERE place_id = ? ORDER BY created_at DESC LIMIT 30')
+      .all(placeId);
+    const avg = Math.round((reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviews.length) * 10) / 10;
+    res.json({ success: true, reviews, avgRating: avg });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;
