@@ -1,4 +1,4 @@
-@import "leaflet/dist/leaflet.css";
+@import "maplibre-gl/dist/maplibre-gl.css";
 
 :root {
   --font-main: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -29,7 +29,8 @@ body,
   scrollbar-width: none;
 }
 
-/* Leaflet Map customization */
+/* MapLibre GL Vector Map customization */
+.maplibregl-map,
 .leaflet-container {
   width: 100%;
   height: 100%;
@@ -39,6 +40,8 @@ body,
   touch-action: none !important;
 }
 
+.maplibregl-ctrl-attrib,
+.maplibregl-ctrl-logo,
 .leaflet-control-attribution {
   display: none !important;
 }
