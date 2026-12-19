@@ -296,10 +296,22 @@ export function App() {
   useEffect(() => {
     let maxHeight = window.innerHeight;
     const checkKeyboard = () => {
+      if (window.visualViewport && window.visualViewport.scale !== 1) return;
       const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
       if (vh > maxHeight) maxHeight = vh;
       const shrunk = maxHeight - vh > 120;
-      setIsKeyboardOpen(shrunk);
+      if (!shrunk) {
+        setIsKeyboardOpen(false);
+        return;
+      }
+      const active = document.activeElement as HTMLElement | null;
+      const isEditable =
+        !!active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable);
+      if (isEditable) setIsKeyboardOpen(true);
     };
 
     window.addEventListener('resize', checkKeyboard);

@@ -212,5 +212,5 @@ export function createCachedOsmTileLayer(tileUrlTemplate: string, attribution: s
     }
   });
 
-  return new (CachedLayer as any)(tileUrlTemplate, { attribution, maxZoom: 19 });
+  return new (CachedLayer as any)(tileUrlTemplate, { attribution, maxNativeZoom: 19, maxZoom: 20 });
 }

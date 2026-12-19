@@ -279,13 +279,15 @@ function CachedMapTileLayer({ mapLayer }: { mapLayer: 'standard' | 'satellite' }
   return null;
 }
 
-/** Tracks viewport center cleanly and detects manual drag to switch to free pan mode. */
+/** Tracks viewport center cleanly and detects manual drag/zoom so GPS never hijacks user view. */
 function ViewportObserver({
   onCenterChange,
-  onUserDrag
+  onUserDrag,
+  onUserInteract
 }: {
   onCenterChange: (center: { lat: number; lng: number; zoom: number }) => void;
   onUserDrag?: () => void;
+  onUserInteract?: () => void;
 }) {
   const map = useMapEvents({
     moveend() {
@@ -293,7 +295,11 @@ function ViewportObserver({
       onCenterChange({ lat: c.lat, lng: c.lng, zoom: map.getZoom() });
     },
     dragstart() {
+      onUserInteract?.();
       onUserDrag?.();
+    },
+    zoomstart() {
+      onUserInteract?.();
     }
   });
   return null;
@@ -316,6 +322,16 @@ function MapRecenter({
   const hasCenteredInitialRef = useRef(false);
   const lastSearchKeyRef = useRef<string>('');
   const lastSeqRef = useRef<number>(0);
+
+  // If the user pans or zooms before the first GPS tick arrives, never hijack their view later
+  useMapEvents({
+    dragstart() {
+      hasCenteredInitialRef.current = true;
+    },
+    zoomstart() {
+      hasCenteredInitialRef.current = true;
+    }
+  });
 
   useEffect(() => {
     if (!isVisible) return;
@@ -394,17 +410,29 @@ function MapRecenter({
 function MapFitBounds({
   bounds,
   routeKey,
-  isDirectionsMode = false
+  isDirectionsMode = false,
+  isNavigating = false,
+  overviewSeq = 0
 }: {
   bounds: L.LatLngBoundsExpression | null;
   routeKey: string;
   isDirectionsMode?: boolean;
+  isNavigating?: boolean;
+  overviewSeq?: number;
 }) {
   const map = useMap();
   const lastFittedKeyRef = useRef<string>('');
+  const lastOverviewSeqRef = useRef<number>(overviewSeq);
 
   useEffect(() => {
-    if (bounds && routeKey && routeKey !== lastFittedKeyRef.current) {
+    const overviewRequested = overviewSeq !== lastOverviewSeqRef.current;
+    lastOverviewSeqRef.current = overviewSeq;
+
+    if (isNavigating && !overviewRequested) {
+      return;
+    }
+
+    if (bounds && routeKey && (routeKey !== lastFittedKeyRef.current || overviewRequested)) {
       lastFittedKeyRef.current = routeKey;
       if (isDirectionsMode) {
         map.fitBounds(bounds, {
@@ -419,7 +447,7 @@ function MapFitBounds({
     if (!routeKey) {
       lastFittedKeyRef.current = '';
     }
-  }, [bounds, routeKey, isDirectionsMode, map]);
+  }, [bounds, routeKey, isDirectionsMode, isNavigating, overviewSeq, map]);
 
   return null;
 }
@@ -685,6 +713,7 @@ export const MapView: React.FC<MapViewProps> = ({
   // Current Location Geolocation State
   const [isLocating, setIsLocating] = useState(false);
   const [recenterTarget, setRecenterTarget] = useState<{ lat: number; lng: number; seq: number } | null>(null);
+  const userInteractSeqRef = useRef(0);
 
   // Direction Button Modal Overlay State
   const [showDirectionModal, setShowDirectionModal] = useState(false);
@@ -725,6 +754,24 @@ export const MapView: React.FC<MapViewProps> = ({
   const effectiveOrigin: RoutePoint | null =
     routeOrigin || (userLocation ? { lat: userLocation.lat, lng: userLocation.lng, name: 'Your location' } : null);
   const routeStopsKey = routeStops.map((s) => `${s.lat.toFixed(5)},${s.lng.toFixed(5)}`).join('|');
+
+  // Stabilized GPS anchor so 2-5s GPS drift never re-fetches OSRM or hijacks user zoom
+  const [gpsRouteAnchor, setGpsRouteAnchor] = useState<{ lat: number; lng: number } | null>(
+    userLocation ? { lat: userLocation.lat, lng: userLocation.lng } : null
+  );
+  useEffect(() => {
+    if (!userLocation) return;
+    setGpsRouteAnchor((prev) => {
+      if (!prev) return { lat: userLocation.lat, lng: userLocation.lng };
+      if (!isNavigating && getDistanceKm(prev.lat, prev.lng, userLocation.lat, userLocation.lng) > 0.25) {
+        return { lat: userLocation.lat, lng: userLocation.lng };
+      }
+      return prev;
+    });
+  }, [userLocation?.lat, userLocation?.lng, isNavigating]);
+
+  const effectiveRouteOrigin: RoutePoint | null =
+    routeOrigin || (gpsRouteAnchor ? { lat: gpsRouteAnchor.lat, lng: gpsRouteAnchor.lng, name: 'Your location' } : null);
 
   const openDirectionsForPlace = (
     place: { lat: number; lng: number; name: string },
@@ -879,7 +926,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
   // Fetch Multiple Alternate Routes + Speed Segments (or Transit multi-modal stops & route)
   useEffect(() => {
-    if (!activeDestination || !effectiveOrigin) {
+    if (!activeDestination || !effectiveRouteOrigin) {
       setAllRoutes([]);
       setSelectedRouteIdx(0);
       setTransitStops([]);
@@ -892,8 +939,8 @@ export const MapView: React.FC<MapViewProps> = ({
     setCurrentStepIdx(0);
     spokenStepKeysRef.current.clear();
 
-    const startLat = effectiveOrigin.lat;
-    const startLng = effectiveOrigin.lng;
+    const startLat = effectiveRouteOrigin.lat;
+    const startLng = effectiveRouteOrigin.lng;
     const combinedWaypoints = [
       ...routeStops.map((s) => ({ lat: s.lat, lng: s.lng })),
       ...stops.map((s) => ({ lat: s.lat, lng: s.lng }))
@@ -1119,8 +1166,8 @@ export const MapView: React.FC<MapViewProps> = ({
       isMounted = false;
     };
   }, [
-    effectiveOrigin?.lat,
-    effectiveOrigin?.lng,
+    effectiveRouteOrigin?.lat,
+    effectiveRouteOrigin?.lng,
     activeDestination?.lat,
     activeDestination?.lng,
     travelMode,
@@ -1140,10 +1187,10 @@ export const MapView: React.FC<MapViewProps> = ({
 
   // Fetch single lightweight driving baseline to populate Car/Bike/Train/Walk ETA badges instantly
   useEffect(() => {
-    if (!isDirectionsMode || !effectiveOrigin || !activeDestination) return;
+    if (!isDirectionsMode || !effectiveRouteOrigin || !activeDestination) return;
     let cancelled = false;
     const waypoints = [
-      `${effectiveOrigin.lng},${effectiveOrigin.lat}`,
+      `${effectiveRouteOrigin.lng},${effectiveRouteOrigin.lat}`,
       ...routeStops.map((s) => `${s.lng},${s.lat}`),
       ...stops.map((s) => `${s.lng},${s.lat}`),
       `${activeDestination.lng},${activeDestination.lat}`
@@ -1169,7 +1216,7 @@ export const MapView: React.FC<MapViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isDirectionsMode, effectiveOrigin?.lat, effectiveOrigin?.lng, activeDestination?.lat, activeDestination?.lng, routeStopsKey, stops.length]);
+  }, [isDirectionsMode, effectiveRouteOrigin?.lat, effectiveRouteOrigin?.lng, activeDestination?.lat, activeDestination?.lng, routeStopsKey, stops.length]);
 
   // Fetch Traffic Signals / Toll markers when Traffic layer & destination/user exist
   useEffect(() => {
@@ -1320,7 +1367,8 @@ export const MapView: React.FC<MapViewProps> = ({
       return;
     }
 
-    // Stage 1 -> Stage 2: center on live GPS (instant recenter + accurate refresh)
+    // Stage 1 -> Stage 2: center on live GPS (instant recenter + accurate refresh only if user didn't pan/zoom)
+    const reqInteractSeq = userInteractSeqRef.current;
     if (userLocation) {
       setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
       setLocationMode('centered');
@@ -1332,9 +1380,11 @@ export const MapView: React.FC<MapViewProps> = ({
       const fix = await getAccurateCurrentLocation();
       const loc = { lat: fix.lat, lng: fix.lng };
       onUpdateUserLocation?.(loc);
-      setRecenterTarget({ lat: fix.lat, lng: fix.lng, seq: Date.now() });
-      setLocationMode('centered');
-      setCompassFollow(false);
+      if (userInteractSeqRef.current === reqInteractSeq) {
+        setRecenterTarget({ lat: fix.lat, lng: fix.lng, seq: Date.now() });
+        setLocationMode('centered');
+        setCompassFollow(false);
+      }
     } catch (err: any) {
       if (!userLocation) {
         alert(err?.message || 'Unable to retrieve GPS location. Please turn on Location/GPS.');
@@ -1923,6 +1973,12 @@ export const MapView: React.FC<MapViewProps> = ({
             searchedLocation ? searchedLocation.lng : userLocation ? userLocation.lng : 78.9629
           ]}
           zoom={searchedLocation ? 15 : userLocation ? 16 : 5}
+          zoomSnap={0}
+          zoomDelta={0.5}
+          bounceAtZoomLimits={false}
+          minZoom={3}
+          maxZoom={20}
+          inertia={true}
           zoomControl={false}
           attributionControl={false}
           className="w-full h-full"
@@ -1931,6 +1987,9 @@ export const MapView: React.FC<MapViewProps> = ({
           <CachedMapTileLayer mapLayer={mapLayer} />
           <ViewportObserver
             onCenterChange={setViewportCenter}
+            onUserInteract={() => {
+              userInteractSeqRef.current += 1;
+            }}
             onUserDrag={() => {
               setLocationMode('free');
               setCompassFollow(false);
@@ -1948,9 +2007,11 @@ export const MapView: React.FC<MapViewProps> = ({
             <MapFitBounds
               bounds={routeBounds}
               isDirectionsMode={isDirectionsMode}
+              isNavigating={isNavigating}
+              overviewSeq={overviewSeq}
               routeKey={
                 activeDestination
-                  ? `${effectiveOrigin?.lat ?? ''},${effectiveOrigin?.lng ?? ''},${activeDestination.lat},${activeDestination.lng},${travelMode},${avoidTolls},${stops.length},${routeStopsKey},${isDirectionsMode},${overviewSeq}`
+                  ? `${routeOrigin ? `${routeOrigin.lat.toFixed(4)},${routeOrigin.lng.toFixed(4)}` : effectiveRouteOrigin ? 'gps' : ''},${activeDestination.lat.toFixed(4)},${activeDestination.lng.toFixed(4)},${travelMode},${avoidTolls},${stops.length},${routeStopsKey},${isDirectionsMode ? 1 : 0}`
                   : ''
               }
             />

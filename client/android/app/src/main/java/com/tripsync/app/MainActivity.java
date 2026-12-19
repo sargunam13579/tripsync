@@ -15,6 +15,13 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            android.webkit.WebSettings ws = getBridge().getWebView().getSettings();
+            ws.setSupportZoom(false);
+            ws.setBuiltInZoomControls(false);
+            ws.setDisplayZoomControls(false);
+        }
+
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         int barColor = Color.parseColor("#0f172a");
         getWindow().setStatusBarColor(barColor);

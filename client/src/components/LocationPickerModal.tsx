@@ -28,14 +28,16 @@ const pickerPinIcon = L.divIcon({
 function PickerMapController({
   center,
   flySeq,
-  onPick
+  onPick,
+  onUserInteract
 }: {
   center: { lat: number; lng: number };
   flySeq: number;
   onPick: (lat: number, lng: number) => void;
+  onUserInteract: () => void;
 }) {
   const map = useMap();
-  const lastFlySeqRef = useRef(-1);
+  const lastFlySeqRef = useRef(flySeq);
 
   useEffect(() => {
     map.invalidateSize({ animate: false });
@@ -43,7 +45,7 @@ function PickerMapController({
     return () => clearTimeout(timer);
   }, [map]);
 
-  // Only fly/zoom when explicitly triggered (initial open, search pick, or Use GPS click)
+  // Only fly/zoom when explicitly triggered (search pick or Use GPS click)
   useEffect(() => {
     if (flySeq !== lastFlySeqRef.current) {
       lastFlySeqRef.current = flySeq;
@@ -55,6 +57,12 @@ function PickerMapController({
   useMapEvents({
     click(e) {
       onPick(e.latlng.lat, e.latlng.lng);
+    },
+    dragstart() {
+      onUserInteract();
+    },
+    zoomstart() {
+      onUserInteract();
     }
   });
 
@@ -80,6 +88,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestReqIdRef = useRef(0);
   const voiceStopRef = useRef<(() => void) | null>(null);
+  const userInteractSeqRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -140,7 +149,6 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 
     const startCenter = initialLocation || { lat: 11.1271, lng: 78.6569 };
     setPin(startCenter);
-    setFlySeq((s) => s + 1);
     setSearchText('');
     setResults([]);
     if (initialLocation) {
@@ -187,10 +195,12 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   };
 
   const handleUseGPS = async () => {
+    const reqSeq = userInteractSeqRef.current;
     setIsResolving(true);
     try {
       const fix = await getAccurateCurrentLocation();
-      await handleMapTap(fix.lat, fix.lng, true);
+      const shouldFly = userInteractSeqRef.current === reqSeq;
+      await handleMapTap(fix.lat, fix.lng, shouldFly);
     } catch {
       alert('Unable to fetch GPS. Please turn on Location/GPS.');
     } finally {
@@ -289,12 +299,24 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
           <MapContainer
             center={[pin.lat, pin.lng]}
             zoom={initialLocation ? 14 : 7}
+            zoomSnap={0}
+            zoomDelta={0.5}
+            bounceAtZoomLimits={false}
+            minZoom={3}
+            maxZoom={20}
             className="w-full h-full z-10"
             zoomControl={false}
             attributionControl={false}
           >
-            <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <PickerMapController center={pin} flySeq={flySeq} onPick={(lat, lng) => handleMapTap(lat, lng, false)} />
+            <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" maxNativeZoom={19} maxZoom={20} />
+            <PickerMapController
+              center={pin}
+              flySeq={flySeq}
+              onPick={(lat, lng) => handleMapTap(lat, lng, false)}
+              onUserInteract={() => {
+                userInteractSeqRef.current += 1;
+              }}
+            />
             <Marker position={[pin.lat, pin.lng]} icon={pickerPinIcon} />
           </MapContainer>
         </div>
