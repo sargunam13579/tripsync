@@ -3,13 +3,9 @@ import { MapContainer, Marker, Popup, Polyline, Polygon, useMap, useMapEvents } 
 import L from 'leaflet';
 import {
   Search,
-  Navigation,
   Layers,
   MapPin,
-  Volume2,
-  VolumeX,
   Check,
-  ChevronRight,
   Loader2,
   X,
   LocateFixed,
@@ -29,7 +25,7 @@ import { DirectionModal, MapTravelMode } from './DirectionModal';
 import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
 import { PlaceDetailSheet, RichPlace } from './PlaceDetailSheet';
-import { DirectionsPanel, RoutePoint, formatDurationHrMin } from './DirectionsPanel';
+import { DirectionsPanel, RoutePoint } from './DirectionsPanel';
 import { ActiveNavigationHUD } from './ActiveNavigationHUD';
 import { getAccurateCurrentLocation, watchCompassHeading, formatCompassDirection } from '../utils/gps';
 import { geocodeSearch, reverseGeocode, GeocodeCandidate } from '../utils/geocode';
@@ -87,15 +83,13 @@ interface TransitStop {
 
 const CACHED_ROUTE_KEY = 'tripsync_cached_route';
 
-// User Avatar + Rotating Directional Bearing Cone
-const createUserIcon = (name: string, avatar?: string, headingDeg?: number | null) => {
-  const rot = headingDeg != null && Number.isFinite(headingDeg) ? Math.round(headingDeg) : null;
-  const coneHtml =
-    rot !== null
-      ? `<div style="position: absolute; inset: -10px; transform: rotate(${rot}deg); pointer-events: none; display: flex; justify-content: center;">
-           <div style="width: 0; height: 0; border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 16px solid #38bdf8; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.6));"></div>
-         </div>`
-      : '';
+// User Avatar + Smooth In-Place Rotating Directional Flashlight Beam
+const createUserIcon = (name: string, avatar?: string, showCone = false) => {
+  const coneHtml = showCone
+    ? `<div class="user-heading-cone" style="position: absolute; inset: -18px; transform: rotate(0deg); transition: transform 200ms ease-out; pointer-events: none; display: flex; justify-content: center; align-items: flex-start;">
+         <div style="width: 30px; height: 24px; background: linear-gradient(to top, rgba(56, 189, 248, 0.72), rgba(56, 189, 248, 0)); clip-path: polygon(50% 100%, 5% 0%, 95% 0%);"></div>
+       </div>`
+    : '';
 
   return L.divIcon({
     className: 'custom-user-marker',
@@ -562,6 +556,8 @@ export const MapView: React.FC<MapViewProps> = ({
   const [deviceCompass, setDeviceCompass] = useState<number | null>(null);
   const mapShellRef = useRef<HTMLDivElement | null>(null);
   const smoothBearingRef = useRef<number>(0);
+  const userMarkerRef = useRef<L.Marker | null>(null);
+  const smoothConeRef = useRef<number | null>(null);
 
   // Modals: Street View Photos, Offline Maps, Rich Place Details
   const [streetViewTarget, setStreetViewTarget] = useState<{ lat: number; lng: number; name: string } | null>(null);
@@ -902,6 +898,33 @@ export const MapView: React.FC<MapViewProps> = ({
     smoothBearingRef.current = next;
     return next;
   }, [isHeadingUpActive, rawBearing]);
+
+  const hasHeadingCone = effectiveHeading != null && Number.isFinite(effectiveHeading);
+  const currentUserMarkerIcon = useMemo(
+    () => createUserIcon('You', currentUser?.avatar, hasHeadingCone),
+    [currentUser?.avatar, hasHeadingCone]
+  );
+
+  // Rotate user flashlight cone smoothly in place without recreating the Leaflet divIcon
+  useEffect(() => {
+    const marker = userMarkerRef.current;
+    const el = marker?.getElement();
+    const cone = el?.querySelector('.user-heading-cone') as HTMLElement | null;
+    if (!cone || effectiveHeading == null || !Number.isFinite(effectiveHeading)) return;
+
+    const targetDeg = ((isHeadingUpActive ? rawBearing : effectiveHeading) % 360 + 360) % 360;
+    const prev = smoothConeRef.current;
+    if (prev === null) {
+      smoothConeRef.current = targetDeg;
+    } else {
+      const prevMod = ((prev % 360) + 360) % 360;
+      let delta = targetDeg - prevMod;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+      smoothConeRef.current = prev + delta;
+    }
+    cone.style.transform = `rotate(${Math.round(smoothConeRef.current)}deg)`;
+  }, [effectiveHeading, isHeadingUpActive, rawBearing, hasHeadingCone, userLocation?.lat, userLocation?.lng]);
 
   // Scale rotated Leaflet canvas minimally to hide corners cleanly at any heading
   const rotationScale = useMemo(() => {
@@ -1714,7 +1737,7 @@ export const MapView: React.FC<MapViewProps> = ({
       {!isKeyboardOpen && !isNavigating && (
         <div
           className={`absolute ${
-            isDirectionsMode && !isNavigating ? 'bottom-56' : 'bottom-24'
+            isDirectionsMode && !isNavigating ? 'bottom-56' : 'bottom-6'
           } right-3 z-20 flex flex-col gap-2.5 items-center transition-all`}
         >
           {/* 3-Stage Google-Maps-Style Location & Compass Follow Button */}
@@ -1768,7 +1791,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
       {/* Optional Meeting Point Card */}
       {hasActiveTrip && meetingPointSuggestion && (
-        <div className="absolute bottom-28 left-3 right-16 sm:right-4 z-20 max-w-lg mx-auto bg-slate-900/95 backdrop-blur-md border-2 border-emerald-500/60 rounded-2xl p-3.5 shadow-2xl text-slate-100">
+        <div className="absolute bottom-6 left-3 right-16 sm:right-4 z-20 max-w-lg mx-auto bg-slate-900/95 backdrop-blur-md border-2 border-emerald-500/60 rounded-2xl p-3.5 shadow-2xl text-slate-100">
           <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[11px] font-bold border border-emerald-500/40">
             Optional Meeting Point (+{meetingPointSuggestion.avgDetourMins}m avg detour)
           </span>
@@ -1837,115 +1860,6 @@ export const MapView: React.FC<MapViewProps> = ({
           onStartNavigation={handleToggleNavigation}
           onFocusStep={(lat, lng) => setRecenterTarget({ lat, lng, seq: Date.now() })}
         />
-      )}
-
-      {/* Alternate Routes Switcher & Bottom Navigation Bar */}
-      {!isKeyboardOpen && !isDirectionsMode && !isNavigating && (
-        <div className="absolute bottom-3 left-3 right-3 z-20 max-w-xl mx-auto space-y-1.5">
-          {/* Alternate Routes & Avoid Tolls Chips (when route active outside directions preview) */}
-          {allRoutes.length > 0 && !isNavigating && !isDirectionsMode && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1">
-              {allRoutes.map((rt, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => setSelectedRouteIdx(idx)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shadow transition-all ${
-                    idx === selectedRouteIdx
-                      ? 'bg-indigo-600 text-white border-indigo-400'
-                      : 'bg-slate-900/90 text-slate-300 border-slate-700 hover:bg-slate-800'
-                  }`}
-                >
-                  {rt.label}: {formatDurationHrMin(rt.durationMins, true)} ({rt.distanceKm} km)
-                </button>
-              ))}
-              {travelMode === 'driving' && (
-                <button
-                  type="button"
-                  onClick={() => setAvoidTolls((v) => !v)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shadow transition-all ${
-                    avoidTolls
-                      ? 'bg-amber-600 text-white border-amber-400'
-                      : 'bg-slate-900/90 text-slate-300 border-slate-700 hover:bg-slate-800'
-                  }`}
-                >
-                  {avoidTolls ? 'Tolls Avoided' : 'Avoid Tolls'}
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Turn-by-Turn Navigation Control Card */}
-          <div className="bg-slate-900/95 backdrop-blur-md border border-slate-800 rounded-2xl p-2.5 shadow-2xl flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <button
-                onClick={handleToggleNavigation}
-                disabled={!activeDestinationName}
-                className={`px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg shrink-0 ${
-                  isNavigating
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30'
-                    : activeDestinationName
-                      ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30'
-                      : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                }`}
-              >
-                <Navigation className={`w-4 h-4 ${isNavigating ? 'animate-spin' : ''}`} />
-                <span>{isNavigating ? 'Exit' : 'Start Nav'}</span>
-              </button>
-
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-white truncate flex items-center gap-1">
-                  {activeDestinationName || 'Search a place'}
-                  {isLoadingRoute && <Loader2 className="w-3 h-3 animate-spin text-indigo-400 inline shrink-0" />}
-                </p>
-                {routeDurationMins !== null && routeDistanceKm !== null ? (
-                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-blue-600/30 text-blue-300 text-[10px] font-bold border border-blue-400/40 truncate max-w-full">
-                    {formatDurationHrMin(routeDurationMins)} • {routeDistanceKm} km
-                    {activeRoute?.isTransit ? ` • ${activeRoute.label}` : ''}
-                  </span>
-                ) : (
-                  <span className="text-[10px] text-slate-400 block truncate">
-                    Tap directions icon to plan route
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {searchedLocation && (
-                <button
-                  type="button"
-                  onClick={() => setStreetViewTarget(searchedLocation)}
-                  className="p-2.5 rounded-xl bg-slate-800 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-slate-700"
-                  title="View Street Photos"
-                >
-                  <Camera className="w-4 h-4" />
-                </button>
-              )}
-              {hasActiveTrip && (
-                <button
-                  onClick={() => setShowAlongRouteDrawer(!showAlongRouteDrawer)}
-                  className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-indigo-300 flex items-center gap-1"
-                >
-                  <span className="hidden sm:inline">Places</span>
-                  <MapPin className="w-3.5 h-3.5 sm:hidden" />
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                onClick={() => setVoiceEnabled(!voiceEnabled)}
-                className={`p-2.5 rounded-xl border text-xs ${
-                  voiceEnabled
-                    ? 'bg-slate-800 text-emerald-400 border-slate-700'
-                    : 'bg-slate-800 text-slate-500 border-slate-800'
-                }`}
-                title="Voice Navigation Prompts"
-              >
-                {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-        </div>
       )}
 
       {/* Main Full-Height Interactive Leaflet Map Component */}
@@ -2162,11 +2076,12 @@ export const MapView: React.FC<MapViewProps> = ({
             </Marker>
           )}
 
-          {/* Current User Location Marker with Rotating Directional Cone */}
+          {/* Current User Location Marker with Smooth In-Place Rotating Flashlight Cone */}
           {userLocation && (
             <Marker
+              ref={userMarkerRef}
               position={[userLocation.lat, userLocation.lng]}
-              icon={createUserIcon('You', currentUser?.avatar, isHeadingUpActive ? rawBearing : effectiveHeading)}
+              icon={currentUserMarkerIcon}
             >
               <Popup>
                 <div className="p-1 text-slate-900 font-sans space-y-0.5">

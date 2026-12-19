@@ -173,22 +173,118 @@ export function watchAccurateLocation(onFix: (fix: GeoFix) => void): () => void 
 }
 
 export function watchCompassHeading(onHeading: (deg: number) => void): () => void {
-  const handler = (event: any) => {
-    let compass: number | null = null;
-    if (typeof event.webkitCompassHeading === 'number') {
-      compass = event.webkitCompassHeading;
-    } else if (typeof event.alpha === 'number') {
-      compass = (360 - event.alpha) % 360;
+  let hasAbsoluteSensor = false;
+  let smoothSin: number | null = null;
+  let smoothCos: number | null = null;
+  let lastEmitTs = 0;
+  let lastEmittedDeg: number | null = null;
+
+  const degToRad = Math.PI / 180;
+  const radToDeg = 180 / Math.PI;
+
+  const computeHeadingFromEvent = (event: any): number | null => {
+    // iOS Safari native compass heading (0 = North, clockwise)
+    if (typeof event.webkitCompassHeading === 'number' && Number.isFinite(event.webkitCompassHeading)) {
+      return ((event.webkitCompassHeading % 360) + 360) % 360;
     }
-    if (compass !== null && Number.isFinite(compass)) {
-      onHeading(Math.round(compass));
+
+    if (typeof event.alpha !== 'number' || !Number.isFinite(event.alpha)) {
+      return null;
+    }
+
+    const screenAngle =
+      typeof screen !== 'undefined' && screen.orientation && Number.isFinite(screen.orientation.angle)
+        ? screen.orientation.angle
+        : 0;
+
+    let heading: number;
+    if (
+      typeof event.beta === 'number' &&
+      Number.isFinite(event.beta) &&
+      typeof event.gamma === 'number' &&
+      Number.isFinite(event.gamma)
+    ) {
+      // W3C tilt-compensated compass heading from Z-X'-Y'' rotation matrix
+      const z = event.alpha * degToRad;
+      const x = event.beta * degToRad;
+      const y = event.gamma * degToRad;
+
+      const cX = Math.cos(x);
+      const cY = Math.cos(y);
+      const cZ = Math.cos(z);
+      const sX = Math.sin(x);
+      const sY = Math.sin(y);
+      const sZ = Math.sin(z);
+
+      const vx = -cZ * sY - sZ * sX * cY;
+      const vy = -sZ * sY + cZ * sX * cY;
+
+      let compassRad = Math.atan(vx / vy);
+      if (vy < 0) compassRad += Math.PI;
+      else if (vx < 0) compassRad += 2 * Math.PI;
+
+      heading = (compassRad * radToDeg + screenAngle) % 360;
+    } else {
+      heading = (360 - event.alpha + screenAngle) % 360;
+    }
+
+    return ((heading % 360) + 360) % 360;
+  };
+
+  const emitHeading = (rawDeg: number) => {
+    const rad = rawDeg * degToRad;
+    if (smoothSin === null || smoothCos === null) {
+      smoothSin = Math.sin(rad);
+      smoothCos = Math.cos(rad);
+    } else {
+      smoothSin = smoothSin * 0.82 + Math.sin(rad) * 0.18;
+      smoothCos = smoothCos * 0.82 + Math.cos(rad) * 0.18;
+    }
+
+    const filteredDeg = ((Math.atan2(smoothSin, smoothCos) * radToDeg) % 360 + 360) % 360;
+    const rounded = Math.round(filteredDeg);
+    const now = Date.now();
+
+    if (lastEmittedDeg === null) {
+      lastEmittedDeg = rounded;
+      lastEmitTs = now;
+      onHeading(rounded);
+      return;
+    }
+
+    if (now - lastEmitTs < 120) return;
+
+    const rawDiff = Math.abs(rounded - lastEmittedDeg);
+    const shortestDiff = rawDiff > 180 ? 360 - rawDiff : rawDiff;
+    if (shortestDiff < 4) return;
+
+    lastEmittedDeg = rounded;
+    lastEmitTs = now;
+    onHeading(rounded);
+  };
+
+  const onAbsolute = (event: any) => {
+    hasAbsoluteSensor = true;
+    const h = computeHeadingFromEvent(event);
+    if (h !== null && Number.isFinite(h)) {
+      emitHeading(h);
     }
   };
 
-  window.addEventListener('deviceorientationabsolute', handler as EventListener, true);
-  window.addEventListener('deviceorientation', handler as EventListener, true);
+  const onStandard = (event: any) => {
+    // Ignore non-absolute/relative gyroscope events to prevent competing jumps
+    if (hasAbsoluteSensor) return;
+    if (typeof event.webkitCompassHeading !== 'number' && event.absolute !== true) return;
+    const h = computeHeadingFromEvent(event);
+    if (h !== null && Number.isFinite(h)) {
+      emitHeading(h);
+    }
+  };
+
+  window.addEventListener('deviceorientationabsolute', onAbsolute as EventListener, true);
+  window.addEventListener('deviceorientation', onStandard as EventListener, true);
   return () => {
-    window.removeEventListener('deviceorientationabsolute', handler as EventListener, true);
-    window.removeEventListener('deviceorientation', handler as EventListener, true);
+    window.removeEventListener('deviceorientationabsolute', onAbsolute as EventListener, true);
+    window.removeEventListener('deviceorientation', onStandard as EventListener, true);
   };
 }
