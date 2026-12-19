@@ -143,6 +143,7 @@ export function App() {
   } | null>(null);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [isMapDirectionsActive, setIsMapDirectionsActive] = useState(false);
+  const [isMapNavigating, setIsMapNavigating] = useState(false);
   const [showExitHint, setShowExitHint] = useState(false);
 
   const activeTabRef = useRef<TabType>(activeTab);
@@ -1702,13 +1703,15 @@ export function App() {
         />
       )}
 
-      {/* Desktop Top Tab Navigation */}
-      <NavigationTabs
-        variant="top"
-        activeTab={activeTab}
-        onChangeTab={setActiveTab}
-        unreadMessagesCount={messages.length}
-      />
+      {/* Desktop Top Tab Navigation (hidden during live Map navigation) */}
+      {!(activeTab === 'map' && isMapNavigating) && (
+        <NavigationTabs
+          variant="top"
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
+          unreadMessagesCount={messages.length}
+        />
+      )}
 
       {/* Live Group Member Activity Notification Toast */}
       {activeToast && (
@@ -1782,6 +1785,8 @@ export function App() {
           <MapView
             isVisible={activeTab === 'map'}
             onDirectionsModeChange={setIsMapDirectionsActive}
+            onNavigationModeChange={setIsMapNavigating}
+            onOpenChat={() => setActiveTab('chat')}
             userLocation={userLocation}
             userSpeed={userSpeed}
             userHeading={userHeading}
@@ -1906,8 +1911,8 @@ export function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Native Tab Bar (hidden when soft keyboard is open) */}
-      {!isKeyboardOpen && (
+      {/* Mobile Bottom Native Tab Bar (hidden when soft keyboard is open or during live Map navigation) */}
+      {!isKeyboardOpen && !(activeTab === 'map' && isMapNavigating) && (
         <NavigationTabs
           variant="bottom"
           activeTab={activeTab}

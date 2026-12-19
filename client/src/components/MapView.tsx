@@ -30,6 +30,7 @@ import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
 import { PlaceDetailSheet, RichPlace } from './PlaceDetailSheet';
 import { DirectionsPanel, RoutePoint, formatDurationHrMin } from './DirectionsPanel';
+import { ActiveNavigationHUD } from './ActiveNavigationHUD';
 import { getAccurateCurrentLocation, watchCompassHeading, formatCompassDirection } from '../utils/gps';
 import { geocodeSearch, reverseGeocode, GeocodeCandidate } from '../utils/geocode';
 import {
@@ -472,6 +473,8 @@ interface MapViewProps {
   meetingPointSuggestion?: MeetingPoint | null;
   isVisible?: boolean;
   onDirectionsModeChange?: (active: boolean) => void;
+  onNavigationModeChange?: (navigating: boolean) => void;
+  onOpenChat?: () => void;
   onSelectPlaceToNavigate?: (place: { lat: number; lng: number; name: string }) => void;
   onUpdateUserLocation?: (loc: { lat: number; lng: number }) => void;
   onAddStop?: (place: Place) => void;
@@ -494,6 +497,8 @@ export const MapView: React.FC<MapViewProps> = ({
   meetingPointSuggestion,
   isVisible = true,
   onDirectionsModeChange,
+  onNavigationModeChange,
+  onOpenChat,
   onSelectPlaceToNavigate,
   onUpdateUserLocation,
   onAddStop,
@@ -745,14 +750,19 @@ export const MapView: React.FC<MapViewProps> = ({
   const [isRerouting, setIsRerouting] = useState(false);
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
   const [distToNextStepM, setDistToNextStepM] = useState<number | null>(null);
+  const [overviewSeq, setOverviewSeq] = useState(0);
 
   const spokenStepKeysRef = useRef<Set<string>>(new Set());
   const lastRerouteAtRef = useRef<number>(0);
 
-  // Notify parent when Directions / live Navigation is active so Navbar hides cleanly
+  // Notify parent when Directions / live Navigation is active so Navbar & tabs hide cleanly
   useEffect(() => {
     onDirectionsModeChange?.(isDirectionsMode || isNavigating);
   }, [isDirectionsMode, isNavigating, onDirectionsModeChange]);
+
+  useEffect(() => {
+    onNavigationModeChange?.(isNavigating);
+  }, [isNavigating, onNavigationModeChange]);
 
   // Android back button stack: peel overlays, search, nearby, nav, directions, and route back to clean Explore map
   useBackHandler(isVisible && Boolean(streetViewTarget), () => setStreetViewTarget(null), 85);
@@ -1231,6 +1241,10 @@ export const MapView: React.FC<MapViewProps> = ({
     setIsNavigating(nextNavState);
     if (nextNavState) {
       setCurrentStepIdx(0);
+      setCompassFollow(true);
+      if (userLocation) {
+        setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
+      }
       spokenStepKeysRef.current.clear();
       const firstPrompt =
         activeRoute?.steps?.[0]?.instruction || `Head toward ${activeDestination.name.split(',')[0]}`;
@@ -1238,6 +1252,7 @@ export const MapView: React.FC<MapViewProps> = ({
     } else {
       setDistToNextStepM(null);
       setIsRerouting(false);
+      setCompassFollow(false);
       speakPrompt('Navigation ended.');
     }
   };
@@ -1371,14 +1386,6 @@ export const MapView: React.FC<MapViewProps> = ({
   };
 
   const currentNavStep = activeRoute?.steps?.[currentStepIdx] || activeRoute?.steps?.[0];
-  const renderStepManeuverIcon = (modifier?: string, type?: string) => {
-    if (type === 'roundabout' || type === 'rotary' || modifier === 'uturn') {
-      return <RotateCcw className="w-5 h-5" />;
-    }
-    if (modifier?.includes('left')) return <ArrowLeft className="w-5 h-5" />;
-    if (modifier?.includes('right')) return <ArrowRight className="w-5 h-5" />;
-    return <ArrowUp className="w-5 h-5 animate-bounce" />;
-  };
 
   // Build 2.5D extruded roof polygons from OSM building footprints
   const extrudedBuildings = useMemo(() => {
@@ -1398,36 +1405,42 @@ export const MapView: React.FC<MapViewProps> = ({
       className="relative w-full h-full overflow-hidden bg-slate-950"
       style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}
     >
-      {/* Live Turn-by-Turn Navigation HUD Banner */}
+      {/* Google-Maps-Style Live Turn-by-Turn Navigation HUD */}
       {isNavigating && activeDestination && (
-        <div className="absolute top-3 left-3 right-3 z-30 bg-indigo-950/95 backdrop-blur-md border border-indigo-500/80 rounded-2xl p-3 shadow-2xl text-white max-w-lg mx-auto flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-indigo-600 border border-indigo-400 flex items-center justify-center text-white shrink-0 shadow-lg">
-              {renderStepManeuverIcon(currentNavStep?.modifier, currentNavStep?.maneuverType)}
-            </div>
-            <div className="min-w-0">
-              <span className="text-[10px] font-extrabold uppercase text-indigo-300 tracking-wider block truncate">
-                {isRerouting
-                  ? 'OFF ROUTE • REROUTING...'
-                  : distToNextStepM != null
-                    ? `IN ${distToNextStepM}m • ${(currentNavStep?.instruction || 'HEAD STRAIGHT').toUpperCase()}`
-                    : (currentNavStep?.instruction || 'HEAD STRAIGHT').toUpperCase()}
-              </span>
-              <h4 className="text-xs sm:text-sm font-black text-white truncate">{activeDestination.name}</h4>
-              <p className="text-[10px] text-slate-300 truncate">
-                {userSpeed} km/h • {activeRoute?.isTransit ? activeRoute.transitSummary : 'Turn-by-Turn Active'}
-              </p>
-            </div>
-          </div>
-          <div className="text-right shrink-0">
-            <span className="text-sm font-black text-emerald-400 block">
-              {routeDurationMins ? `${routeDurationMins} min` : '---'}
-            </span>
-            <span className="text-[11px] font-mono text-indigo-200">
-              {routeDistanceKm ? `${routeDistanceKm} km` : '---'}
-            </span>
-          </div>
-        </div>
+        <ActiveNavigationHUD
+          isActive={isVisible}
+          destinationName={activeDestination.name}
+          currentStep={currentNavStep}
+          steps={activeRoute?.steps || []}
+          currentStepIdx={currentStepIdx}
+          distToNextStepM={distToNextStepM}
+          isRerouting={isRerouting}
+          userSpeed={userSpeed}
+          effectiveHeading={effectiveHeading}
+          compassFollow={compassFollow}
+          voiceEnabled={voiceEnabled}
+          routeDurationMins={routeDurationMins}
+          routeDistanceKm={routeDistanceKm}
+          routes={allRoutes}
+          selectedRouteIdx={selectedRouteIdx}
+          userLocation={userLocation}
+          onOpenChat={() => onOpenChat?.()}
+          onToggleCompass={() => setCompassFollow((v) => !v)}
+          onToggleVoice={() => setVoiceEnabled((v) => !v)}
+          onExitNavigation={handleToggleNavigation}
+          onSelectRouteIdx={setSelectedRouteIdx}
+          onAddStop={(pt) => {
+            setRouteStops((prev) => (prev.length >= 6 ? prev : [...prev, pt]));
+          }}
+          onFocusStep={(lat, lng) => {
+            setCompassFollow(false);
+            setRecenterTarget({ lat, lng, seq: Date.now() });
+          }}
+          onFitRouteOverview={() => {
+            setCompassFollow(false);
+            setOverviewSeq((s) => s + 1);
+          }}
+        />
       )}
 
       {/* Floating Search Bar + Nearby Shops Bar */}
@@ -1553,7 +1566,7 @@ export const MapView: React.FC<MapViewProps> = ({
       )}
 
       {/* Compass Bearing Pill + Right Floating Map Controls */}
-      {!isKeyboardOpen && (
+      {!isKeyboardOpen && !isNavigating && (
         <div
           className={`absolute ${
             isDirectionsMode && !isNavigating ? 'bottom-56' : 'bottom-24'
@@ -1679,7 +1692,7 @@ export const MapView: React.FC<MapViewProps> = ({
       )}
 
       {/* Alternate Routes Switcher & Bottom Navigation Bar */}
-      {!isKeyboardOpen && (!isDirectionsMode || isNavigating) && (
+      {!isKeyboardOpen && !isDirectionsMode && !isNavigating && (
         <div className="absolute bottom-3 left-3 right-3 z-20 max-w-xl mx-auto space-y-1.5">
           {/* Alternate Routes & Avoid Tolls Chips (when route active outside directions preview) */}
           {allRoutes.length > 0 && !isNavigating && !isDirectionsMode && (
@@ -1819,7 +1832,7 @@ export const MapView: React.FC<MapViewProps> = ({
               isDirectionsMode={isDirectionsMode}
               routeKey={
                 activeDestination
-                  ? `${effectiveOrigin?.lat ?? ''},${effectiveOrigin?.lng ?? ''},${activeDestination.lat},${activeDestination.lng},${travelMode},${avoidTolls},${stops.length},${routeStopsKey},${isDirectionsMode}`
+                  ? `${effectiveOrigin?.lat ?? ''},${effectiveOrigin?.lng ?? ''},${activeDestination.lat},${activeDestination.lng},${travelMode},${avoidTolls},${stops.length},${routeStopsKey},${isDirectionsMode},${overviewSeq}`
                   : ''
               }
             />

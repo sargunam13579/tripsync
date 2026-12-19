@@ -439,9 +439,8 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
 
             {showModeDropdown && (
               <div className="absolute top-12 right-0 flex flex-col gap-2 pt-1.5 items-center">
-                {MODE_TABS.map((tab) => {
+                {MODE_TABS.filter((tab) => tab.id !== travelMode).map((tab) => {
                   const Icon = tab.icon;
-                  const isSelected = travelMode === tab.id;
                   return (
                     <button
                       key={tab.id}
@@ -450,11 +449,7 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
                         onChangeTravelMode(tab.id);
                         setShowModeDropdown(false);
                       }}
-                      className={`w-10 h-10 rounded-full flex items-center justify-center shadow-xl border transition-all active:scale-95 ${
-                        isSelected
-                          ? 'bg-blue-600 border-blue-300 text-white'
-                          : 'bg-slate-900/95 border-slate-700 text-slate-200 hover:bg-slate-800'
-                      }`}
+                      className="w-10 h-10 rounded-full flex items-center justify-center shadow-xl border bg-slate-900/95 border-slate-700 text-slate-200 hover:bg-slate-800 transition-all active:scale-95"
                       title={tab.label}
                       aria-label={tab.label}
                     >
