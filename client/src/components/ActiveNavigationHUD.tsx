@@ -240,7 +240,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
     );
   };
 
-  const needleDeg = -Math.round(mapBearing);
+  const needleDeg = compassFollow ? -Math.round(mapBearing) : 0;
 
   return (
     <>

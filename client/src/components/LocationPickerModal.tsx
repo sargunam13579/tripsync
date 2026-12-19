@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import * as maplibregl from 'maplibre-gl';
+import { MapContainer, TileLayer, Marker, useMap, useMapEvents } from 'react-leaflet';
+import L from 'leaflet';
 import { Check, LocateFixed, MapPin, Search, Loader2, X, Mic, MicOff } from 'lucide-react';
 import { geocodeSearch, reverseGeocode, GeocodeCandidate } from '../utils/geocode';
 import { getAccurateCurrentLocation } from '../utils/gps';
 import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
-import { getFallbackRasterStyle, getVectorMapStyle } from '../utils/vectorStyles';
 
 interface LocationPickerModalProps {
   isOpen: boolean;
@@ -14,16 +14,59 @@ interface LocationPickerModalProps {
   onClose: () => void;
 }
 
-function makePickerPinEl(): HTMLDivElement {
-  const el = document.createElement('div');
-  el.style.width = '36px';
-  el.style.height = '36px';
-  el.style.display = 'flex';
-  el.style.alignItems = 'center';
-  el.style.justifyContent = 'center';
-  el.innerHTML =
-    '<div style="background:#6366f1;width:30px;height:30px;border-radius:50%;border:3px solid #ffffff;box-shadow:0 4px 12px rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;color:#ffffff;font-size:15px;">📍</div>';
-  return el;
+const pickerPinIcon = L.divIcon({
+  className: 'picker-pin-icon',
+  html: `
+    <div style="width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;">
+      <div style="background: #6366f1; width: 28px; height: 28px; border-radius: 50%; border: 3px solid white; box-shadow: 0 4px 12px rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; color: white; font-size: 14px;">📍</div>
+    </div>
+  `,
+  iconSize: [36, 36],
+  iconAnchor: [18, 18]
+});
+
+function PickerMapController({
+  center,
+  flySeq,
+  onPick,
+  onUserInteract
+}: {
+  center: { lat: number; lng: number };
+  flySeq: number;
+  onPick: (lat: number, lng: number) => void;
+  onUserInteract: () => void;
+}) {
+  const map = useMap();
+  const lastFlySeqRef = useRef(flySeq);
+
+  useEffect(() => {
+    map.invalidateSize({ animate: false });
+    const timer = setTimeout(() => map.invalidateSize({ animate: false }), 150);
+    return () => clearTimeout(timer);
+  }, [map]);
+
+  // Only fly/zoom when explicitly triggered (search pick or Use GPS click)
+  useEffect(() => {
+    if (flySeq !== lastFlySeqRef.current) {
+      lastFlySeqRef.current = flySeq;
+      map.invalidateSize({ animate: false });
+      map.flyTo([center.lat, center.lng], Math.max(map.getZoom(), 14), { duration: 0.45 });
+    }
+  }, [flySeq, center.lat, center.lng, map]);
+
+  useMapEvents({
+    click(e) {
+      onPick(e.latlng.lat, e.latlng.lng);
+    },
+    dragstart() {
+      onUserInteract();
+    },
+    zoomstart() {
+      onUserInteract();
+    }
+  });
+
+  return null;
 }
 
 export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
@@ -41,17 +84,11 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   const [searchText, setSearchText] = useState('');
   const [results, setResults] = useState<GeocodeCandidate[]>([]);
   const [isListeningVoice, setIsListeningVoice] = useState(false);
-
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<maplibregl.Map | null>(null);
-  const markerRef = useRef<maplibregl.Marker | null>(null);
-  const lastFlySeqRef = useRef(0);
   const initializedTitleRef = useRef<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestReqIdRef = useRef(0);
   const voiceStopRef = useRef<(() => void) | null>(null);
   const userInteractSeqRef = useRef(0);
-  const mapTapRef = useRef<(lat: number, lng: number, hintName?: string) => void>(() => {});
 
   useEffect(() => {
     return () => {
@@ -60,102 +97,6 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
       voiceStopRef.current = null;
     };
   }, []);
-
-  const handleMapTap = async (lat: number, lng: number, shouldFly = false, hintName?: string) => {
-    setPin({ lat, lng });
-    if (shouldFly) setFlySeq((s) => s + 1);
-    setResults([]);
-    setIsResolving(true);
-    try {
-      const addr = await reverseGeocode(lat, lng);
-      setLabel(hintName && !addr.toLowerCase().includes(hintName.toLowerCase()) ? `${hintName}, ${addr}` : addr);
-    } finally {
-      setIsResolving(false);
-    }
-  };
-  mapTapRef.current = (lat, lng, hintName) => {
-    void handleMapTap(lat, lng, false, hintName);
-  };
-
-  // Initialize MapLibre GL vector map when opened
-  useEffect(() => {
-    if (!isOpen || !mapContainerRef.current || mapRef.current) return;
-
-    const startCenter = initialLocation || { lat: 11.1271, lng: 78.6569 };
-    const map = new maplibregl.Map({
-      container: mapContainerRef.current,
-      style: getFallbackRasterStyle('standard'),
-      center: [startCenter.lng, startCenter.lat],
-      zoom: initialLocation ? 14 : 7,
-      minZoom: 3,
-      maxZoom: 20,
-      attributionControl: false
-    });
-    mapRef.current = map;
-
-    const marker = new maplibregl.Marker({ element: makePickerPinEl(), anchor: 'center' })
-      .setLngLat([startCenter.lng, startCenter.lat])
-      .addTo(map);
-    markerRef.current = marker;
-
-    map.on('dragstart', () => {
-      userInteractSeqRef.current += 1;
-    });
-    map.on('zoomstart', () => {
-      userInteractSeqRef.current += 1;
-    });
-
-    map.on('click', (e) => {
-      let hintName: string | undefined;
-      try {
-        const feats = map.queryRenderedFeatures(e.point);
-        for (const f of feats) {
-          const props = (f.properties || {}) as Record<string, any>;
-          const candidate = props['name:en'] || props['name:latin'] || props.name;
-          if (typeof candidate === 'string' && candidate.trim().length > 1) {
-            hintName = candidate.trim();
-            break;
-          }
-        }
-      } catch {}
-      mapTapRef.current(e.lngLat.lat, e.lngLat.lng, hintName);
-    });
-
-    let cancelled = false;
-    getVectorMapStyle('standard').then((styleSpec) => {
-      if (cancelled || !mapRef.current) return;
-      if (styleSpec.sources && 'carto-voyager-raster' in styleSpec.sources) return;
-      map.setStyle(styleSpec);
-    });
-
-    const t = setTimeout(() => map.resize(), 150);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-      marker.remove();
-      markerRef.current = null;
-      map.remove();
-      mapRef.current = null;
-    };
-  }, [isOpen]);
-
-  // Move marker cleanly when pin changes
-  useEffect(() => {
-    markerRef.current?.setLngLat([pin.lng, pin.lat]);
-  }, [pin.lat, pin.lng]);
-
-  // Only fly/zoom when explicitly triggered (search pick or Use GPS click)
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || flySeq === lastFlySeqRef.current) return;
-    lastFlySeqRef.current = flySeq;
-    map.flyTo({
-      center: [pin.lng, pin.lat],
-      zoom: Math.max(map.getZoom(), 14.5),
-      duration: 450
-    });
-  }, [flySeq, pin.lat, pin.lng]);
 
   const runDebouncedSearch = (v: string) => {
     setSearchText(v);
@@ -221,6 +162,19 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   }, [isOpen, title]);
 
   if (!isOpen) return null;
+
+  const handleMapTap = async (lat: number, lng: number, shouldFly = false) => {
+    setPin({ lat, lng });
+    if (shouldFly) setFlySeq((s) => s + 1);
+    setResults([]);
+    setIsResolving(true);
+    try {
+      const addr = await reverseGeocode(lat, lng);
+      setLabel(addr);
+    } finally {
+      setIsResolving(false);
+    }
+  };
 
   const handleSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -340,9 +294,31 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
           </div>
         )}
 
-        {/* GPU Vector Map Container (MapLibre GL) */}
+        {/* Interactive Map Container */}
         <div className="w-full h-[320px] sm:h-[380px] rounded-xl overflow-hidden border border-slate-700 relative">
-          <div ref={mapContainerRef} className="w-full h-full z-10" />
+          <MapContainer
+            center={[pin.lat, pin.lng]}
+            zoom={initialLocation ? 14 : 7}
+            zoomSnap={0}
+            zoomDelta={0.5}
+            bounceAtZoomLimits={false}
+            minZoom={3}
+            maxZoom={20}
+            className="w-full h-full z-10"
+            zoomControl={false}
+            attributionControl={false}
+          >
+            <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" maxNativeZoom={19} maxZoom={20} />
+            <PickerMapController
+              center={pin}
+              flySeq={flySeq}
+              onPick={(lat, lng) => handleMapTap(lat, lng, false)}
+              onUserInteract={() => {
+                userInteractSeqRef.current += 1;
+              }}
+            />
+            <Marker position={[pin.lat, pin.lng]} icon={pickerPinIcon} />
+          </MapContainer>
         </div>
 
         {/* Selected Location Preview */}
@@ -359,23 +335,24 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
         </div>
 
         {/* Page Actions */}
-        <div className="flex items-center gap-2 pt-1">
+        <div className="flex items-center gap-3 pt-1">
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+            className="px-5 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-semibold"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={() => {
-              onConfirm({ name: label, lat: pin.lat, lng: pin.lng });
-              onClose();
+              const cleanLabel =
+                label.startsWith('Tap ') ? `${pin.lat.toFixed(4)}, ${pin.lng.toFixed(4)}` : label;
+              onConfirm({ name: cleanLabel, lat: pin.lat, lng: pin.lng });
             }}
-            className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-lg"
+            className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-sm font-extrabold flex items-center justify-center gap-1.5 shadow-lg"
           >
-            <Check className="w-4 h-4" /> Confirm Location
+            <Check className="w-4 h-4" /> Confirm Pin Location
           </button>
         </div>
       </div>
