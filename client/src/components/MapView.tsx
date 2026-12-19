@@ -22,10 +22,6 @@ import {
   ArrowLeft,
   ArrowRight,
   RotateCcw,
-  Activity,
-  Box,
-  Download,
-  Store,
   Camera,
   Compass,
   Info,
@@ -1416,11 +1412,11 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
-      {/* Left Vertical Stack: Travel Modes + Traffic/3D/Shops/Offline Map Toggles */}
+      {/* Left Vertical Stack: Travel Modes */}
       {!isKeyboardOpen && (
         <div
           className={`absolute ${
-            isNavigating ? 'top-24' : showNearbyBar ? 'top-[106px] md:top-[64px]' : 'top-[64px] md:top-3'
+            isNavigating ? 'top-24' : 'top-[64px] md:top-3'
           } left-3 z-20 flex flex-col gap-2 transition-all`}
         >
           {/* Travel Mode Selector */}
@@ -1444,61 +1440,6 @@ export const MapView: React.FC<MapViewProps> = ({
                 </button>
               );
             })}
-          </div>
-
-          {/* Map Feature Layers Bar */}
-          <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-2xl p-1 shadow-2xl flex flex-col gap-1">
-            <button
-              type="button"
-              onClick={() => setShowTrafficLayer((v) => !v)}
-              className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${
-                showTrafficLayer ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:bg-slate-800'
-              }`}
-              title="Toggle Road Speeds & Signals Layer"
-            >
-              <Activity className="w-4 h-4" />
-              <span className="hidden md:inline">Traffic</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShow3DBuildings((v) => !v)}
-              className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${
-                show3DBuildings ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:bg-slate-800'
-              }`}
-              title="Toggle 3D Buildings"
-            >
-              <Box className="w-4 h-4" />
-              <span className="hidden md:inline">3D</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowNearbyBar((v) => !v);
-                if (showNearbyBar) {
-                  setSelectedNearbyCategory(null);
-                  setOsmPlaces([]);
-                }
-              }}
-              className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${
-                showNearbyBar ? 'bg-amber-600 text-white' : 'text-slate-400 hover:bg-slate-800'
-              }`}
-              title="Explore Real Nearby Shops, Petrol & Hospitals"
-            >
-              <Store className="w-4 h-4" />
-              <span className="hidden md:inline">Explore</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowOfflineModal(true)}
-              className="p-2 rounded-xl flex items-center gap-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 transition-all"
-              title="Download Offline Maps"
-            >
-              <Download className="w-4 h-4 text-emerald-400" />
-              <span className="hidden md:inline">Offline</span>
-            </button>
           </div>
         </div>
       )}
