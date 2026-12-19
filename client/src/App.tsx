@@ -29,10 +29,13 @@ import {
   AIResponse,
   AIChatMessage,
   GroupNotification,
-  TripHistoryItem
+  TripHistoryItem,
+  PitStopAlert,
+  PitStopType
 } from './types';
 import { api, getSocket } from './services/api';
-import { watchAccurateLocation } from './utils/gps';
+import { watchAccurateLocation, getAccurateCurrentLocation } from './utils/gps';
+import { getDistanceKm } from './utils/geo';
 import { dispatchBackAction, useBackHandler } from './utils/backNavigation';
 import { geocodeSearch } from './utils/geocode';
 import {
@@ -146,6 +149,21 @@ export function App() {
   const [isMapNavigating, setIsMapNavigating] = useState(false);
   const [showExitHint, setShowExitHint] = useState(false);
 
+  // Convoy Alert, Live Arrival Detection, Pit-Stop Alert & Map Focus state
+  const [convoyLimitKm, setConvoyLimitKm] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('tripsync_convoy_limit_km');
+      if (saved !== null && Number.isFinite(Number(saved))) return Number(saved);
+    } catch {}
+    return 1;
+  });
+  const [convoyAlert, setConvoyAlert] = useState<{ member: TripMember; distKm: number } | null>(null);
+  const [activePitStop, setActivePitStop] = useState<PitStopAlert | null>(null);
+  const [mapFocusTarget, setMapFocusTarget] = useState<{ lat: number; lng: number; seq: number } | null>(null);
+  const [mapStopRequest, setMapStopRequest] = useState<{ name: string; lat: number; lng: number; seq: number } | null>(null);
+  const convoyDismissedRef = useRef<Map<string, number>>(new Map());
+  const arrivedMembersRef = useRef<Set<string>>(new Set());
+
   const activeTabRef = useRef<TabType>(activeTab);
   activeTabRef.current = activeTab;
   const previousTabRef = useRef<TabType>(previousTab);
@@ -250,7 +268,10 @@ export function App() {
         left: `${cleanName} left the group trip`,
         online: `${cleanName} is now Online`,
         offline: `${cleanName} went Offline`,
-        missed_call: `${cleanName} missed call`
+        missed_call: `${cleanName} missed call`,
+        arrived: `🎉 ${cleanName} arrived at the destination`,
+        pitstop: `${cleanName} sent a pit-stop alert`,
+        convoy: `⚠️ ${cleanName} is separated from the group`
       };
       const entry: GroupNotification = {
         id: `notif-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -668,6 +689,25 @@ export function App() {
       setGroupMembers((prev) => prev.map((m) => (m.id === payload.userId ? { ...m, is_online: false } : m)));
     };
 
+    const onPitStopReceived = (alert: PitStopAlert) => {
+      setActivePitStop(alert);
+      const label =
+        alert.type === 'fuel'
+          ? '⛽ Low Fuel'
+          : alert.type === 'food'
+            ? '🍽️ Food Break'
+            : alert.type === 'breakdown'
+              ? '🔧 Breakdown'
+              : '🚻 Restroom';
+      if (alert.userId !== user.id) {
+        pushNotification('pitstop', alert.userName, `${label} — ${alert.userName} requested a stop`);
+      }
+    };
+
+    const onPitStopCleared = ({ alertId }: { alertId?: string }) => {
+      setActivePitStop((cur) => (!alertId || (cur && cur.id === alertId) ? null : cur));
+    };
+
     socket.on('connect', onConnect);
     socket.on('location-broadcast', onLocationBroadcast);
     socket.on('new-message', onNewMessage);
@@ -678,6 +718,8 @@ export function App() {
     socket.on('member-left', onMemberLeft);
     socket.on('member-online', onMemberOnline);
     socket.on('member-offline', onMemberOffline);
+    socket.on('pitstop-alert-received', onPitStopReceived);
+    socket.on('pitstop-alert-cleared', onPitStopCleared);
 
     // Stay online across ALL TripSync pages (Map, Group, AI, Split, Chat, Profile, SOS)
     const syncInterval = setInterval(() => {
@@ -721,8 +763,60 @@ export function App() {
       socket.off('member-left', onMemberLeft);
       socket.off('member-online', onMemberOnline);
       socket.off('member-offline', onMemberOffline);
+      socket.off('pitstop-alert-received', onPitStopReceived);
+      socket.off('pitstop-alert-cleared', onPitStopCleared);
     };
   }, [activeTrip?.id, user?.id, loadTripDetails, pushNotification]);
+
+  // Reset arrival tracking & active pit-stop when switching/ending trip
+  useEffect(() => {
+    arrivedMembersRef.current.clear();
+    setConvoyAlert(null);
+    setActivePitStop(null);
+  }, [activeTrip?.id]);
+
+  // Feature #1: Real-time Convoy Separation Alert monitor
+  useEffect(() => {
+    if (!activeTrip || !userLocation || convoyLimitKm <= 0) {
+      setConvoyAlert(null);
+      return;
+    }
+    const now = Date.now();
+    let worst: { member: TripMember; distKm: number } | null = null;
+    for (const m of groupMembers) {
+      if (m.id === user.id || m.lat == null || m.lng == null) continue;
+      if (m.is_online === false) continue;
+      const distKm = getDistanceKm(userLocation.lat, userLocation.lng, m.lat, m.lng);
+      if (distKm > convoyLimitKm) {
+        const dismissedAt = convoyDismissedRef.current.get(m.id) || 0;
+        if (now - dismissedAt < 60000) continue;
+        if (!worst || distKm > worst.distKm) {
+          worst = { member: m, distKm };
+        }
+      }
+    }
+    setConvoyAlert(worst);
+  }, [activeTrip?.id, convoyLimitKm, userLocation?.lat, userLocation?.lng, groupMembers, user.id]);
+
+  // Feature #2: Automatic Destination Arrival Detection (<= 150m)
+  useEffect(() => {
+    if (!activeTrip || activeTrip.dest_lat == null || activeTrip.dest_lng == null) return;
+    for (const m of groupMembers) {
+      if (arrivedMembersRef.current.has(m.id)) continue;
+      const lat = m.id === user.id && userLocation ? userLocation.lat : m.lat;
+      const lng = m.id === user.id && userLocation ? userLocation.lng : m.lng;
+      if (lat == null || lng == null) continue;
+      const distKm = getDistanceKm(lat, lng, activeTrip.dest_lat, activeTrip.dest_lng);
+      if (distKm <= 0.15) {
+        arrivedMembersRef.current.add(m.id);
+        pushNotification(
+          'arrived',
+          m.name,
+          `🎉 ${m.id === user.id ? 'You' : m.name} arrived at ${activeTrip.destination.split(',')[0]}!`
+        );
+      }
+    }
+  }, [activeTrip?.id, activeTrip?.dest_lat, activeTrip?.dest_lng, activeTrip?.destination, groupMembers, userLocation?.lat, userLocation?.lng, user.id, pushNotification]);
 
   const cleanupCall = useCallback(() => {
     try {
@@ -1690,6 +1784,80 @@ export function App() {
     }
   };
 
+  const handleChangeConvoyLimit = (km: number) => {
+    setConvoyLimitKm(km);
+    try {
+      localStorage.setItem('tripsync_convoy_limit_km', String(km));
+    } catch {}
+    if (km <= 0) setConvoyAlert(null);
+  };
+
+  const handleSendPitStop = async (type: PitStopType) => {
+    if (!activeTrip || !user) return;
+    let loc = userLocation;
+    if (!loc) {
+      try {
+        const fix = await getAccurateCurrentLocation();
+        loc = { lat: fix.lat, lng: fix.lng };
+        setUserLocation(loc);
+      } catch {
+        alert('Turn on GPS first to send a pit-stop alert with your location.');
+        return;
+      }
+    }
+    const label =
+      type === 'fuel'
+        ? '⛽ Low Fuel'
+        : type === 'food'
+          ? '🍽️ Food Break'
+          : type === 'breakdown'
+            ? '🔧 Breakdown'
+            : '🚻 Restroom';
+    const localAlert: PitStopAlert = {
+      id: `pit-${Date.now()}`,
+      tripId: activeTrip.id,
+      userId: user.id,
+      userName: user.name,
+      type,
+      lat: loc.lat,
+      lng: loc.lng,
+      timestamp: new Date().toISOString()
+    };
+    setActivePitStop(localAlert);
+    const socket = getSocket();
+    socket.emit('pitstop-alert', {
+      tripId: activeTrip.id,
+      userId: user.id,
+      userName: user.name,
+      type,
+      lat: loc.lat,
+      lng: loc.lng
+    });
+    pushNotification('pitstop', 'You', `Sent ${label} alert to group`);
+  };
+
+  const handleClearPitStop = () => {
+    if (activeTrip && activePitStop) {
+      getSocket().emit('pitstop-clear', { tripId: activeTrip.id, alertId: activePitStop.id });
+    }
+    setActivePitStop(null);
+  };
+
+  const handleLocateOnMap = (lat: number, lng: number) => {
+    setMapFocusTarget({ lat, lng, seq: Date.now() });
+    setActiveTab('map');
+  };
+
+  const handleRouteToPitStop = (alert: PitStopAlert) => {
+    setMapStopRequest({
+      name: `${alert.userName} (${alert.type})`,
+      lat: alert.lat,
+      lng: alert.lng,
+      seq: Date.now()
+    });
+    setActiveTab('map');
+  };
+
   return (
     <div
       className="h-full w-full overflow-hidden bg-slate-950 text-slate-100 font-sans flex flex-col"
@@ -1733,13 +1901,17 @@ export function App() {
               className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
                 activeToast.type === 'joined'
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                  : activeToast.type === 'left'
+                  : activeToast.type === 'left' || activeToast.type === 'convoy'
                     ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                    : activeToast.type === 'missed_call'
-                      ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                      : activeToast.type === 'online'
-                        ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                    : activeToast.type === 'arrived'
+                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50'
+                      : activeToast.type === 'pitstop'
+                        ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                        : activeToast.type === 'missed_call'
+                          ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                          : activeToast.type === 'online'
+                            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
               }`}
             >
               {activeToast.type}
@@ -1763,15 +1935,82 @@ export function App() {
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => {
-                setUserLocation({ lat: sosBanner.lat, lng: sosBanner.lng });
-                setActiveTab('map');
-              }}
+              onClick={() => handleLocateOnMap(sosBanner.lat, sosBanner.lng)}
               className="px-2.5 py-1 bg-white text-rose-700 rounded-lg font-extrabold"
             >
               Locate
             </button>
             <button onClick={() => setSosBanner(null)} className="px-2 py-1 bg-rose-800 rounded-lg">
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Live Group Convoy Separation Alert Banner */}
+      {activeTrip && convoyAlert && (
+        <div className="shrink-0 bg-amber-600 text-white px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 shadow-lg">
+          <span className="truncate">
+            ⚠️ Convoy Alert: {convoyAlert.member.name} is {convoyAlert.distKm.toFixed(1)} km away
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {convoyAlert.member.lat != null && convoyAlert.member.lng != null && (
+              <button
+                onClick={() => handleLocateOnMap(convoyAlert.member.lat!, convoyAlert.member.lng!)}
+                className="px-2.5 py-1 bg-white text-amber-800 rounded-lg font-extrabold"
+              >
+                Locate
+              </button>
+            )}
+            <button
+              onClick={() => handleStartCall(convoyAlert.member, 'voice')}
+              className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg font-extrabold"
+            >
+              Call
+            </button>
+            <button
+              onClick={() => {
+                convoyDismissedRef.current.set(convoyAlert.member.id, Date.now());
+                setConvoyAlert(null);
+              }}
+              className="px-2 py-1 bg-amber-800 rounded-lg"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Live Group Pit-Stop Alert Banner */}
+      {activeTrip && activePitStop && (
+        <div className="shrink-0 bg-indigo-700 text-white px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 shadow-lg">
+          <span className="truncate">
+            {activePitStop.type === 'fuel'
+              ? '⛽ Low Fuel'
+              : activePitStop.type === 'food'
+                ? '🍽️ Food Break'
+                : activePitStop.type === 'breakdown'
+                  ? '🔧 Breakdown'
+                  : '🚻 Restroom'}{' '}
+            — {activePitStop.userName}
+            {userLocation
+              ? ` (${getDistanceKm(userLocation.lat, userLocation.lng, activePitStop.lat, activePitStop.lng).toFixed(1)} km)`
+              : ''}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => handleRouteToPitStop(activePitStop)}
+              className="px-2.5 py-1 bg-amber-400 text-slate-950 rounded-lg font-extrabold"
+            >
+              Route
+            </button>
+            <button
+              onClick={() => handleLocateOnMap(activePitStop.lat, activePitStop.lng)}
+              className="px-2.5 py-1 bg-white text-indigo-800 rounded-lg font-extrabold"
+            >
+              Locate
+            </button>
+            <button onClick={handleClearPitStop} className="px-2 py-1 bg-indigo-900 rounded-lg">
               ✕
             </button>
           </div>
@@ -1816,6 +2055,10 @@ export function App() {
             places={places}
             stops={stops}
             meetingPointSuggestion={activeMeetingPoint}
+            activePitStop={activePitStop}
+            externalFocusTarget={mapFocusTarget}
+            externalStopRequest={mapStopRequest}
+            onSendPitStop={handleSendPitStop}
             onSelectPlaceToNavigate={() => {}}
             onUpdateUserLocation={(loc) => setUserLocation(loc)}
             onAddStop={handleAddStop}
@@ -1832,6 +2075,12 @@ export function App() {
             currentUserId={user.id}
             meetingPoints={meetingPoints.length > 0 ? meetingPoints : activeMeetingPoint ? [activeMeetingPoint] : []}
             userLocation={userLocation}
+            convoyLimitKm={convoyLimitKm}
+            onChangeConvoyLimit={handleChangeConvoyLimit}
+            activePitStop={activePitStop}
+            onSendPitStop={handleSendPitStop}
+            onClearPitStop={handleClearPitStop}
+            onLocateMember={(lat, lng) => handleLocateOnMap(lat, lng)}
             onCreateTrip={handleCreateTrip}
             onJoinTrip={handleJoinTrip}
             onScannedInvite={parseInviteFromUrl}

@@ -28,7 +28,7 @@ import { Camera } from '@capacitor/camera';
 import { Share } from '@capacitor/share';
 import QRCode from 'qrcode';
 import { Html5Qrcode } from 'html5-qrcode';
-import { Trip, TripMember, MeetingPoint, TripHistoryItem } from '../types';
+import { Trip, TripMember, MeetingPoint, TripHistoryItem, PitStopAlert, PitStopType } from '../types';
 import { getDistanceKm } from '../utils/geo';
 import { LocationPickerModal } from './LocationPickerModal';
 import { LocationSearchField } from './LocationSearchField';
@@ -42,6 +42,12 @@ interface GroupDashboardProps {
   currentUserId?: string;
   meetingPoints: MeetingPoint[];
   userLocation?: { lat: number; lng: number } | null;
+  convoyLimitKm?: number;
+  onChangeConvoyLimit?: (km: number) => void;
+  activePitStop?: PitStopAlert | null;
+  onSendPitStop?: (type: PitStopType) => void;
+  onClearPitStop?: () => void;
+  onLocateMember?: (lat: number, lng: number, name?: string) => void;
   onCreateTrip: (data: any) => void;
   onJoinTrip: (code: string) => void;
   onScannedInvite?: (rawText: string) => void;
@@ -67,6 +73,12 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   currentUserId,
   meetingPoints,
   userLocation,
+  convoyLimitKm = 1,
+  onChangeConvoyLimit,
+  activePitStop,
+  onSendPitStop,
+  onClearPitStop,
+  onLocateMember,
   onCreateTrip,
   onJoinTrip,
   onScannedInvite,
@@ -733,6 +745,156 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Convoy Separation Guard & One-Tap Pit-Stop Bar */}
+            {(onChangeConvoyLimit || onSendPitStop) && (
+              <div className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-3.5 space-y-3">
+                {onChangeConvoyLimit && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-200">Convoy Split Alert</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {[
+                        { val: 0, label: 'Off' },
+                        { val: 0.5, label: '0.5 km' },
+                        { val: 1, label: '1 km' },
+                        { val: 2, label: '2 km' },
+                        { val: 5, label: '5 km' }
+                      ].map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => onChangeConvoyLimit(opt.val)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                            convoyLimitKm === opt.val
+                              ? 'bg-amber-600 border-amber-400 text-white'
+                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {onSendPitStop && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-200">One-Tap Pit-Stop Alert</span>
+                      {activePitStop && onClearPitStop && (
+                        <button
+                          type="button"
+                          onClick={onClearPitStop}
+                          className="text-[11px] font-semibold text-rose-400 hover:text-rose-300"
+                        >
+                          Clear Active Alert
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {[
+                        { type: 'fuel' as PitStopType, emoji: '⛽', label: 'Low Fuel' },
+                        { type: 'food' as PitStopType, emoji: '🍽️', label: 'Food Break' },
+                        { type: 'breakdown' as PitStopType, emoji: '🔧', label: 'Breakdown' },
+                        { type: 'restroom' as PitStopType, emoji: '🚻', label: 'Restroom' }
+                      ].map((btn) => (
+                        <button
+                          key={btn.type}
+                          type="button"
+                          onClick={() => onSendPitStop(btn.type)}
+                          className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-amber-600/25 border border-slate-700 hover:border-amber-500/60 text-xs font-bold text-slate-100 flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <span>{btn.emoji}</span>
+                          <span>{btn.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Live Group ETA Leaderboard to Destination */}
+            {activeTrip.dest_lat != null && activeTrip.dest_lng != null && members.length > 0 && (
+              <div className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-3.5 space-y-2.5">
+                <h4 className="text-xs font-bold text-slate-200 flex items-center justify-between">
+                  <span>Live Group ETA Leaderboard</span>
+                  <span className="text-[10px] text-emerald-400 font-semibold truncate max-w-[160px]">
+                    → {activeTrip.destination}
+                  </span>
+                </h4>
+                <div className="space-y-1.5">
+                  {[...members]
+                    .map((m) => {
+                      const lat = m.id === currentUserId && userLocation ? userLocation.lat : m.lat;
+                      const lng = m.id === currentUserId && userLocation ? userLocation.lng : m.lng;
+                      const distKm =
+                        lat != null && lng != null
+                          ? getDistanceKm(lat, lng, activeTrip.dest_lat, activeTrip.dest_lng)
+                          : null;
+                      const arrived = distKm !== null && distKm <= 0.15;
+                      const speedKmh = m.speed && m.speed > 5 ? m.speed : 38;
+                      const etaMins =
+                        distKm !== null && !arrived ? Math.max(1, Math.round((distKm / speedKmh) * 60)) : null;
+                      return { member: m, lat, lng, distKm, arrived, etaMins };
+                    })
+                    .sort((a, b) => {
+                      if (a.arrived !== b.arrived) return a.arrived ? -1 : 1;
+                      if (a.distKm === null && b.distKm === null) return 0;
+                      if (a.distKm === null) return 1;
+                      if (b.distKm === null) return -1;
+                      return a.distKm - b.distKm;
+                    })
+                    .map((row, idx) => (
+                      <div
+                        key={row.member.id}
+                        className="flex items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-xl px-2.5 py-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-black text-indigo-400 w-5 text-center shrink-0">
+                            #{idx + 1}
+                          </span>
+                          <img
+                            src={row.member.avatar}
+                            alt={row.member.name}
+                            className="w-7 h-7 rounded-full object-cover bg-slate-700 shrink-0"
+                          />
+                          <span className="text-xs font-bold text-white truncate">
+                            {row.member.name}
+                            {row.member.id === currentUserId ? ' (You)' : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {row.arrived ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-extrabold">
+                              Arrived 🎉
+                            </span>
+                          ) : row.distKm !== null ? (
+                            <div className="text-right">
+                              <span className="text-[11px] font-bold text-emerald-400 block">
+                                {row.distKm.toFixed(1)} km
+                              </span>
+                              <span className="text-[10px] text-slate-400">~{row.etaMins} min</span>
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-slate-500">Waiting GPS</span>
+                          )}
+                          {onLocateMember && row.lat != null && row.lng != null && (
+                            <button
+                              type="button"
+                              onClick={() => onLocateMember(row.lat!, row.lng!, row.member.name)}
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-slate-700"
+                              title={`Locate ${row.member.name}`}
+                            >
+                              <MapPin className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
 
             {/* Group Members List */}
             <div>

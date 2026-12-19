@@ -14,8 +14,10 @@ import {
   Search,
   Volume2,
   VolumeX,
+  Wrench,
   X
 } from 'lucide-react';
+import { PitStopType } from '../types';
 import { NavigationStep } from '../utils/mapExtras';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
 import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
@@ -40,6 +42,8 @@ interface ActiveNavigationHUDProps {
   routes: DirectionsRouteOption[];
   selectedRouteIdx: number;
   userLocation?: { lat: number; lng: number } | null;
+  hasActiveTrip?: boolean;
+  onSendPitStop?: (type: PitStopType) => void;
   onOpenChat: () => void;
   onToggleCompass: () => void;
   onToggleVoice: () => void;
@@ -86,6 +90,8 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   routes,
   selectedRouteIdx,
   userLocation,
+  hasActiveTrip = false,
+  onSendPitStop,
   onOpenChat,
   onToggleCompass,
   onToggleVoice,
@@ -97,6 +103,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showOverviewDrawer, setShowOverviewDrawer] = useState(false);
+  const [showPitStopMenu, setShowPitStopMenu] = useState(false);
   const [showNavSearch, setShowNavSearch] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [searchResults, setSearchResults] = useState<GeocodeCandidate[]>([]);
@@ -117,6 +124,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
 
   // Unconditional Android back button handlers
   useBackHandler(isActive && showNavSearch, closeNavSearch, 89);
+  useBackHandler(isActive && showPitStopMenu, () => setShowPitStopMenu(false), 83);
   useBackHandler(isActive && showOverviewDrawer, () => setShowOverviewDrawer(false), 81);
 
   useEffect(() => {
@@ -315,6 +323,46 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
           {voiceEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5 text-slate-500" />}
         </button>
       </div>
+
+      {/* Bottom-Left One-Tap Group Pit-Stop Trigger (active trip only) */}
+      {hasActiveTrip && onSendPitStop && (
+        <div className="absolute left-3 bottom-[196px] z-30 flex flex-col items-start gap-2 pointer-events-auto">
+          {showPitStopMenu && (
+            <div className="bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-2xl p-2 shadow-2xl grid grid-cols-2 gap-1.5 w-48">
+              {[
+                { type: 'fuel' as PitStopType, emoji: '⛽', label: 'Low Fuel' },
+                { type: 'food' as PitStopType, emoji: '🍽️', label: 'Food Break' },
+                { type: 'breakdown' as PitStopType, emoji: '🔧', label: 'Breakdown' },
+                { type: 'restroom' as PitStopType, emoji: '🚻', label: 'Restroom' }
+              ].map((item) => (
+                <button
+                  key={item.type}
+                  type="button"
+                  onClick={() => {
+                    onSendPitStop(item.type);
+                    setShowPitStopMenu(false);
+                  }}
+                  className="px-2 py-2 rounded-xl bg-slate-800 hover:bg-amber-600 text-white text-[11px] font-bold flex items-center justify-center gap-1 transition-colors"
+                >
+                  <span>{item.emoji}</span>
+                  <span className="truncate">{item.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowPitStopMenu((v) => !v)}
+            className={`w-12 h-12 rounded-full bg-white hover:bg-amber-50 text-amber-600 shadow-2xl border flex items-center justify-center active:scale-95 transition-all ${
+              showPitStopMenu ? 'border-amber-500 ring-2 ring-amber-300/70' : 'border-slate-200'
+            }`}
+            title="Send Group Pit-Stop Alert"
+            aria-label="Send Group Pit-Stop Alert"
+          >
+            <Wrench className="w-5 h-5" />
+          </button>
+        </div>
+      )}
 
       {/* Bottom-Left Live Speedometer Circle */}
       <div className="absolute left-3 bottom-32 z-30 pointer-events-none">

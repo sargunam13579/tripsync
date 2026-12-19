@@ -164,9 +164,22 @@ export interface AIChatMessage {
   data?: any;
 }
 
+export type PitStopType = 'fuel' | 'food' | 'breakdown' | 'restroom';
+
+export interface PitStopAlert {
+  id: string;
+  tripId: string;
+  userId: string;
+  userName: string;
+  type: PitStopType;
+  lat: number;
+  lng: number;
+  timestamp: string;
+}
+
 export interface GroupNotification {
   id: string;
-  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call';
+  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call' | 'arrived' | 'pitstop' | 'convoy';
   userName: string;
   message: string;
   timestamp: string;

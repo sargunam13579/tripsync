@@ -10,6 +10,7 @@ import {
   Clock,
   Flag,
   Footprints,
+  Fuel,
   ListOrdered,
   Loader2,
   LocateFixed,
@@ -29,6 +30,8 @@ import { NavigationStep } from '../utils/mapExtras';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
 import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { useBackHandler } from '../utils/backNavigation';
+import { estimateFuelCost, getFuelPrefs, saveFuelPrefs, FuelPrefs } from '../utils/fuelEstimator';
+import { fetchPointWeather, RouteWeather } from '../utils/weather';
 
 export interface RoutePoint {
   id?: string;
@@ -138,6 +141,7 @@ interface DirectionsPanelProps {
   showTrafficLayer: boolean;
   avoidTolls: boolean;
   isActive?: boolean;
+  groupMemberCount?: number;
   searchHistory: { name: string; address: string; lat: number; lng: number }[];
   onClose: () => void;
   onChangeTravelMode: (mode: MapTravelMode) => void;
@@ -175,6 +179,7 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   showTrafficLayer,
   avoidTolls,
   isActive = true,
+  groupMemberCount = 1,
   searchHistory,
   onClose,
   onChangeTravelMode,
@@ -191,6 +196,10 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
 }) => {
   const [showSteps, setShowSteps] = useState(false);
   const [showModeDropdown, setShowModeDropdown] = useState(false);
+  const [showFuelCalc, setShowFuelCalc] = useState(false);
+  const [fuelPrefs, setFuelPrefs] = useState<FuelPrefs>(() => getFuelPrefs());
+  const [ridersCount, setRidersCount] = useState<number>(() => Math.max(1, groupMemberCount));
+  const [destWeather, setDestWeather] = useState<RouteWeather | null>(null);
   const [searchTarget, setSearchTarget] = useState<'origin' | 'destination' | 'add_stop' | null>(null);
   const [searchText, setSearchText] = useState('');
   const [searchResults, setSearchResults] = useState<GeocodeCandidate[]>([]);
@@ -216,6 +225,22 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   );
   useBackHandler(isActive && showModeDropdown, () => setShowModeDropdown(false), 87);
   useBackHandler(isActive && showSteps, () => setShowSteps(false), 80);
+  useBackHandler(isActive && showFuelCalc, () => setShowFuelCalc(false), 79);
+
+  useEffect(() => {
+    setRidersCount(Math.max(1, groupMemberCount));
+  }, [groupMemberCount]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDestWeather(null);
+    fetchPointWeather(destination.lat, destination.lng).then((w) => {
+      if (!cancelled) setDestWeather(w);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [destination.lat, destination.lng]);
 
   useEffect(() => {
     if (!showModeDropdown) return;
@@ -519,6 +544,110 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
               </button>
             </div>
           )}
+
+          {/* Live Destination Weather & Fuel Cost Estimator Pills */}
+          {(() => {
+            const fuelEst = activeRoute
+              ? estimateFuelCost(activeRoute.distanceKm, travelMode, fuelPrefs, ridersCount)
+              : null;
+            if (!destWeather && !fuelEst) return null;
+            const currentMileage =
+              travelMode === 'two_wheeler' ? fuelPrefs.bikeMileageKmL : fuelPrefs.carMileageKmL;
+            return (
+              <div className="mt-2 space-y-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {destWeather && (
+                    <div
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap flex items-center gap-1 shrink-0 ${
+                        destWeather.isRainAlert
+                          ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                          : 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+                      }`}
+                    >
+                      <span>{destWeather.emoji}</span>
+                      <span>{destWeather.tempC}°C</span>
+                      <span>{destWeather.isRainAlert ? `Rain Alert • ${destWeather.rainProbPct}%` : destWeather.label}</span>
+                    </div>
+                  )}
+
+                  {fuelEst && (
+                    <button
+                      type="button"
+                      onClick={() => setShowFuelCalc((v) => !v)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap flex items-center gap-1 shrink-0 transition-all ${
+                        showFuelCalc
+                          ? 'bg-emerald-600/30 border-emerald-400 text-emerald-200'
+                          : 'bg-slate-800/90 border-slate-700 text-emerald-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <Fuel className="w-3 h-3" />
+                      <span>Est. ₹{fuelEst.totalCost}</span>
+                      {ridersCount > 1 && <span className="text-slate-300">• ₹{fuelEst.perPersonCost}/head</span>}
+                    </button>
+                  )}
+                </div>
+
+                {showFuelCalc && fuelEst && (
+                  <div className="bg-slate-800/80 border border-slate-700/80 rounded-2xl p-2.5 space-y-2">
+                    <div className="grid grid-cols-3 gap-2">
+                      <label className="block">
+                        <span className="text-[10px] text-slate-400 font-semibold block mb-0.5">
+                          {travelMode === 'two_wheeler' ? 'Bike km/L' : 'Car km/L'}
+                        </span>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={currentMileage}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            const next: FuelPrefs =
+                              travelMode === 'two_wheeler'
+                                ? { ...fuelPrefs, bikeMileageKmL: val }
+                                : { ...fuelPrefs, carMileageKmL: val };
+                            setFuelPrefs(next);
+                            saveFuelPrefs(next);
+                          }}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-[10px] text-slate-400 font-semibold block mb-0.5">Fuel ₹/L</span>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={fuelPrefs.fuelPricePerL}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            const next: FuelPrefs = { ...fuelPrefs, fuelPricePerL: val };
+                            setFuelPrefs(next);
+                            saveFuelPrefs(next);
+                          }}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-[10px] text-slate-400 font-semibold block mb-0.5">People</span>
+                        <input
+                          type="number"
+                          min="1"
+                          max="50"
+                          value={ridersCount}
+                          onChange={(e) => setRidersCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                        />
+                      </label>
+                    </div>
+                    <p className="text-[11px] text-emerald-300 font-semibold flex items-center justify-between">
+                      <span>{fuelEst.litres} L needed • Total ₹{fuelEst.totalCost}</span>
+                      <span className="text-white">₹{fuelEst.perPersonCost}/person</span>
+                    </p>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Alternate Routes Switcher */}
           {routes.length > 1 && (

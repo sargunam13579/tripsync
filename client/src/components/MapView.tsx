@@ -20,7 +20,7 @@ import {
   Mic,
   MicOff
 } from 'lucide-react';
-import { Place, TripMember, TripStop, MeetingPoint, User } from '../types';
+import { Place, TripMember, TripStop, MeetingPoint, User, PitStopAlert, PitStopType } from '../types';
 import { DirectionModal, MapTravelMode } from './DirectionModal';
 import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
@@ -202,6 +202,21 @@ const createRouteStopIcon = (num: number) => {
     `,
     iconSize: [26, 26],
     iconAnchor: [13, 13]
+  });
+};
+
+const createPitStopIcon = (type: PitStopType) => {
+  const emoji = type === 'fuel' ? '⛽' : type === 'food' ? '🍽️' : type === 'breakdown' ? '🔧' : '🚻';
+  const bg = type === 'breakdown' ? '#e11d48' : '#d97706';
+  return L.divIcon({
+    className: 'pitstop-alert-marker',
+    html: `
+      <div style="background: ${bg}; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 3px solid white; box-shadow: 0 6px 18px rgba(0,0,0,0.6); font-size: 18px; animation: pulse 1.5s infinite;">
+        ${emoji}
+      </div>
+    `,
+    iconSize: [40, 40],
+    iconAnchor: [20, 20]
   });
 };
 
@@ -498,6 +513,10 @@ interface MapViewProps {
   places?: Place[];
   stops?: TripStop[];
   meetingPointSuggestion?: MeetingPoint | null;
+  activePitStop?: PitStopAlert | null;
+  externalFocusTarget?: { lat: number; lng: number; seq: number } | null;
+  externalStopRequest?: { name: string; lat: number; lng: number; seq: number } | null;
+  onSendPitStop?: (type: PitStopType) => void;
   isVisible?: boolean;
   onDirectionsModeChange?: (active: boolean) => void;
   onNavigationModeChange?: (navigating: boolean) => void;
@@ -522,6 +541,10 @@ export const MapView: React.FC<MapViewProps> = ({
   places = [],
   stops = [],
   meetingPointSuggestion,
+  activePitStop = null,
+  externalFocusTarget = null,
+  externalStopRequest = null,
+  onSendPitStop,
   isVisible = true,
   onDirectionsModeChange,
   onNavigationModeChange,
@@ -814,6 +837,40 @@ export const MapView: React.FC<MapViewProps> = ({
   useEffect(() => {
     onNavigationModeChange?.(isNavigating);
   }, [isNavigating, onNavigationModeChange]);
+
+  // Handle external Locate requests from Convoy Alert / Leaderboard / Pit-Stop banners
+  const lastExtFocusSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalFocusTarget || externalFocusTarget.seq === lastExtFocusSeqRef.current) return;
+    lastExtFocusSeqRef.current = externalFocusTarget.seq;
+    setCompassFollow(false);
+    setLocationMode('free');
+    setRecenterTarget({ lat: externalFocusTarget.lat, lng: externalFocusTarget.lng, seq: externalFocusTarget.seq });
+  }, [externalFocusTarget]);
+
+  // Handle external Pit-Stop Route / Add Stop requests
+  const lastExtStopSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalStopRequest || externalStopRequest.seq === lastExtStopSeqRef.current) return;
+    lastExtStopSeqRef.current = externalStopRequest.seq;
+    const pt: RoutePoint = {
+      id: `pit-${externalStopRequest.seq}`,
+      name: externalStopRequest.name,
+      lat: externalStopRequest.lat,
+      lng: externalStopRequest.lng
+    };
+    if (isDirectionsMode || isNavigating) {
+      setRouteStops((prev) => {
+        if (prev.length >= 6) return prev;
+        const exists = prev.some(
+          (s) => Math.abs(s.lat - pt.lat) < 0.0005 && Math.abs(s.lng - pt.lng) < 0.0005
+        );
+        return exists ? prev : [...prev, pt];
+      });
+    } else {
+      openDirectionsForPlace({ lat: pt.lat, lng: pt.lng, name: pt.name });
+    }
+  }, [externalStopRequest, isDirectionsMode, isNavigating]);
 
   // Android back button stack: peel overlays, search, nearby, nav, directions, and route back to clean Explore map
   useBackHandler(isVisible && Boolean(streetViewTarget), () => setStreetViewTarget(null), 85);
@@ -1571,6 +1628,8 @@ export const MapView: React.FC<MapViewProps> = ({
           routes={allRoutes}
           selectedRouteIdx={selectedRouteIdx}
           userLocation={userLocation}
+          hasActiveTrip={hasActiveTrip}
+          onSendPitStop={onSendPitStop}
           onOpenChat={() => onOpenChat?.()}
           onToggleCompass={() => setCompassFollow((v) => !v)}
           onToggleVoice={() => setVoiceEnabled((v) => !v)}
@@ -1820,6 +1879,7 @@ export const MapView: React.FC<MapViewProps> = ({
       {isDirectionsMode && !isNavigating && activeDestination && (
         <DirectionsPanel
           isActive={isVisible}
+          groupMemberCount={Math.max(1, groupMembers.length)}
           origin={routeOrigin}
           destination={activeDestination}
           stops={routeStops}
@@ -2170,6 +2230,42 @@ export const MapView: React.FC<MapViewProps> = ({
               }}
             />
           ))}
+
+          {/* Active Group Pit-Stop Alert Pin */}
+          {hasActiveTrip && activePitStop && (
+            <Marker
+              position={[activePitStop.lat, activePitStop.lng]}
+              icon={createPitStopIcon(activePitStop.type)}
+            >
+              <Popup>
+                <div className="p-1 text-slate-900 text-xs font-sans space-y-1.5">
+                  <strong className="block capitalize">
+                    {activePitStop.type === 'fuel'
+                      ? '⛽ Low Fuel'
+                      : activePitStop.type === 'food'
+                        ? '🍽️ Food Break'
+                        : activePitStop.type === 'breakdown'
+                          ? '🔧 Breakdown'
+                          : '🚻 Restroom'}
+                  </strong>
+                  <p className="text-[11px] text-slate-700">From: {activePitStop.userName}</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDirectionsForPlace({
+                        lat: activePitStop.lat,
+                        lng: activePitStop.lng,
+                        name: `${activePitStop.userName} (${activePitStop.type})`
+                      })
+                    }
+                    className="w-full py-1 px-2 rounded bg-amber-600 text-white font-bold text-[11px]"
+                  >
+                    Route Here
+                  </button>
+                </div>
+              </Popup>
+            </Marker>
+          )}
 
           {/* Custom Route Origin Marker (when swapped or manually chosen) */}
           {routeOrigin && (

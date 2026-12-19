@@ -35,7 +35,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     left: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
     online: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
     offline: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-    missed_call: 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+    missed_call: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+    arrived: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50',
+    pitstop: 'bg-amber-500/25 text-amber-200 border-amber-400/50',
+    convoy: 'bg-rose-500/25 text-rose-200 border-rose-400/50'
   };
   return (
     <header className="shrink-0 z-40 h-14 bg-slate-900/95 backdrop-blur-md border-b border-slate-800/90 px-3 sm:px-4 flex items-center justify-between gap-2 select-none">

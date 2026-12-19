@@ -282,6 +282,28 @@ function setupSockets(io) {
       }
     });
 
+    // Handle one-tap Pit-Stop alert broadcast (fuel / food / breakdown / restroom)
+    socket.on('pitstop-alert', ({ tripId, userId, userName, type, lat, lng }) => {
+      if (!tripId || !userId || lat == null || lng == null) return;
+      const alert = {
+        id: 'pit-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        tripId,
+        userId,
+        userName: userName || 'Member',
+        type: ['fuel', 'food', 'breakdown', 'restroom'].includes(type) ? type : 'food',
+        lat,
+        lng,
+        timestamp: new Date().toISOString()
+      };
+      io.to(`trip-${tripId}`).emit('pitstop-alert-received', alert);
+    });
+
+    // Clear active Pit-Stop alert across group
+    socket.on('pitstop-clear', ({ tripId, alertId }) => {
+      if (!tripId || !alertId) return;
+      io.to(`trip-${tripId}`).emit('pitstop-alert-cleared', { alertId });
+    });
+
     socket.on('disconnect', () => {
       if (socket.userId) {
         // Only mark offline if user has NO other active sockets connected
