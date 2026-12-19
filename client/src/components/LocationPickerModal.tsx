@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
-import { Check, LocateFixed, MapPin, Search, Loader2 } from 'lucide-react';
+import { Check, LocateFixed, MapPin, Search, Loader2, X, Mic, MicOff } from 'lucide-react';
 import { geocodeSearch, reverseGeocode, GeocodeCandidate } from '../utils/geocode';
 import { getAccurateCurrentLocation } from '../utils/gps';
+import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 
 interface LocationPickerModalProps {
   isOpen: boolean;
@@ -74,7 +75,59 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   const [isResolving, setIsResolving] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [results, setResults] = useState<GeocodeCandidate[]>([]);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
   const initializedTitleRef = useRef<string | null>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestReqIdRef = useRef(0);
+  const voiceStopRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+    };
+  }, []);
+
+  const runDebouncedSearch = (v: string) => {
+    setSearchText(v);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    const trimmed = v.trim();
+    if (trimmed.length < 2) {
+      latestReqIdRef.current += 1;
+      setResults([]);
+      return;
+    }
+    const reqId = ++latestReqIdRef.current;
+    debounceRef.current = setTimeout(async () => {
+      const found = await geocodeSearch(trimmed, pin);
+      if (reqId === latestReqIdRef.current) {
+        setResults(found);
+      }
+    }, 300);
+  };
+
+  const handleToggleVoice = () => {
+    if (isListeningVoice) {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setIsListeningVoice(false);
+      return;
+    }
+    if (!isVoiceSearchSupported()) {
+      alert('Voice search is not supported on this device browser.');
+      return;
+    }
+    setIsListeningVoice(true);
+    voiceStopRef.current = startVoiceSearch({
+      onResult: (transcript) => runDebouncedSearch(transcript),
+      onError: (msg) => alert(msg),
+      onEnd: () => {
+        voiceStopRef.current = null;
+        setIsListeningVoice(false);
+      }
+    });
+  };
 
   // Initialize pin ONLY once when opened (never reset on 5-second background GPS ticks)
   useEffect(() => {
@@ -163,24 +216,42 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
       <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3.5 shadow-xl">
         {/* Quick Search Bar */}
         <form onSubmit={handleSearchSubmit} className="relative flex items-center gap-1.5">
-          <div className="flex-1 flex items-center bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 gap-2 focus-within:border-indigo-500">
+          <div className="flex-1 flex items-center bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5 gap-2 focus-within:border-indigo-500">
             <Search className="w-4 h-4 text-indigo-400 shrink-0" />
             <input
               type="text"
               value={searchText}
-              onChange={async (e) => {
-                const v = e.target.value;
-                setSearchText(v);
-                if (v.trim().length >= 2) {
-                  const found = await geocodeSearch(v, pin);
-                  setResults(found);
-                } else {
-                  setResults([]);
-                }
-              }}
+              onChange={(e) => runDebouncedSearch(e.target.value)}
               placeholder="Search town or place to move pin..."
-              className="w-full bg-transparent text-sm text-white placeholder-slate-400 focus:outline-none"
+              className="w-full bg-transparent text-sm text-white placeholder-slate-400 focus:outline-none py-1"
             />
+            {searchText && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (debounceRef.current) clearTimeout(debounceRef.current);
+                  latestReqIdRef.current += 1;
+                  setSearchText('');
+                  setResults([]);
+                }}
+                className="p-1 text-slate-400 hover:text-white shrink-0"
+                title="Clear"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleToggleVoice}
+              className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                isListeningVoice
+                  ? 'bg-rose-600 text-white animate-pulse'
+                  : 'text-indigo-300 hover:bg-slate-700 hover:text-white'
+              }`}
+              title={isListeningVoice ? 'Stop Listening' : 'Voice Search'}
+            >
+              {isListeningVoice ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            </button>
           </div>
         </form>
 
@@ -202,7 +273,12 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                 className="w-full text-left p-2.5 text-xs text-slate-200 hover:bg-slate-800 flex items-start gap-2"
               >
                 <MapPin className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
-                <span className="line-clamp-1">{r.display_name}</span>
+                <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
+                  <span className="line-clamp-1">{r.display_name}</span>
+                  {r.distanceKm != null && (
+                    <span className="text-[10px] font-bold text-emerald-400 shrink-0">{r.distanceKm} km</span>
+                  )}
+                </div>
               </button>
             ))}
           </div>

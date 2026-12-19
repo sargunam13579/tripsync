@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../database/db');
 const { getDistanceKm } = require('../services/meetingPointAlgorithm');
+const { runSmartSearch } = require('../services/smartSearchEngine');
 
 const router = express.Router();
 
@@ -293,6 +294,42 @@ function mapOsmTagsToPlace(el, centerLat, centerLng, requestedCat) {
   };
 }
 
+// Reusable Overpass category POI fetcher used by /osm-nearby and /smart-search
+async function fetchOsmCategoryNearby(lat, lng, category = 'all', radius = 3500) {
+  const filterMap = {
+    food: `nwr["amenity"~"^(restaurant|cafe|fast_food|food_court|bakery)$"](around:${radius},${lat},${lng});`,
+    fuel: `nwr["amenity"~"^(fuel|charging_station)$"](around:${radius},${lat},${lng});`,
+    stay: `nwr["tourism"~"^(hotel|guest_house|resort|hostel|motel)$"](around:${radius},${lat},${lng});`,
+    hospital: `nwr["amenity"~"^(hospital|clinic|pharmacy)$"](around:${radius},${lat},${lng});`,
+    atm: `nwr["amenity"~"^(atm|bank)$"](around:${radius},${lat},${lng});`,
+    sights: `nwr["tourism"~"^(attraction|viewpoint|museum|monument)$"](around:${radius},${lat},${lng});`,
+    signals: `node["highway"="traffic_signals"](around:${radius},${lat},${lng});node["barrier"="toll_booth"](around:${radius},${lat},${lng});`,
+    all: `nwr["amenity"~"^(restaurant|cafe|fuel|charging_station|hospital|pharmacy|bank)$"](around:${radius},${lat},${lng});nwr["tourism"~"^(hotel|attraction|viewpoint)$"](around:${radius},${lat},${lng});`
+  };
+
+  const bodyFilter = filterMap[category] || filterMap.all;
+  const ql = `[out:json][timeout:10];(${bodyFilter});out center 45;`;
+  const elements = await queryOverpass(ql);
+
+  let places = [];
+  if (Array.isArray(elements)) {
+    const seen = new Set();
+    places = elements
+      .map((el) => mapOsmTagsToPlace(el, lat, lng, category))
+      .filter((p) => {
+        if (!p) return false;
+        const key = `${p.name.toLowerCase()}-${p.lat.toFixed(4)}-${p.lng.toFixed(4)}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .sort((a, b) => (a.distanceKm || 0) - (b.distanceKm || 0))
+      .slice(0, 40);
+  }
+
+  return { places, source: elements ? 'openstreetmap' : 'local_fallback' };
+}
+
 // Live OpenStreetMap Places (Shops, Fuel, Hospitals, Food, Stays, Traffic Signals/Tolls)
 router.get('/osm-nearby', async (req, res) => {
   try {
@@ -305,36 +342,7 @@ router.get('/osm-nearby', async (req, res) => {
       return res.status(400).json({ error: 'Valid lat and lng are required.' });
     }
 
-    const filterMap = {
-      food: `nwr["amenity"~"^(restaurant|cafe|fast_food|food_court|bakery)$"](around:${radius},${lat},${lng});`,
-      fuel: `nwr["amenity"~"^(fuel|charging_station)$"](around:${radius},${lat},${lng});`,
-      stay: `nwr["tourism"~"^(hotel|guest_house|resort|hostel|motel)$"](around:${radius},${lat},${lng});`,
-      hospital: `nwr["amenity"~"^(hospital|clinic|pharmacy)$"](around:${radius},${lat},${lng});`,
-      atm: `nwr["amenity"~"^(atm|bank)$"](around:${radius},${lat},${lng});`,
-      sights: `nwr["tourism"~"^(attraction|viewpoint|museum|monument)$"](around:${radius},${lat},${lng});`,
-      signals: `node["highway"="traffic_signals"](around:${radius},${lat},${lng});node["barrier"="toll_booth"](around:${radius},${lat},${lng});`,
-      all: `nwr["amenity"~"^(restaurant|cafe|fuel|charging_station|hospital|pharmacy|bank)$"](around:${radius},${lat},${lng});nwr["tourism"~"^(hotel|attraction|viewpoint)$"](around:${radius},${lat},${lng});`
-    };
-
-    const bodyFilter = filterMap[category] || filterMap.all;
-    const ql = `[out:json][timeout:10];(${bodyFilter});out center 45;`;
-    const elements = await queryOverpass(ql);
-
-    let places = [];
-    if (Array.isArray(elements)) {
-      const seen = new Set();
-      places = elements
-        .map((el) => mapOsmTagsToPlace(el, lat, lng, category))
-        .filter((p) => {
-          if (!p) return false;
-          const key = `${p.name.toLowerCase()}-${p.lat.toFixed(4)}-${p.lng.toFixed(4)}`;
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        })
-        .sort((a, b) => (a.distanceKm || 0) - (b.distanceKm || 0))
-        .slice(0, 40);
-    }
+    let { places, source } = await fetchOsmCategoryNearby(lat, lng, category, radius);
 
     if (places.length === 0) {
       // Fallback to local DB places within 60km
@@ -349,9 +357,37 @@ router.get('/osm-nearby', async (req, res) => {
         .sort((a, b) => a.distanceKm - b.distanceKm);
     }
 
-    res.json({ places, source: elements ? 'openstreetmap' : 'local_fallback' });
+    res.json({ places, source });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Unified Smart Search (NLP + Fuzzy/Levenshtein + Tamil Transliteration + Trigram Index + Spatial Proximity + OSM Proxy)
+router.get('/smart-search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (!q) {
+      return res.json({ results: [], correctedQuery: '', parsedIntent: null });
+    }
+    const lat = req.query.lat !== undefined ? parseFloat(req.query.lat) : undefined;
+    const lng = req.query.lng !== undefined ? parseFloat(req.query.lng) : undefined;
+
+    const payload = await runSmartSearch({
+      query: q,
+      lat,
+      lng,
+      db,
+      fetchOsmCategoryNearby: async (aLat, aLng, cat, rad) => {
+        const resObj = await fetchOsmCategoryNearby(aLat, aLng, cat, rad);
+        return resObj.places || [];
+      }
+    });
+
+    res.json(payload);
+  } catch (err) {
+    console.error('Smart search error:', err);
+    res.status(500).json({ error: err.message, results: [] });
   }
 });
 

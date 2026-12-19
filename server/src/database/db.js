@@ -251,6 +251,8 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
     CREATE INDEX IF NOT EXISTS idx_stops_trip ON trip_stops(trip_id);
     CREATE INDEX IF NOT EXISTS idx_trip_history_user ON trip_history(user_id, finished_at);
+    CREATE INDEX IF NOT EXISTS idx_places_lat_lng ON places(lat, lng);
+    CREATE INDEX IF NOT EXISTS idx_places_name_lower ON places(name);
   `);
 }
 

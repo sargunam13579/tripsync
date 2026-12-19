@@ -28,7 +28,9 @@ import {
   Store,
   Camera,
   Compass,
-  Info
+  Info,
+  Mic,
+  MicOff
 } from 'lucide-react';
 import { Place, TripMember, TripStop, MeetingPoint, User } from '../types';
 import { DirectionModal, MapTravelMode } from './DirectionModal';
@@ -37,6 +39,7 @@ import { OfflineMapModal } from './OfflineMapModal';
 import { PlaceDetailSheet, RichPlace } from './PlaceDetailSheet';
 import { getAccurateCurrentLocation, watchCompassHeading, formatCompassDirection } from '../utils/gps';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
+import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { getDistanceKm } from '../utils/geo';
 import { api } from '../services/api';
 import { createCachedOsmTileLayer } from '../utils/offlineTiles';
@@ -426,6 +429,40 @@ export const MapView: React.FC<MapViewProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchDebounceRef = useRef<any>(null);
   const latestSearchIdRef = useRef(0);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const voiceStopRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+    };
+  }, []);
+
+  const handleToggleVoiceSearch = () => {
+    if (isListeningVoice) {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setIsListeningVoice(false);
+      return;
+    }
+    if (!isVoiceSearchSupported()) {
+      alert('Voice search is not supported on this device browser.');
+      return;
+    }
+    setIsListeningVoice(true);
+    voiceStopRef.current = startVoiceSearch({
+      onResult: (transcript) => {
+        setSearchQuery(transcript);
+        handleSearchInputChange(transcript);
+      },
+      onError: (msg) => alert(msg),
+      onEnd: () => {
+        voiceStopRef.current = null;
+        setIsListeningVoice(false);
+      }
+    });
+  };
 
   // Current Location Geolocation State
   const [isLocating, setIsLocating] = useState(false);
@@ -1078,6 +1115,18 @@ export const MapView: React.FC<MapViewProps> = ({
             )}
             <button
               type="button"
+              onClick={handleToggleVoiceSearch}
+              className={`p-2 rounded-xl border text-xs font-semibold flex items-center transition-all shrink-0 ${
+                isListeningVoice
+                  ? 'bg-rose-600 border-rose-400 text-white animate-pulse'
+                  : 'bg-slate-800 border-slate-700 text-indigo-300 hover:text-white'
+              }`}
+              title={isListeningVoice ? 'Stop Listening' : 'Voice Search'}
+            >
+              {isListeningVoice ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
               onClick={() => setMapLayer(mapLayer === 'standard' ? 'satellite' : 'standard')}
               className={`p-2 rounded-xl border text-xs font-semibold flex items-center transition-all shrink-0 ${
                 mapLayer === 'satellite'
@@ -1131,7 +1180,21 @@ export const MapView: React.FC<MapViewProps> = ({
                   className="w-full text-left p-2 hover:bg-indigo-950/80 rounded-xl text-xs text-slate-200 border border-transparent hover:border-indigo-500/40 flex items-start gap-2 transition-all"
                 >
                   <MapPin className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
-                  <span className="line-clamp-2">{res.display_name}</span>
+                  <div className="min-w-0 flex-1">
+                    <span className="line-clamp-2 block">{res.display_name}</span>
+                    {(res.distanceKm != null || res.category) && (
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        {res.distanceKm != null && (
+                          <span className="text-[10px] font-bold text-emerald-400">{res.distanceKm} km</span>
+                        )}
+                        {res.category && (
+                          <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300 border border-slate-700">
+                            {res.category}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </button>
               ))}
             </div>

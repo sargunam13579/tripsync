@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, MapPin, Search, X } from 'lucide-react';
+import { Loader2, MapPin, Search, X, Mic, MicOff } from 'lucide-react';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
+import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 
 interface LocationSearchFieldProps {
   label: string;
@@ -27,11 +28,13 @@ export const LocationSearchField: React.FC<LocationSearchFieldProps> = ({
   const [results, setResults] = useState<GeocodeCandidate[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestReqIdRef = useRef(0);
+  const voiceStopRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const handlePointerDown = (e: PointerEvent) => {
@@ -43,8 +46,32 @@ export const LocationSearchField: React.FC<LocationSearchFieldProps> = ({
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       if (debounceRef.current) clearTimeout(debounceRef.current);
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
     };
   }, []);
+
+  const handleToggleVoice = () => {
+    if (isListeningVoice) {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setIsListeningVoice(false);
+      return;
+    }
+    if (!isVoiceSearchSupported()) {
+      alert('Voice search is not supported on this device browser.');
+      return;
+    }
+    setIsListeningVoice(true);
+    voiceStopRef.current = startVoiceSearch({
+      onResult: (transcript) => handleInputChange(transcript),
+      onError: (msg) => alert(msg),
+      onEnd: () => {
+        voiceStopRef.current = null;
+        setIsListeningVoice(false);
+      }
+    });
+  };
 
   const handleInputChange = (nextVal: string) => {
     onChangeText(nextVal);
@@ -177,6 +204,18 @@ export const LocationSearchField: React.FC<LocationSearchFieldProps> = ({
         )}
         <button
           type="button"
+          onClick={handleToggleVoice}
+          className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+            isListeningVoice
+              ? 'bg-rose-600 text-white animate-pulse'
+              : 'text-indigo-300 hover:bg-slate-700 hover:text-white'
+          }`}
+          title={isListeningVoice ? 'Stop Listening' : 'Voice Search'}
+        >
+          {isListeningVoice ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+        </button>
+        <button
+          type="button"
           onClick={() => {
             setIsOpen(false);
             onOpenMapPicker();
@@ -205,7 +244,14 @@ export const LocationSearchField: React.FC<LocationSearchFieldProps> = ({
               className="w-full text-left p-2 hover:bg-indigo-950/80 rounded-lg text-xs text-slate-200 border border-transparent hover:border-indigo-500/40 flex items-start gap-2 transition-colors"
             >
               <MapPin className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
-              <span className="line-clamp-2">{item.display_name}</span>
+              <div className="min-w-0 flex-1">
+                <span className="line-clamp-2 block">{item.display_name}</span>
+                {item.distanceKm != null && (
+                  <span className="text-[10px] font-bold text-emerald-400 mt-0.5 block">
+                    {item.distanceKm} km away
+                  </span>
+                )}
+              </div>
             </button>
           ))}
         </div>

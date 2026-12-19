@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -11,9 +11,12 @@ import {
   Footprints,
   TrainFront,
   Navigation,
-  X
+  X,
+  Mic,
+  MicOff
 } from 'lucide-react';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
+import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 
 export type MapTravelMode = 'driving' | 'two_wheeler' | 'walking' | 'transit';
 
@@ -42,38 +45,115 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
   onSelectRoute
 }) => {
   const [originInput, setOriginInput] = useState('');
+  const [selectedOrigin, setSelectedOrigin] = useState<{ name: string; lat: number; lng: number } | null>(null);
   const [destinationInput, setDestinationInput] = useState('');
+  const [activeField, setActiveField] = useState<'origin' | 'destination'>('destination');
   const [liveResults, setLiveResults] = useState<GeocodeCandidate[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [listeningField, setListeningField] = useState<'origin' | 'destination' | null>(null);
+
+  const originInputRef = useRef<HTMLInputElement | null>(null);
+  const destInputRef = useRef<HTMLInputElement | null>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestReqIdRef = useRef(0);
+  const voiceStopRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setOriginInput('');
+      setSelectedOrigin(null);
       setDestinationInput('');
+      setActiveField('destination');
       setLiveResults([]);
+    } else {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setListeningField(null);
+      if (debounceRef.current) clearTimeout(debounceRef.current);
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    return () => {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
   if (!isOpen) return null;
 
-  const handleDestinationChange = async (val: string) => {
-    setDestinationInput(val);
-    if (!val.trim()) {
+  const triggerDebouncedSearch = (field: 'origin' | 'destination', val: string) => {
+    setActiveField(field);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+
+    const trimmed = val.trim();
+    if (trimmed.length < 2) {
+      latestReqIdRef.current += 1;
       setLiveResults([]);
+      setIsSearching(false);
       return;
     }
-    setIsSearching(true);
-    try {
-      const data = await geocodeSearch(val, userLocation);
-      setLiveResults(data);
-    } catch {
-      setLiveResults([]);
-    } finally {
-      setIsSearching(false);
+
+    const reqId = ++latestReqIdRef.current;
+    debounceRef.current = setTimeout(async () => {
+      setIsSearching(true);
+      try {
+        const data = await geocodeSearch(trimmed, userLocation);
+        if (reqId === latestReqIdRef.current) {
+          setLiveResults(data);
+        }
+      } catch {
+        if (reqId === latestReqIdRef.current) setLiveResults([]);
+      } finally {
+        if (reqId === latestReqIdRef.current) setIsSearching(false);
+      }
+    }, 280);
+  };
+
+  const handleOriginChange = (val: string) => {
+    setOriginInput(val);
+    setSelectedOrigin(null);
+    triggerDebouncedSearch('origin', val);
+  };
+
+  const handleDestinationChange = (val: string) => {
+    setDestinationInput(val);
+    triggerDebouncedSearch('destination', val);
+  };
+
+  const handleToggleVoice = (field: 'origin' | 'destination') => {
+    if (listeningField === field) {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setListeningField(null);
+      return;
     }
+    voiceStopRef.current?.();
+    if (!isVoiceSearchSupported()) {
+      alert('Voice search is not supported on this device browser.');
+      return;
+    }
+    setActiveField(field);
+    setListeningField(field);
+    voiceStopRef.current = startVoiceSearch({
+      onResult: (transcript) => {
+        if (field === 'origin') {
+          handleOriginChange(transcript);
+        } else {
+          handleDestinationChange(transcript);
+        }
+      },
+      onError: (msg) => alert(msg),
+      onEnd: () => {
+        voiceStopRef.current = null;
+        setListeningField(null);
+      }
+    });
   };
 
   const resolveOptionalOrigin = async (): Promise<{ name: string; lat: number; lng: number } | null> => {
+    if (selectedOrigin) return selectedOrigin;
     const cleanOrigin = originInput.trim();
     if (!cleanOrigin) return null;
     const matches = await geocodeSearch(cleanOrigin, userLocation);
@@ -85,6 +165,29 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
       };
     }
     return null;
+  };
+
+  const selectCandidate = async (item: GeocodeCandidate) => {
+    if (activeField === 'origin') {
+      const originObj = {
+        name: item.display_name,
+        lat: parseFloat(item.lat),
+        lng: parseFloat(item.lon)
+      };
+      setOriginInput(item.display_name.split(',')[0]);
+      setSelectedOrigin(originObj);
+      setLiveResults([]);
+      setActiveField('destination');
+      destInputRef.current?.focus();
+      return;
+    }
+
+    await selectDestination({
+      name: item.display_name,
+      address: item.display_name,
+      lat: parseFloat(item.lat),
+      lng: parseFloat(item.lon)
+    });
   };
 
   const selectDestination = async (place: { name: string; lat: number; lng: number; address?: string }) => {
@@ -138,7 +241,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
             </button>
             <div>
               <h2 className="text-sm font-extrabold text-white tracking-tight">Route Directions</h2>
-              <p className="text-[11px] text-slate-400">Enter destination to preview route on map</p>
+              <p className="text-[11px] text-slate-400">Type or speak start &amp; destination</p>
             </div>
           </div>
         </div>
@@ -155,48 +258,84 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
             <MapPin className="w-4 h-4 text-emerald-400" />
           </div>
 
-          {/* Clean Inputs (No default values) */}
+          {/* Start & Destination Inputs (both with live smart autocomplete & voice mic) */}
           <div className="flex-1 flex flex-col gap-2 min-w-0">
             <div className="relative flex items-center">
               <input
+                ref={originInputRef}
                 type="text"
                 value={originInput}
-                onChange={(e) => setOriginInput(e.target.value)}
+                onFocus={() => setActiveField('origin')}
+                onChange={(e) => handleOriginChange(e.target.value)}
                 placeholder="Start location (optional • uses GPS)"
-                className="w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-3 pr-8 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                className="w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-3 pr-14 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
               />
-              {originInput && (
+              <div className="absolute right-1.5 flex items-center gap-1">
+                {originInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOriginInput('');
+                      setSelectedOrigin(null);
+                      if (activeField === 'origin') setLiveResults([]);
+                    }}
+                    className="text-slate-400 hover:text-white p-0.5"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setOriginInput('')}
-                  className="absolute right-2 text-slate-400 hover:text-white p-0.5"
+                  onClick={() => handleToggleVoice('origin')}
+                  className={`p-1 rounded-lg transition-colors ${
+                    listeningField === 'origin'
+                      ? 'bg-rose-600 text-white animate-pulse'
+                      : 'text-indigo-400 hover:bg-slate-800'
+                  }`}
+                  title="Voice search start location"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  {listeningField === 'origin' ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
                 </button>
-              )}
+              </div>
             </div>
 
             <div className="relative flex items-center">
               <input
+                ref={destInputRef}
                 type="text"
                 value={destinationInput}
+                onFocus={() => setActiveField('destination')}
                 onChange={(e) => handleDestinationChange(e.target.value)}
                 autoFocus
                 placeholder="Choose destination"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-3 pr-8 py-2 text-xs font-semibold text-white placeholder-slate-400 focus:outline-none focus:border-cyan-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-3 pr-14 py-2 text-xs font-semibold text-white placeholder-slate-400 focus:outline-none focus:border-cyan-500"
               />
-              {destinationInput && (
+              <div className="absolute right-1.5 flex items-center gap-1">
+                {destinationInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDestinationInput('');
+                      if (activeField === 'destination') setLiveResults([]);
+                    }}
+                    className="text-slate-400 hover:text-white p-0.5"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setDestinationInput('');
-                    setLiveResults([]);
-                  }}
-                  className="absolute right-2 text-slate-400 hover:text-white p-0.5"
+                  onClick={() => handleToggleVoice('destination')}
+                  className={`p-1 rounded-lg transition-colors ${
+                    listeningField === 'destination'
+                      ? 'bg-rose-600 text-white animate-pulse'
+                      : 'text-cyan-400 hover:bg-slate-800'
+                  }`}
+                  title="Voice search destination"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  {listeningField === 'destination' ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
                 </button>
-              )}
+              </div>
             </div>
           </div>
 
@@ -207,6 +346,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
               onClick={() => {
                 const prevOrigin = originInput;
                 setOriginInput(destinationInput);
+                setSelectedOrigin(null);
                 setDestinationInput(prevOrigin);
               }}
               className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors flex items-center justify-center"
@@ -264,35 +404,41 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
       <div className="flex-1 overflow-y-auto p-3.5 space-y-2">
         {isSearching && (
           <div className="flex items-center justify-center p-6 text-slate-400 text-xs gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-cyan-400" /> Searching locations...
+            <Loader2 className="w-4 h-4 animate-spin text-cyan-400" /> Smart searching locations...
           </div>
         )}
 
         {liveResults.length > 0 && (
           <div className="space-y-1.5">
             <span className="text-[11px] font-bold text-slate-400 px-1 uppercase tracking-wider block">
-              Matching Places
+              {activeField === 'origin' ? 'Choose Start Location' : 'Matching Destinations'}
             </span>
             {liveResults.map((item, idx) => (
               <button
                 key={idx}
-                onClick={() =>
-                  selectDestination({
-                    name: item.display_name,
-                    address: item.display_name,
-                    lat: parseFloat(item.lat),
-                    lng: parseFloat(item.lon)
-                  })
-                }
+                onClick={() => selectCandidate(item)}
                 className="w-full text-left p-3 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-2xl flex items-start gap-3 transition-colors"
               >
-                <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                    activeField === 'origin'
+                      ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-400'
+                      : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-400'
+                  }`}
+                >
                   <MapPin className="w-4 h-4" />
                 </div>
-                <div className="min-w-0">
-                  <strong className="block text-xs font-bold text-white truncate">
-                    {item.display_name.split(',')[0]}
-                  </strong>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="block text-xs font-bold text-white truncate">
+                      {item.display_name.split(',')[0]}
+                    </strong>
+                    {item.distanceKm != null && (
+                      <span className="text-[10px] font-bold text-emerald-400 shrink-0">
+                        {item.distanceKm} km
+                      </span>
+                    )}
+                  </div>
                   <span className="text-[11px] text-slate-400 line-clamp-1 mt-0.5 block">
                     {item.display_name}
                   </span>
@@ -343,7 +489,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
                 </div>
                 <p className="text-sm font-bold text-slate-200">Where do you want to go?</p>
                 <p className="text-xs text-slate-400">
-                  Type a destination above to calculate live distance, ETA &amp; route on the map.
+                  Supports Tamil names, nicknames (kovai, trichy, pondy), typos &amp; voice search.
                 </p>
               </div>
             )}
