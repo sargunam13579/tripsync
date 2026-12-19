@@ -137,6 +137,7 @@ interface DirectionsPanelProps {
   isLoadingRoute: boolean;
   showTrafficLayer: boolean;
   avoidTolls: boolean;
+  isActive?: boolean;
   searchHistory: { name: string; address: string; lat: number; lng: number }[];
   onClose: () => void;
   onChangeTravelMode: (mode: MapTravelMode) => void;
@@ -173,6 +174,7 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   isLoadingRoute,
   showTrafficLayer,
   avoidTolls,
+  isActive = true,
   searchHistory,
   onClose,
   onChangeTravelMode,
@@ -188,6 +190,7 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   onFocusStep
 }) => {
   const [showSteps, setShowSteps] = useState(false);
+  const [showModeDropdown, setShowModeDropdown] = useState(false);
   const [searchTarget, setSearchTarget] = useState<'origin' | 'destination' | 'add_stop' | null>(null);
   const [searchText, setSearchText] = useState('');
   const [searchResults, setSearchResults] = useState<GeocodeCandidate[]>([]);
@@ -195,13 +198,14 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   const [isListeningVoice, setIsListeningVoice] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const modeDropdownRef = useRef<HTMLDivElement | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reqIdRef = useRef(0);
   const voiceStopRef = useRef<(() => void) | null>(null);
 
   // Unconditional Android back button hooks
   useBackHandler(
-    searchTarget !== null,
+    isActive && searchTarget !== null,
     () => {
       voiceStopRef.current?.();
       voiceStopRef.current = null;
@@ -210,7 +214,19 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
     },
     88
   );
-  useBackHandler(showSteps, () => setShowSteps(false), 80);
+  useBackHandler(isActive && showModeDropdown, () => setShowModeDropdown(false), 87);
+  useBackHandler(isActive && showSteps, () => setShowSteps(false), 80);
+
+  useEffect(() => {
+    if (!showModeDropdown) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (modeDropdownRef.current && !modeDropdownRef.current.contains(e.target as Node)) {
+        setShowModeDropdown(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [showModeDropdown]);
 
   useEffect(() => {
     if (searchTarget) {
@@ -308,130 +324,146 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
         ? 'Search a stop to add...'
         : 'Choose destination...';
 
+  const activeModeObj = MODE_TABS.find((t) => t.id === travelMode) || MODE_TABS[0];
+  const ActiveModeIcon = activeModeObj.icon;
+
   return (
     <>
-      {/* Top Google-Maps-Style Directions Header Card */}
-      <div className="absolute top-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-2xl px-2.5 pt-2.5 pb-1">
-        <div className="max-w-xl mx-auto">
-          <div className="flex items-start gap-2">
-            {/* Left Back + Route Dots Rail */}
-            <div className="flex flex-col items-center shrink-0 pt-0.5">
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-                title="Back to Map"
-              >
-                <ArrowLeft className="w-5 h-5" />
-              </button>
-              <div className="flex flex-col items-center gap-0.5 mt-1">
-                <span className="w-2.5 h-2.5 rounded-full border-2 border-sky-400 bg-slate-900" />
-                <span className="w-0.5 h-3 border-l border-dotted border-slate-500" />
-                {stops.map((s, idx) => (
-                  <React.Fragment key={s.id || `${s.lat}-${s.lng}-${idx}`}>
-                    <span className="w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
-                      {idx + 1}
-                    </span>
-                    <span className="w-0.5 h-2.5 border-l border-dotted border-slate-500" />
-                  </React.Fragment>
-                ))}
-                <MapPin className="w-3.5 h-3.5 text-rose-500 fill-rose-500/25" />
-              </div>
-            </div>
-
-            {/* Middle Origin / Stops / Destination Fields */}
-            <div className="flex-1 min-w-0 space-y-1.5">
-              <button
-                type="button"
-                onClick={() => setSearchTarget('origin')}
-                className="w-full text-left px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold truncate flex items-center gap-1.5 transition-colors"
-              >
-                <span className={origin ? 'text-white truncate' : 'text-sky-300 truncate'}>
-                  {origin ? shortLabel(origin.name) : 'Your location'}
-                </span>
-              </button>
-
-              {stops.map((st, idx) => (
-                <div
-                  key={st.id || `${st.lat}-${st.lng}-${idx}`}
-                  className="w-full px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs font-semibold text-amber-200 flex items-center justify-between gap-2"
+      {/* Top Google-Maps-Style Directions Header Card + Right-Side Circle Mode Dropdown */}
+      <div className="absolute top-0 left-0 right-0 z-30 pointer-events-none">
+        <div className="bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-2xl px-2.5 py-2.5 pointer-events-auto">
+          <div className="max-w-xl mx-auto">
+            <div className="flex items-start gap-2">
+              {/* Left Back + Route Dots Rail */}
+              <div className="flex flex-col items-center shrink-0 pt-0.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+                  title="Back to Map"
                 >
-                  <span className="truncate">
-                    Stop {idx + 1}: {shortLabel(st.name)}
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <div className="flex flex-col items-center gap-0.5 mt-1">
+                  <span className="w-2.5 h-2.5 rounded-full border-2 border-sky-400 bg-slate-900" />
+                  <span className="w-0.5 h-3 border-l border-dotted border-slate-500" />
+                  {stops.map((s, idx) => (
+                    <React.Fragment key={s.id || `${s.lat}-${s.lng}-${idx}`}>
+                      <span className="w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                        {idx + 1}
+                      </span>
+                      <span className="w-0.5 h-2.5 border-l border-dotted border-slate-500" />
+                    </React.Fragment>
+                  ))}
+                  <MapPin className="w-3.5 h-3.5 text-rose-500 fill-rose-500/25" />
+                </div>
+              </div>
+
+              {/* Middle Origin / Stops / Destination Fields */}
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSearchTarget('origin')}
+                  className="w-full text-left px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold truncate flex items-center gap-1.5 transition-colors"
+                >
+                  <span className={origin ? 'text-white truncate' : 'text-sky-300 truncate'}>
+                    {origin ? shortLabel(origin.name) : 'Your location'}
                   </span>
+                </button>
+
+                {stops.map((st, idx) => (
+                  <div
+                    key={st.id || `${st.lat}-${st.lng}-${idx}`}
+                    className="w-full px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs font-semibold text-amber-200 flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      Stop {idx + 1}: {shortLabel(st.name)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveStop(idx)}
+                      className="p-0.5 rounded-full hover:bg-amber-500/25 text-amber-300 shrink-0"
+                      title="Remove stop"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => setSearchTarget('destination')}
+                  className="w-full text-left px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-white truncate transition-colors"
+                >
+                  {shortLabel(destination.name)}
+                </button>
+              </div>
+
+              {/* Right Swap + Quick Add Stop */}
+              <div className="flex flex-col items-center gap-1 shrink-0 pt-1">
+                <button
+                  type="button"
+                  onClick={onSwapEndpoints}
+                  className="p-2 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+                  title="Swap start and destination"
+                >
+                  <ArrowUpDown className="w-4 h-4" />
+                </button>
+                {stops.length < 6 && (
                   <button
                     type="button"
-                    onClick={() => onRemoveStop(idx)}
-                    className="p-0.5 rounded-full hover:bg-amber-500/25 text-amber-300 shrink-0"
-                    title="Remove stop"
+                    onClick={() => setSearchTarget('add_stop')}
+                    className="p-2 rounded-full text-indigo-300 hover:text-white hover:bg-slate-800 transition-colors"
+                    title="Add stop"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <Plus className="w-4 h-4" />
                   </button>
-                </div>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => setSearchTarget('destination')}
-                className="w-full text-left px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-white truncate transition-colors"
-              >
-                {shortLabel(destination.name)}
-              </button>
-            </div>
-
-            {/* Right Swap + Quick Add Stop */}
-            <div className="flex flex-col items-center gap-1 shrink-0 pt-1">
-              <button
-                type="button"
-                onClick={onSwapEndpoints}
-                className="p-2 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-                title="Swap start and destination"
-              >
-                <ArrowUpDown className="w-4 h-4" />
-              </button>
-              {stops.length < 6 && (
-                <button
-                  type="button"
-                  onClick={() => setSearchTarget('add_stop')}
-                  className="p-2 rounded-full text-indigo-300 hover:text-white hover:bg-slate-800 transition-colors"
-                  title="Add stop"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              )}
+                )}
+              </div>
             </div>
           </div>
+        </div>
 
-          {/* 4 Travel Mode Tabs: Car, Bike, Train, Walk */}
-          <div className="grid grid-cols-4 gap-1 mt-2">
-            {MODE_TABS.map((tab) => {
-              const Icon = tab.icon;
-              const isSelected = travelMode === tab.id;
-              const eta = modeEtas[tab.id];
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => onChangeTravelMode(tab.id)}
-                  className={`relative flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all ${
-                    isSelected
-                      ? 'bg-blue-600/20 text-blue-300'
-                      : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-1">
-                    <Icon className="w-4 h-4" />
-                    <span className="text-[11px] font-bold">{tab.label}</span>
-                  </div>
-                  <span className={`text-[10px] font-semibold mt-0.5 ${isSelected ? 'text-blue-200' : 'text-slate-500'}`}>
-                    {eta != null ? formatDurationHrMin(eta, true) : '--'}
-                  </span>
-                  {isSelected && (
-                    <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-blue-400" />
-                  )}
-                </button>
-              );
-            })}
+        {/* Right-Side Circle Travel Mode Dropdown (Icon Only — No Text) */}
+        <div className="max-w-xl mx-auto px-3 pt-2 flex justify-end">
+          <div ref={modeDropdownRef} className="relative pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => setShowModeDropdown((v) => !v)}
+              className="w-11 h-11 rounded-full bg-blue-600 hover:bg-blue-500 text-white border-2 border-blue-300/70 shadow-2xl flex items-center justify-center active:scale-95 transition-all"
+              title={activeModeObj.label}
+              aria-label={`Travel mode: ${activeModeObj.label}`}
+            >
+              <ActiveModeIcon className="w-5 h-5" />
+            </button>
+
+            {showModeDropdown && (
+              <div className="absolute top-12 right-0 flex flex-col gap-2 pt-1.5 items-center">
+                {MODE_TABS.map((tab) => {
+                  const Icon = tab.icon;
+                  const isSelected = travelMode === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeTravelMode(tab.id);
+                        setShowModeDropdown(false);
+                      }}
+                      className={`w-10 h-10 rounded-full flex items-center justify-center shadow-xl border transition-all active:scale-95 ${
+                        isSelected
+                          ? 'bg-blue-600 border-blue-300 text-white'
+                          : 'bg-slate-900/95 border-slate-700 text-slate-200 hover:bg-slate-800'
+                      }`}
+                      title={tab.label}
+                      aria-label={tab.label}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>

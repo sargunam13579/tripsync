@@ -2,10 +2,6 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { MapContainer, Marker, Popup, Polyline, Polygon, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import {
-  Car,
-  Bike,
-  Footprints,
-  TrainFront,
   Search,
   Navigation,
   Layers,
@@ -301,17 +297,27 @@ function MapRecenter({
   userLocation,
   searchedLocation,
   recenterTarget,
-  compassFollow
+  compassFollow,
+  isVisible = true
 }: {
   userLocation?: { lat: number; lng: number } | null;
   searchedLocation?: { lat: number; lng: number; name?: string } | null;
   recenterTarget?: { lat: number; lng: number; seq: number } | null;
   compassFollow?: boolean;
+  isVisible?: boolean;
 }) {
   const map = useMap();
   const hasCenteredInitialRef = useRef(false);
   const lastSearchKeyRef = useRef<string>('');
   const lastSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!isVisible) return;
+    const sync = () => map.invalidateSize({ animate: false, pan: false });
+    sync();
+    const t = setTimeout(sync, 120);
+    return () => clearTimeout(t);
+  }, [isVisible, map]);
 
   useEffect(() => {
     const container = map.getContainer();
@@ -396,7 +402,7 @@ function MapFitBounds({
       lastFittedKeyRef.current = routeKey;
       if (isDirectionsMode) {
         map.fitBounds(bounds, {
-          paddingTopLeft: [40, 175],
+          paddingTopLeft: [40, 130],
           paddingBottomRight: [40, 225],
           maxZoom: 15
         });
@@ -464,6 +470,8 @@ interface MapViewProps {
   places?: Place[];
   stops?: TripStop[];
   meetingPointSuggestion?: MeetingPoint | null;
+  isVisible?: boolean;
+  onDirectionsModeChange?: (active: boolean) => void;
   onSelectPlaceToNavigate?: (place: { lat: number; lng: number; name: string }) => void;
   onUpdateUserLocation?: (loc: { lat: number; lng: number }) => void;
   onAddStop?: (place: Place) => void;
@@ -484,6 +492,8 @@ export const MapView: React.FC<MapViewProps> = ({
   places = [],
   stops = [],
   meetingPointSuggestion,
+  isVisible = true,
+  onDirectionsModeChange,
   onSelectPlaceToNavigate,
   onUpdateUserLocation,
   onAddStop,
@@ -739,13 +749,18 @@ export const MapView: React.FC<MapViewProps> = ({
   const spokenStepKeysRef = useRef<Set<string>>(new Set());
   const lastRerouteAtRef = useRef<number>(0);
 
+  // Notify parent when Directions / live Navigation is active so Navbar hides cleanly
+  useEffect(() => {
+    onDirectionsModeChange?.(isDirectionsMode || isNavigating);
+  }, [isDirectionsMode, isNavigating, onDirectionsModeChange]);
+
   // Android back button stack: peel overlays, search, nearby, nav, directions, and route back to clean Explore map
-  useBackHandler(Boolean(streetViewTarget), () => setStreetViewTarget(null), 85);
-  useBackHandler(showOfflineModal, () => setShowOfflineModal(false), 84);
-  useBackHandler(showDirectionModal, () => setShowDirectionModal(false), 83);
-  useBackHandler(showAlongRouteDrawer, () => setShowAlongRouteDrawer(false), 82);
+  useBackHandler(isVisible && Boolean(streetViewTarget), () => setStreetViewTarget(null), 85);
+  useBackHandler(isVisible && showOfflineModal, () => setShowOfflineModal(false), 84);
+  useBackHandler(isVisible && showDirectionModal, () => setShowDirectionModal(false), 83);
+  useBackHandler(isVisible && showAlongRouteDrawer, () => setShowAlongRouteDrawer(false), 82);
   useBackHandler(
-    isNavigating,
+    isVisible && isNavigating,
     () => {
       setIsNavigating(false);
       setCompassFollow(false);
@@ -753,7 +768,7 @@ export const MapView: React.FC<MapViewProps> = ({
     56
   );
   useBackHandler(
-    searchResults.length > 0,
+    isVisible && searchResults.length > 0,
     () => {
       setSearchResults([]);
       searchInputRef.current?.blur();
@@ -761,7 +776,7 @@ export const MapView: React.FC<MapViewProps> = ({
     55
   );
   useBackHandler(
-    showNearbyBar || osmPlaces.length > 0,
+    isVisible && (showNearbyBar || osmPlaces.length > 0),
     () => {
       setShowNearbyBar(false);
       setSelectedNearbyCategory(null);
@@ -770,14 +785,14 @@ export const MapView: React.FC<MapViewProps> = ({
     54
   );
   useBackHandler(
-    isDirectionsMode || Boolean(routeDestination),
+    isVisible && (isDirectionsMode || Boolean(routeDestination)),
     () => {
       exitDirectionsMode();
     },
     52
   );
   useBackHandler(
-    Boolean(searchedLocation) || searchQuery.trim().length > 0,
+    isVisible && (Boolean(searchedLocation) || searchQuery.trim().length > 0),
     () => {
       setSearchedLocation(null);
       setSearchQuery('');
@@ -1365,13 +1380,6 @@ export const MapView: React.FC<MapViewProps> = ({
     return <ArrowUp className="w-5 h-5 animate-bounce" />;
   };
 
-  const travelModes = [
-    { id: 'driving', label: 'Driving', icon: Car },
-    { id: 'two_wheeler', label: '2-Wheeler', icon: Bike },
-    { id: 'walking', label: 'Walking', icon: Footprints },
-    { id: 'transit', label: 'Transit', icon: TrainFront }
-  ];
-
   // Build 2.5D extruded roof polygons from OSM building footprints
   const extrudedBuildings = useMemo(() => {
     if (!show3DBuildings) return [];
@@ -1544,38 +1552,6 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
-      {/* Left Vertical Stack: Travel Modes */}
-      {!isKeyboardOpen && !isDirectionsMode && (
-        <div
-          className={`absolute ${
-            isNavigating ? 'top-24' : 'top-[64px] md:top-3'
-          } left-3 z-20 flex flex-col gap-2 transition-all`}
-        >
-          {/* Travel Mode Selector */}
-          <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-2xl p-1 shadow-2xl flex flex-col gap-1">
-            {travelModes.map((mode) => {
-              const Icon = mode.icon;
-              const isSel = travelMode === mode.id;
-              return (
-                <button
-                  key={mode.id}
-                  onClick={() => setTravelMode(mode.id as MapTravelMode)}
-                  className={`p-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-all ${
-                    isSel
-                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/40'
-                      : 'text-slate-400 hover:bg-slate-800'
-                  }`}
-                  title={mode.label}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span className="hidden md:inline">{mode.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {/* Compass Bearing Pill + Right Floating Map Controls */}
       {!isKeyboardOpen && (
         <div
@@ -1659,6 +1635,7 @@ export const MapView: React.FC<MapViewProps> = ({
       {/* Google-Maps-Style Directions Preview Overlay */}
       {isDirectionsMode && !isNavigating && activeDestination && (
         <DirectionsPanel
+          isActive={isVisible}
           origin={routeOrigin}
           destination={activeDestination}
           stops={routeStops}
@@ -1834,6 +1811,7 @@ export const MapView: React.FC<MapViewProps> = ({
             searchedLocation={searchedLocation}
             recenterTarget={recenterTarget}
             compassFollow={compassFollow}
+            isVisible={isVisible}
           />
           {routeBounds && (
             <MapFitBounds
@@ -2220,6 +2198,7 @@ export const MapView: React.FC<MapViewProps> = ({
       />
 
       <PlaceDetailSheet
+        isActive={isVisible}
         place={selectedPlaceDetail}
         currentUser={currentUser}
         hasActiveTrip={hasActiveTrip}

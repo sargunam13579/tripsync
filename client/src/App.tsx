@@ -142,6 +142,7 @@ export function App() {
     dlng?: number;
   } | null>(null);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [isMapDirectionsActive, setIsMapDirectionsActive] = useState(false);
   const [showExitHint, setShowExitHint] = useState(false);
 
   const activeTabRef = useRef<TabType>(activeTab);
@@ -1681,23 +1682,25 @@ export function App() {
       className="h-full w-full overflow-hidden bg-slate-950 text-slate-100 font-sans flex flex-col"
       style={{ height: '100%', width: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
     >
-      {/* Top Header App Bar */}
-      <Navbar
-        user={user}
-        activeTrip={activeTrip}
-        isOnline={isOnline}
-        batteryLevel={batteryLevel}
-        notifications={notifications}
-        onClearNotifications={() => setNotifications([])}
-        onMarkNotificationsRead={() =>
-          setNotifications((prev) => prev.map((n) => (n.read ? n : { ...n, read: true })))
-        }
-        onOpenPreferences={() => {
-          if (activeTab !== 'profile') setPreviousTab(activeTab);
-          setActiveTab('profile');
-        }}
-        onOpenAnalytics={() => setShowAnalyticsModal(true)}
-      />
+      {/* Top Header App Bar (hidden during Map Directions / Turn-by-Turn Navigation) */}
+      {!(activeTab === 'map' && isMapDirectionsActive) && (
+        <Navbar
+          user={user}
+          activeTrip={activeTrip}
+          isOnline={isOnline}
+          batteryLevel={batteryLevel}
+          notifications={notifications}
+          onClearNotifications={() => setNotifications([])}
+          onMarkNotificationsRead={() =>
+            setNotifications((prev) => prev.map((n) => (n.read ? n : { ...n, read: true })))
+          }
+          onOpenPreferences={() => {
+            if (activeTab !== 'profile') setPreviousTab(activeTab);
+            setActiveTab('profile');
+          }}
+          onOpenAnalytics={() => setShowAnalyticsModal(true)}
+        />
+      )}
 
       {/* Desktop Top Tab Navigation */}
       <NavigationTabs
@@ -1765,33 +1768,43 @@ export function App() {
         className={`flex-1 min-h-0 relative ${activeTab === 'map' ? 'overflow-hidden' : 'overflow-y-auto'}`}
         style={{ flex: '1 1 0%', minHeight: 0, position: 'relative' }}
       >
-        {activeTab === 'map' && (
-          <div className="absolute inset-0" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
-            <MapView
-              userLocation={userLocation}
-              userSpeed={userSpeed}
-              userHeading={userHeading}
-              batteryLevel={batteryLevel}
-              currentUser={user}
-              defaultAvoidTolls={preferences.avoid_tolls}
-              destination={
-                activeTrip
-                  ? { lat: activeTrip.dest_lat || 11.9416, lng: activeTrip.dest_lng || 79.8083, name: activeTrip.destination }
-                  : undefined
-              }
-              hasActiveTrip={!!activeTrip}
-              isKeyboardOpen={isKeyboardOpen}
-              groupMembers={groupMembers}
-              places={places}
-              stops={stops}
-              meetingPointSuggestion={activeMeetingPoint}
-              onSelectPlaceToNavigate={() => {}}
-              onUpdateUserLocation={(loc) => setUserLocation(loc)}
-              onAddStop={handleAddStop}
-              onAcceptMeetingPoint={(mp) => setActiveMeetingPoint(mp)}
-            />
-          </div>
-        )}
+        <div
+          className="absolute inset-0"
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            display: activeTab === 'map' ? 'block' : 'none'
+          }}
+        >
+          <MapView
+            isVisible={activeTab === 'map'}
+            onDirectionsModeChange={setIsMapDirectionsActive}
+            userLocation={userLocation}
+            userSpeed={userSpeed}
+            userHeading={userHeading}
+            batteryLevel={batteryLevel}
+            currentUser={user}
+            defaultAvoidTolls={preferences.avoid_tolls}
+            destination={
+              activeTrip
+                ? { lat: activeTrip.dest_lat || 11.9416, lng: activeTrip.dest_lng || 79.8083, name: activeTrip.destination }
+                : undefined
+            }
+            hasActiveTrip={!!activeTrip}
+            isKeyboardOpen={isKeyboardOpen}
+            groupMembers={groupMembers}
+            places={places}
+            stops={stops}
+            meetingPointSuggestion={activeMeetingPoint}
+            onSelectPlaceToNavigate={() => {}}
+            onUpdateUserLocation={(loc) => setUserLocation(loc)}
+            onAddStop={handleAddStop}
+            onAcceptMeetingPoint={(mp) => setActiveMeetingPoint(mp)}
+          />
+        </div>
 
         {activeTab === 'group' && (
           <GroupDashboard
