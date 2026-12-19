@@ -570,8 +570,8 @@ export const VectorMapCanvas: React.FC<VectorMapCanvasProps> = ({
     let cancelled = false;
     getVectorMapStyle(mapLayer).then((styleSpec) => {
       if (cancelled || !mapRef.current) return;
-      if (styleSpec.sources && 'osm-raster' in styleSpec.sources && mapLayer === 'standard') return;
-      if (styleSpec.sources && 'esri-satellite' in styleSpec.sources && Object.keys(styleSpec.sources).length === 1 && mapLayer === 'satellite') return;
+      if (styleSpec.sources && 'carto-voyager-raster' in styleSpec.sources && mapLayer === 'standard') return;
+      if (styleSpec.sources && 'esri-places' in styleSpec.sources && mapLayer === 'satellite') return;
       isStyleReadyRef.current = false;
       currentStyleModeRef.current = mapLayer;
       map.setStyle(styleSpec);

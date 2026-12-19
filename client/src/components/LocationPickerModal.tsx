@@ -124,7 +124,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
     let cancelled = false;
     getVectorMapStyle('standard').then((styleSpec) => {
       if (cancelled || !mapRef.current) return;
-      if (styleSpec.sources && 'osm-raster' in styleSpec.sources) return;
+      if (styleSpec.sources && 'carto-voyager-raster' in styleSpec.sources) return;
       map.setStyle(styleSpec);
     });
 
