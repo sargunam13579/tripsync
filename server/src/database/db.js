@@ -134,6 +134,39 @@ function initSchema() {
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS user_place_pins (
+      user_id TEXT NOT NULL,
+      place_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      address TEXT DEFAULT '',
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      category TEXT DEFAULT 'place',
+      is_saved INTEGER DEFAULT 0,
+      custom_label TEXT DEFAULT '',
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, place_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS place_updates (
+      id TEXT PRIMARY KEY,
+      place_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL,
+      text TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS place_photos (
+      id TEXT PRIMARY KEY,
+      place_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL,
+      image_data TEXT NOT NULL,
+      caption TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
       trip_id TEXT NOT NULL,
@@ -253,6 +286,10 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_trip_history_user ON trip_history(user_id, finished_at);
     CREATE INDEX IF NOT EXISTS idx_places_lat_lng ON places(lat, lng);
     CREATE INDEX IF NOT EXISTS idx_places_name_lower ON places(name);
+    CREATE INDEX IF NOT EXISTS idx_user_place_pins_user ON user_place_pins(user_id);
+    CREATE INDEX IF NOT EXISTS idx_place_updates_place ON place_updates(place_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_place_photos_place ON place_photos(place_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_place_reviews_place ON place_reviews(place_id, created_at);
   `);
 }
 

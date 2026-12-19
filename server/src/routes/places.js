@@ -262,8 +262,10 @@ function mapOsmTagsToPlace(el, centerLat, centerLng, requestedCat) {
   if (tags['fuel:octane_95'] || tags['fuel:diesel']) amenities.push('Petrol/Diesel');
   if (tags['socket:type2'] || rawAmenity === 'charging_station') amenities.push('EV Charging');
 
+  const aboutTags = extractRealAboutTags(tags);
+
   const placeId = `osm-${el.type}-${el.id}`;
-  let avgRating = 4.2;
+  let avgRating = null;
   let reviewCount = 0;
   try {
     const revStats = db
@@ -282,16 +284,38 @@ function mapOsmTagsToPlace(el, centerLat, centerLng, requestedCat) {
     subcategory: rawAmenity,
     lat,
     lng,
-    address: addressParts.join(', ') || tags['addr:full'] || 'OpenStreetMap Verified Location',
-    opening_hours: tags.opening_hours || (rawAmenity === 'fuel' || rawAmenity === 'hospital' ? '24/7' : undefined),
+    address: addressParts.join(', ') || tags['addr:full'] || '',
+    opening_hours: tags.opening_hours || undefined,
     phone: tags.phone || tags['contact:phone'] || tags['contact:mobile'] || undefined,
     website: tags.website || tags['contact:website'] || undefined,
     rating: avgRating,
     reviewCount,
-    price_level: 2,
+    price_level: null,
     amenities,
+    aboutTags,
     distanceKm: Math.round(getDistanceKm(centerLat, centerLng, lat, lng) * 10) / 10
   };
+}
+
+function extractRealAboutTags(tags = {}) {
+  const out = [];
+  const pushIf = (key, val) => {
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      out.push({ key, value: String(val).trim() });
+    }
+  };
+  pushIf('Email', tags.email || tags['contact:email']);
+  pushIf('Cuisine', tags.cuisine);
+  pushIf('Wheelchair', tags.wheelchair);
+  pushIf('Air Conditioning', tags.air_conditioning);
+  pushIf('Outdoor Seating', tags.outdoor_seating);
+  pushIf('Operator', tags.operator);
+  pushIf('Brand', tags.brand);
+  pushIf('Description', tags.description);
+  pushIf('Internet / WiFi', tags.internet_access);
+  pushIf('Takeaway', tags.takeaway);
+  pushIf('Parking', tags.parking);
+  return out;
 }
 
 // Reusable Overpass category POI fetcher used by /osm-nearby and /smart-search
@@ -481,6 +505,243 @@ router.get('/transit-nearby', async (req, res) => {
   }
 });
 
+// Inspect any clicked/long-pressed map coordinate (real OSM POI + Nominatim reverse geocode + real DB counts)
+router.get('/inspect-point', async (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    const hintName = req.query.name ? String(req.query.name).trim() : '';
+    const userId = req.query.userId ? String(req.query.userId).trim() : '';
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ error: 'Valid lat and lng are required.' });
+    }
+
+    const ql = `[out:json][timeout:6];nwr["name"](around:65,${lat},${lng});out center 5;`;
+    const fetchNominatimReverse = async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&accept-language=en&addressdetails=1&extratags=1&namedetails=1`;
+        const resp = await fetch(url, {
+          headers: { 'User-Agent': 'TripSyncApp/1.0 (https://tripsync-5z4z.onrender.com)' },
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (!resp.ok) return null;
+        return await resp.json();
+      } catch {
+        clearTimeout(timer);
+        return null;
+      }
+    };
+
+    const [osmElements, revData] = await Promise.all([queryOverpass(ql), fetchNominatimReverse()]);
+
+    // Find closest named OSM element within 65m
+    let closestPoi = null;
+    let closestDist = Infinity;
+    if (Array.isArray(osmElements)) {
+      for (const el of osmElements) {
+        const mapped = mapOsmTagsToPlace(el, lat, lng, 'place');
+        if (!mapped) continue;
+        const d = getDistanceKm(lat, lng, mapped.lat, mapped.lng);
+        if (d < closestDist) {
+          closestDist = d;
+          closestPoi = mapped;
+        }
+      }
+    }
+
+    let place;
+    const revAddr = revData?.display_name || '';
+    const revExtra = revData?.extratags || {};
+    const revShortName =
+      revData?.name ||
+      revData?.namedetails?.['name:en'] ||
+      revData?.namedetails?.name ||
+      revData?.address?.amenity ||
+      revData?.address?.tourism ||
+      revData?.address?.shop ||
+      revData?.address?.building ||
+      revData?.address?.road ||
+      revData?.address?.neighbourhood ||
+      revData?.address?.suburb ||
+      revData?.address?.village ||
+      revData?.address?.town ||
+      revData?.address?.city ||
+      hintName ||
+      `Dropped Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+
+    if (closestPoi) {
+      place = {
+        ...closestPoi,
+        address: closestPoi.address || revAddr,
+        opening_hours: closestPoi.opening_hours || revExtra.opening_hours || undefined,
+        phone: closestPoi.phone || revExtra.phone || revExtra['contact:phone'] || undefined,
+        website: closestPoi.website || revExtra.website || revExtra['contact:website'] || undefined,
+        isDroppedPin: false
+      };
+    } else {
+      const mergedAbout = extractRealAboutTags(revExtra);
+      const amenities = [];
+      if (revExtra.cuisine) amenities.push(`Cuisine: ${revExtra.cuisine}`);
+      if (revExtra.wheelchair === 'yes') amenities.push('Wheelchair Access');
+      if (revExtra.internet_access === 'wlan' || revExtra.internet_access === 'yes') amenities.push('Free WiFi');
+      place = {
+        id: `pin-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+        name: hintName || revShortName,
+        category: revData?.category || 'place',
+        subcategory: revData?.type || 'dropped_pin',
+        lat,
+        lng,
+        address: revAddr,
+        opening_hours: revExtra.opening_hours || undefined,
+        phone: revExtra.phone || revExtra['contact:phone'] || undefined,
+        website: revExtra.website || revExtra['contact:website'] || undefined,
+        rating: null,
+        reviewCount: 0,
+        price_level: null,
+        amenities,
+        aboutTags: mergedAbout,
+        isDroppedPin: true
+      };
+    }
+
+    // Attach real TripSync DB counts & user saved/label state
+    try {
+      const revStats = db
+        .prepare('SELECT AVG(rating) as avgRating, COUNT(*) as cnt FROM place_reviews WHERE place_id = ?')
+        .get(place.id);
+      if (revStats && revStats.cnt > 0) {
+        place.rating = Math.round(revStats.avgRating * 10) / 10;
+        place.reviewCount = revStats.cnt;
+      } else {
+        place.rating = null;
+        place.reviewCount = 0;
+      }
+      const updStats = db.prepare('SELECT COUNT(*) as cnt FROM place_updates WHERE place_id = ?').get(place.id);
+      place.updatesCount = updStats?.cnt || 0;
+      const phoStats = db.prepare('SELECT COUNT(*) as cnt FROM place_photos WHERE place_id = ?').get(place.id);
+      place.photosCount = phoStats?.cnt || 0;
+
+      if (userId) {
+        const pinRow = db
+          .prepare('SELECT is_saved, custom_label FROM user_place_pins WHERE user_id = ? AND place_id = ?')
+          .get(userId, place.id);
+        place.isSaved = Boolean(pinRow?.is_saved);
+        place.customLabel = pinRow?.custom_label || '';
+      }
+    } catch {}
+
+    res.json({ place });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get & Upsert Saved Places & Custom Labels per user
+router.get('/user-pins/:userId', (req, res) => {
+  try {
+    const { userId } = req.params;
+    const rows = db
+      .prepare(
+        "SELECT user_id, place_id, name, address, lat, lng, category, is_saved, custom_label, updated_at FROM user_place_pins WHERE user_id = ? AND (is_saved = 1 OR custom_label != '') ORDER BY updated_at DESC"
+      )
+      .all(userId);
+    res.json({
+      pins: rows.map((r) => ({
+        userId: r.user_id,
+        placeId: r.place_id,
+        name: r.name,
+        address: r.address,
+        lat: r.lat,
+        lng: r.lng,
+        category: r.category,
+        isSaved: Boolean(r.is_saved),
+        customLabel: r.custom_label || '',
+        updatedAt: r.updated_at
+      }))
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/user-pins', (req, res) => {
+  try {
+    const {
+      userId,
+      placeId,
+      name,
+      address = '',
+      lat,
+      lng,
+      category = 'place',
+      isSaved = false,
+      customLabel = ''
+    } = req.body || {};
+
+    if (!userId || !placeId || !name || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) {
+      return res.status(400).json({ error: 'userId, placeId, name, lat, and lng are required.' });
+    }
+
+    const cleanLabel = String(customLabel || '').trim();
+    const savedFlag = isSaved ? 1 : 0;
+
+    if (!savedFlag && !cleanLabel) {
+      db.prepare('DELETE FROM user_place_pins WHERE user_id = ? AND place_id = ?').run(userId, placeId);
+    } else {
+      db.ensureGuestUser(userId, 'Traveler');
+      db.prepare(`
+        INSERT INTO user_place_pins (user_id, place_id, name, address, lat, lng, category, is_saved, custom_label, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, place_id) DO UPDATE SET
+          name = excluded.name,
+          address = excluded.address,
+          lat = excluded.lat,
+          lng = excluded.lng,
+          category = excluded.category,
+          is_saved = excluded.is_saved,
+          custom_label = excluded.custom_label,
+          updated_at = CURRENT_TIMESTAMP
+      `).run(userId, placeId, String(name).trim(), String(address || ''), Number(lat), Number(lng), category || 'place', savedFlag, cleanLabel);
+    }
+
+    const rows = db
+      .prepare(
+        "SELECT user_id, place_id, name, address, lat, lng, category, is_saved, custom_label, updated_at FROM user_place_pins WHERE user_id = ? AND (is_saved = 1 OR custom_label != '') ORDER BY updated_at DESC"
+      )
+      .all(userId);
+    const pins = rows.map((r) => ({
+      userId: r.user_id,
+      placeId: r.place_id,
+      name: r.name,
+      address: r.address,
+      lat: r.lat,
+      lng: r.lng,
+      category: r.category,
+      isSaved: Boolean(r.is_saved),
+      customLabel: r.custom_label || '',
+      updatedAt: r.updated_at
+    }));
+    const pin = pins.find((p) => p.placeId === placeId) || {
+      userId,
+      placeId,
+      name,
+      address,
+      lat: Number(lat),
+      lng: Number(lng),
+      category,
+      isSaved: false,
+      customLabel: ''
+    };
+    res.json({ success: true, pin, pins });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Get & Add User Reviews for any Map Place
 router.get('/:placeId/reviews', (req, res) => {
   try {
@@ -516,6 +777,81 @@ router.post('/:placeId/reviews', (req, res) => {
       .all(placeId);
     const avg = Math.round((reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviews.length) * 10) / 10;
     res.json({ success: true, reviews, avgRating: avg });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get & Post TripSync Traveler Updates for any Map Place
+router.get('/:placeId/updates', (req, res) => {
+  try {
+    const { placeId } = req.params;
+    const updates = db
+      .prepare('SELECT id, place_id, user_id, user_name, text, created_at FROM place_updates WHERE place_id = ? ORDER BY created_at DESC LIMIT 30')
+      .all(placeId);
+    res.json({ updates });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:placeId/updates', (req, res) => {
+  try {
+    const { placeId } = req.params;
+    const { userId, userName, text } = req.body || {};
+    const cleanText = String(text || '').trim();
+    if (!userId || !cleanText) {
+      return res.status(400).json({ error: 'userId and update text are required.' });
+    }
+    db.ensureGuestUser(userId, userName);
+    const id = 'upd-' + Date.now();
+    db.prepare(
+      'INSERT INTO place_updates (id, place_id, user_id, user_name, text) VALUES (?, ?, ?, ?, ?)'
+    ).run(id, placeId, userId, userName || 'Traveler', cleanText);
+
+    const updates = db
+      .prepare('SELECT id, place_id, user_id, user_name, text, created_at FROM place_updates WHERE place_id = ? ORDER BY created_at DESC LIMIT 30')
+      .all(placeId);
+    res.json({ success: true, updates });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get & Upload TripSync Traveler Photos for any Map Place
+router.get('/:placeId/photos', (req, res) => {
+  try {
+    const { placeId } = req.params;
+    const photos = db
+      .prepare('SELECT id, place_id, user_id, user_name, image_data, caption, created_at FROM place_photos WHERE place_id = ? ORDER BY created_at DESC LIMIT 20')
+      .all(placeId);
+    res.json({ photos });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:placeId/photos', (req, res) => {
+  try {
+    const { placeId } = req.params;
+    const { userId, userName, imageData, caption = '' } = req.body || {};
+    const imgStr = String(imageData || '');
+    if (!userId || !imgStr.startsWith('data:image/')) {
+      return res.status(400).json({ error: 'userId and valid base64 imageData are required.' });
+    }
+    if (imgStr.length > 600000) {
+      return res.status(413).json({ error: 'Image is too large. Please pick a smaller photo.' });
+    }
+    db.ensureGuestUser(userId, userName);
+    const id = 'pho-' + Date.now();
+    db.prepare(
+      'INSERT INTO place_photos (id, place_id, user_id, user_name, image_data, caption) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(id, placeId, userId, userName || 'Traveler', imgStr, String(caption || '').trim());
+
+    const photos = db
+      .prepare('SELECT id, place_id, user_id, user_name, image_data, caption, created_at FROM place_photos WHERE place_id = ? ORDER BY created_at DESC LIMIT 20')
+      .all(placeId);
+    res.json({ success: true, photos });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -38,7 +38,13 @@ import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
 import { PlaceDetailSheet, RichPlace } from './PlaceDetailSheet';
 import { getAccurateCurrentLocation, watchCompassHeading, formatCompassDirection } from '../utils/gps';
-import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
+import { geocodeSearch, reverseGeocode, GeocodeCandidate } from '../utils/geocode';
+import {
+  getLocalUserPlacePins,
+  mergeUserPlacePins,
+  saveLocalUserPlacePin,
+  UserPlacePin
+} from '../utils/placeHelpers';
 import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { getDistanceKm } from '../utils/geo';
 import { api } from '../services/api';
@@ -172,6 +178,66 @@ const createMeetingPointIcon = () => {
     iconAnchor: [22, 22]
   });
 };
+
+const createDroppedPinIcon = () => {
+  return L.divIcon({
+    className: 'dropped-pin-marker',
+    html: `
+      <div style="background: #f43f5e; width: 32px; height: 32px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); border: 3px solid white; box-shadow: 0 6px 14px rgba(244,63,94,0.55); display: flex; align-items: center; justify-content: center;">
+        <div style="width: 10px; height: 10px; border-radius: 50%; background: white;"></div>
+      </div>
+    `,
+    iconSize: [32, 32],
+    iconAnchor: [16, 32]
+  });
+};
+
+const createSavedPinIcon = (label?: string) => {
+  const safeLabel = label ? label.replace(/[<>&"']/g, '').slice(0, 14) : '';
+  if (safeLabel) {
+    return L.divIcon({
+      className: 'labeled-place-marker',
+      html: `
+        <div style="display: flex; align-items: center; gap: 4px; background: #0f172a; color: #fde68a; border: 2px solid #f59e0b; border-radius: 999px; padding: 3px 8px; font-size: 11px; font-weight: 800; white-space: nowrap; box-shadow: 0 4px 12px rgba(0,0,0,0.55);">
+          <span>🏷️</span><span>${safeLabel}</span>
+        </div>
+      `,
+      iconSize: [110, 26],
+      iconAnchor: [55, 13]
+    });
+  }
+  return L.divIcon({
+    className: 'saved-place-marker',
+    html: `
+      <div style="background: #f59e0b; width: 28px; height: 28px; border-radius: 50%; border: 2px solid white; box-shadow: 0 4px 12px rgba(245,158,11,0.55); display: flex; align-items: center; justify-content: center; font-size: 13px;">
+        🔖
+      </div>
+    `,
+    iconSize: [28, 28],
+    iconAnchor: [14, 14]
+  });
+};
+
+/** Opens Place Details Bottom Sheet on any map click or mobile long-press (contextmenu). */
+function MapTapInspector({
+  disabled,
+  onInspect
+}: {
+  disabled: boolean;
+  onInspect: (lat: number, lng: number) => void;
+}) {
+  useMapEvents({
+    click(e) {
+      if (disabled) return;
+      onInspect(e.latlng.lat, e.latlng.lng);
+    },
+    contextmenu(e) {
+      if (disabled) return;
+      onInspect(e.latlng.lat, e.latlng.lng);
+    }
+  });
+  return null;
+}
 
 /** Leaflet TileLayer powered by CacheStorage for instant offline tile serving. */
 function CachedMapTileLayer({ mapLayer }: { mapLayer: 'standard' | 'satellite' }) {
@@ -418,6 +484,103 @@ export const MapView: React.FC<MapViewProps> = ({
   const [streetViewTarget, setStreetViewTarget] = useState<{ lat: number; lng: number; name: string } | null>(null);
   const [showOfflineModal, setShowOfflineModal] = useState(false);
   const [selectedPlaceDetail, setSelectedPlaceDetail] = useState<RichPlace | null>(null);
+  const [droppedPin, setDroppedPin] = useState<{ lat: number; lng: number } | null>(null);
+  const [userPins, setUserPins] = useState<UserPlacePin[]>(() =>
+    currentUser?.id ? getLocalUserPlacePins(currentUser.id) : []
+  );
+  const inspectReqIdRef = useRef(0);
+
+  // Sync saved & labeled pins from server + localStorage
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const localPins = getLocalUserPlacePins(currentUser.id);
+    setUserPins(localPins);
+    let cancelled = false;
+    api
+      .get(`/places/user-pins/${encodeURIComponent(currentUser.id)}`)
+      .then((res) => {
+        if (cancelled) return;
+        const serverPins: UserPlacePin[] = Array.isArray(res.data?.pins) ? res.data.pins : [];
+        const merged = mergeUserPlacePins(serverPins, localPins);
+        setUserPins(merged);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id]);
+
+  const handleUpdateUserPin = (nextPin: UserPlacePin) => {
+    if (!currentUser?.id) return;
+    saveLocalUserPlacePin(currentUser.id, nextPin);
+    setUserPins((prev) => {
+      const rest = prev.filter((p) => p.placeId !== nextPin.placeId);
+      return nextPin.isSaved || nextPin.customLabel.trim() ? [nextPin, ...rest] : rest;
+    });
+    setSelectedPlaceDetail((cur) =>
+      cur && cur.id === nextPin.placeId
+        ? { ...cur, isSaved: nextPin.isSaved, customLabel: nextPin.customLabel }
+        : cur
+    );
+  };
+
+  const handleInspectPoint = async (lat: number, lng: number, hintName?: string) => {
+    const reqId = ++inspectReqIdRef.current;
+    const fallbackId = `pin-${lat.toFixed(4)}-${lng.toFixed(4)}`;
+    setDroppedPin({ lat, lng });
+    setSelectedPlaceDetail({
+      id: fallbackId,
+      name: hintName || 'Inspecting location...',
+      category: 'place',
+      lat,
+      lng,
+      address: '',
+      rating: null,
+      price_level: null,
+      amenities: [],
+      isLoading: true,
+      isDroppedPin: true
+    });
+
+    try {
+      const res = await api.get('/places/inspect-point', {
+        params: {
+          lat,
+          lng,
+          name: hintName || undefined,
+          userId: currentUser?.id || undefined
+        },
+        timeout: 7000
+      });
+      if (reqId !== inspectReqIdRef.current) return;
+      if (res.data?.place) {
+        setSelectedPlaceDetail({ ...res.data.place, isLoading: false });
+        return;
+      }
+    } catch {}
+
+    // Offline / cold-start fallback using real Nominatim reverse geocode (zero fake ratings/hours)
+    const revAddr = await reverseGeocode(lat, lng);
+    if (reqId !== inspectReqIdRef.current) return;
+    const existingPin = userPins.find((p) => p.placeId === fallbackId);
+    setSelectedPlaceDetail({
+      id: fallbackId,
+      name: hintName || revAddr.split(',')[0] || `Dropped Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+      category: 'place',
+      lat,
+      lng,
+      address: revAddr,
+      rating: null,
+      reviewCount: 0,
+      price_level: null,
+      amenities: [],
+      aboutTags: [],
+      isLoading: false,
+      isDroppedPin: true,
+      isSaved: existingPin?.isSaved || false,
+      customLabel: existingPin?.customLabel || ''
+    });
+  };
 
   // Viewport tracking for 3D buildings / Nearby / Offline downloads
   const [viewportCenter, setViewportCenter] = useState<{ lat: number; lng: number; zoom: number } | null>(null);
@@ -1493,6 +1656,7 @@ export const MapView: React.FC<MapViewProps> = ({
         >
           <CachedMapTileLayer mapLayer={mapLayer} />
           <ViewportObserver onCenterChange={setViewportCenter} />
+          <MapTapInspector disabled={isNavigating} onInspect={(lat, lng) => handleInspectPoint(lat, lng)} />
           <MapRecenter
             userLocation={userLocation}
             searchedLocation={searchedLocation}
@@ -1638,20 +1802,14 @@ export const MapView: React.FC<MapViewProps> = ({
                     </button>
                     <button
                       onClick={() =>
-                        setSelectedPlaceDetail({
-                          id: `pin-${searchedLocation.lat.toFixed(4)}-${searchedLocation.lng.toFixed(4)}`,
-                          name: searchedLocation.name.split(',')[0],
-                          category: 'place',
-                          lat: searchedLocation.lat,
-                          lng: searchedLocation.lng,
-                          address: searchedLocation.name,
-                          rating: 4.5,
-                          price_level: 2,
-                          amenities: []
-                        })
+                        handleInspectPoint(
+                          searchedLocation.lat,
+                          searchedLocation.lng,
+                          searchedLocation.name.split(',')[0]
+                        )
                       }
                       className="bg-slate-800 text-white font-bold py-1.5 px-2 rounded text-xs shadow flex items-center"
-                      title="Details & Reviews"
+                      title="Place Details"
                     >
                       <Info className="w-3.5 h-3.5" />
                     </button>
@@ -1732,10 +1890,42 @@ export const MapView: React.FC<MapViewProps> = ({
               position={[p.lat, p.lng]}
               icon={createPlaceIcon(p.category)}
               eventHandlers={{
-                click: () => setSelectedPlaceDetail(p)
+                click: (e) => {
+                  L.DomEvent.stopPropagation(e);
+                  setSelectedPlaceDetail(p);
+                }
               }}
             />
           ))}
+
+          {/* Saved & Custom-Labeled User Pins */}
+          {userPins.map((up) => (
+            <Marker
+              key={`saved-${up.placeId}`}
+              position={[up.lat, up.lng]}
+              icon={createSavedPinIcon(up.customLabel)}
+              eventHandlers={{
+                click: (e) => {
+                  L.DomEvent.stopPropagation(e);
+                  handleInspectPoint(up.lat, up.lng, up.name);
+                }
+              }}
+            />
+          ))}
+
+          {/* Dropped Inspection Pin */}
+          {droppedPin && (
+            <Marker
+              position={[droppedPin.lat, droppedPin.lng]}
+              icon={createDroppedPinIcon()}
+              eventHandlers={{
+                click: (e) => {
+                  L.DomEvent.stopPropagation(e);
+                  handleInspectPoint(droppedPin.lat, droppedPin.lng);
+                }
+              }}
+            />
+          )}
         </MapContainer>
       </div>
 
@@ -1836,11 +2026,18 @@ export const MapView: React.FC<MapViewProps> = ({
         place={selectedPlaceDetail}
         currentUser={currentUser}
         hasActiveTrip={hasActiveTrip}
-        onClose={() => setSelectedPlaceDetail(null)}
+        userPin={
+          selectedPlaceDetail ? userPins.find((p) => p.placeId === selectedPlaceDetail.id) || null : null
+        }
+        onClose={() => {
+          setSelectedPlaceDetail(null);
+          setDroppedPin(null);
+        }}
         onNavigate={(p) => {
           const loc = { lat: p.lat, lng: p.lng, name: p.name };
           setSearchedLocation(loc);
           setRouteDestination(loc);
+          setDroppedPin(null);
           setIsNavigating(true);
         }}
         onOpenStreetView={(p) => {
@@ -1848,6 +2045,7 @@ export const MapView: React.FC<MapViewProps> = ({
           setStreetViewTarget({ lat: p.lat, lng: p.lng, name: p.name });
         }}
         onAddStop={onAddStop}
+        onUpdateUserPin={handleUpdateUserPin}
       />
     </div>
   );

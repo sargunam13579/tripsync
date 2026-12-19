@@ -1,7 +1,34 @@
-import React, { useEffect, useState } from 'react';
-import { Camera, Clock, Globe, MapPin, Navigation, Phone, Plus, Star, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bookmark,
+  Camera,
+  Clock,
+  ExternalLink,
+  Globe,
+  Info,
+  Loader2,
+  MapPin,
+  MessageSquarePlus,
+  Navigation,
+  Phone,
+  Plus,
+  Share2,
+  Star,
+  Tag,
+  Upload,
+  X
+} from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capacitor/camera';
+import { Share } from '@capacitor/share';
 import { Place, User } from '../types';
 import { api } from '../services/api';
+import { fetchStreetPhotos, StreetPhoto } from '../utils/mapExtras';
+import {
+  evaluateOsmOpeningHours,
+  resizeImageToPlacePhoto,
+  UserPlacePin
+} from '../utils/placeHelpers';
 
 export interface PlaceReview {
   id: string;
@@ -12,63 +39,210 @@ export interface PlaceReview {
   created_at: string;
 }
 
-export interface RichPlace extends Place {
+export interface PlaceUpdate {
+  id: string;
+  user_id: string;
+  user_name: string;
+  text: string;
+  created_at: string;
+}
+
+export interface TravelerPhoto {
+  id: string;
+  user_id: string;
+  user_name: string;
+  image_data: string;
+  caption: string;
+  created_at: string;
+}
+
+export interface RichPlace extends Omit<Place, 'rating' | 'price_level'> {
+  rating?: number | null;
+  price_level?: number | null;
   website?: string;
   reviewCount?: number;
+  updatesCount?: number;
+  photosCount?: number;
+  aboutTags?: { key: string; value: string }[];
+  isLoading?: boolean;
+  isDroppedPin?: boolean;
+  isSaved?: boolean;
+  customLabel?: string;
 }
 
 interface PlaceDetailSheetProps {
   place: RichPlace | null;
   currentUser?: User | null;
   hasActiveTrip?: boolean;
+  userPin?: UserPlacePin | null;
   onClose: () => void;
   onNavigate: (place: RichPlace) => void;
   onOpenStreetView: (place: RichPlace) => void;
-  onAddStop?: (place: RichPlace) => void;
+  onAddStop?: (place: Place) => void;
+  onUpdateUserPin?: (pin: UserPlacePin) => void;
 }
 
-/** Interactive Google Maps-style place details panel with OSM hours/phone and TripSync reviews. */
+type SheetTab = 'overview' | 'reviews' | 'photos' | 'updates' | 'about';
+
 export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   place,
   currentUser,
   hasActiveTrip = false,
+  userPin,
   onClose,
   onNavigate,
   onOpenStreetView,
-  onAddStop
+  onAddStop,
+  onUpdateUserPin
 }) => {
+  const [activeTab, setActiveTab] = useState<SheetTab>('overview');
+
+  // Real SQLite community state
   const [reviews, setReviews] = useState<PlaceReview[]>([]);
   const [avgRating, setAvgRating] = useState<number | null>(null);
   const [ratingInput, setRatingInput] = useState(5);
   const [commentInput, setCommentInput] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingReview, setSubmittingReview] = useState(false);
 
+  const [updates, setUpdates] = useState<PlaceUpdate[]>([]);
+  const [updateInput, setUpdateInput] = useState('');
+  const [submittingUpdate, setSubmittingUpdate] = useState(false);
+
+  const [travelerPhotos, setTravelerPhotos] = useState<TravelerPhoto[]>([]);
+  const [wikiPhotos, setWikiPhotos] = useState<StreetPhoto[]>([]);
+  const [loadingPhotos, setLoadingPhotos] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [lightboxImg, setLightboxImg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Label editor state
+  const [showLabelEditor, setShowLabelEditor] = useState(false);
+  const [labelDraft, setLabelDraft] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
+
+  const isSaved = userPin ? userPin.isSaved : Boolean(place?.isSaved);
+  const customLabel = userPin ? userPin.customLabel : place?.customLabel || '';
+
+  // Reset tab & load real data whenever place ID changes
   useEffect(() => {
-    if (!place) return;
+    if (!place || place.isLoading) return;
     let cancelled = false;
+
+    setActiveTab('overview');
+    setShowLabelEditor(false);
+    setLabelDraft(userPin?.customLabel || place.customLabel || '');
     setReviews([]);
     setAvgRating(null);
+    setUpdates([]);
+    setTravelerPhotos([]);
+    setWikiPhotos([]);
+    setLoadingPhotos(true);
+
+    const encId = encodeURIComponent(place.id);
     api
-      .get(`/places/${encodeURIComponent(place.id)}/reviews`)
+      .get(`/places/${encId}/reviews`)
       .then((res) => {
         if (cancelled) return;
         if (Array.isArray(res.data?.reviews)) setReviews(res.data.reviews);
-        if (res.data?.avgRating) setAvgRating(res.data.avgRating);
+        setAvgRating(res.data?.avgRating ?? null);
       })
       .catch(() => {});
+
+    api
+      .get(`/places/${encId}/updates`)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.data?.updates)) setUpdates(res.data.updates);
+      })
+      .catch(() => {});
+
+    Promise.all([
+      api
+        .get(`/places/${encId}/photos`)
+        .then((res) => (Array.isArray(res.data?.photos) ? res.data.photos : []))
+        .catch(() => []),
+      fetchStreetPhotos(place.lat, place.lng, 1500).catch(() => [])
+    ])
+      .then(([userPh, wmPh]) => {
+        if (cancelled) return;
+        setTravelerPhotos(userPh);
+        setWikiPhotos(wmPh);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPhotos(false);
+      });
+
     return () => {
       cancelled = true;
     };
-  }, [place?.id]);
+  }, [place?.id, place?.isLoading]);
 
   if (!place) return null;
 
-  const displayRating = avgRating || place.rating || 4.2;
+  const hoursEval = evaluateOsmOpeningHours(place.opening_hours);
+  const realRating = avgRating !== null ? avgRating : reviews.length > 0 ? avgRating : place.rating ?? null;
+  const realReviewCount = reviews.length > 0 ? reviews.length : place.reviewCount || 0;
+
+  const persistUserPin = async (nextSaved: boolean, nextLabel: string) => {
+    if (!currentUser?.id) return;
+    setSavingPin(true);
+    const optimistic: UserPlacePin = {
+      userId: currentUser.id,
+      placeId: place.id,
+      name: place.name,
+      address: place.address || '',
+      lat: place.lat,
+      lng: place.lng,
+      category: place.category || 'place',
+      isSaved: nextSaved,
+      customLabel: nextLabel.trim()
+    };
+    onUpdateUserPin?.(optimistic);
+    try {
+      const res = await api.post('/places/user-pins', optimistic);
+      if (res.data?.pin) {
+        onUpdateUserPin?.(res.data.pin);
+      }
+    } catch {
+      // Keep local update saved offline via parent handler
+    } finally {
+      setSavingPin(false);
+    }
+  };
+
+  const handleToggleSave = () => {
+    persistUserPin(!isSaved, customLabel);
+  };
+
+  const handleSaveLabel = (labelText: string) => {
+    persistUserPin(isSaved, labelText);
+    setShowLabelEditor(false);
+  };
+
+  const handleSharePlace = async () => {
+    const mapsLink = `https://www.google.com/maps/search/?api=1&query=${place.lat},${place.lng}`;
+    const msg = `${place.name}${place.address ? `\n${place.address}` : ''}\n${place.lat.toFixed(5)}, ${place.lng.toFixed(5)}\n${mapsLink}`;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await Share.share({ title: place.name, text: msg, dialogTitle: 'Share Location' });
+        return;
+      } catch {}
+    }
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: place.name, text: msg, url: mapsLink });
+        return;
+      } catch {}
+    }
+    try {
+      await navigator.clipboard.writeText(msg);
+      alert('Location details copied!');
+    } catch {}
+  };
 
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser?.id) return;
-    setSubmitting(true);
+    setSubmittingReview(true);
     try {
       const res = await api.post(`/places/${encodeURIComponent(place.id)}/reviews`, {
         userId: currentUser.id,
@@ -77,192 +251,687 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
         comment: commentInput
       });
       if (Array.isArray(res.data?.reviews)) setReviews(res.data.reviews);
-      if (res.data?.avgRating) setAvgRating(res.data.avgRating);
+      setAvgRating(res.data?.avgRating ?? null);
       setCommentInput('');
     } catch {
-      alert('Unable to post review right now.');
+      alert('Unable to post review right now. Check connection.');
     } finally {
-      setSubmitting(false);
+      setSubmittingReview(false);
     }
   };
 
+  const handleSubmitUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser?.id || !updateInput.trim()) return;
+    setSubmittingUpdate(true);
+    try {
+      const res = await api.post(`/places/${encodeURIComponent(place.id)}/updates`, {
+        userId: currentUser.id,
+        userName: currentUser.name,
+        text: updateInput.trim()
+      });
+      if (Array.isArray(res.data?.updates)) setUpdates(res.data.updates);
+      setUpdateInput('');
+    } catch {
+      alert('Unable to post update right now. Check connection.');
+    } finally {
+      setSubmittingUpdate(false);
+    }
+  };
+
+  const uploadResizedPhoto = async (rawDataUrl: string) => {
+    if (!currentUser?.id) return;
+    setUploadingPhoto(true);
+    try {
+      const resized = await resizeImageToPlacePhoto(rawDataUrl);
+      const res = await api.post(`/places/${encodeURIComponent(place.id)}/photos`, {
+        userId: currentUser.id,
+        userName: currentUser.name,
+        imageData: resized,
+        caption: ''
+      });
+      if (Array.isArray(res.data?.photos)) setTravelerPhotos(res.data.photos);
+    } catch {
+      alert('Unable to upload photo right now.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handlePickPhoto = async () => {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const photo = await CapacitorCamera.getPhoto({
+          quality: 72,
+          width: 720,
+          allowEditing: false,
+          resultType: CameraResultType.DataUrl,
+          source: CameraSource.Prompt
+        });
+        if (photo.dataUrl) {
+          await uploadResizedPhoto(photo.dataUrl);
+          return;
+        }
+      } catch {}
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (typeof reader.result === 'string') {
+        await uploadResizedPhoto(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const tabs: { id: SheetTab; label: string }[] = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'reviews', label: `Reviews${realReviewCount > 0 ? ` (${realReviewCount})` : ''}` },
+    { id: 'photos', label: `Photos${travelerPhotos.length + wikiPhotos.length > 0 ? ` (${travelerPhotos.length + wikiPhotos.length})` : ''}` },
+    { id: 'updates', label: `Updates${updates.length > 0 ? ` (${updates.length})` : ''}` },
+    { id: 'about', label: 'About' }
+  ];
+
+  const externalPanoUrl = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${place.lat},${place.lng}`;
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-slate-900 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-2xl w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
-        <div className="p-4 border-b border-slate-800 flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
-                {place.subcategory || place.category}
-              </span>
-              <span className="text-xs font-bold text-amber-400 flex items-center gap-1">
-                <Star className="w-3.5 h-3.5 fill-amber-400" /> {displayRating}
-                {(reviews.length > 0 || (place.reviewCount || 0) > 0) && (
-                  <span className="text-slate-400 font-normal">
-                    ({reviews.length || place.reviewCount} reviews)
-                  </span>
-                )}
-              </span>
-              {place.distanceKm != null && (
-                <span className="text-[11px] text-emerald-400 font-semibold">{place.distanceKm} km away</span>
-              )}
-            </div>
-            <h3 className="text-base sm:text-lg font-extrabold text-white">{place.name}</h3>
-            {place.address && (
-              <p className="text-xs text-slate-400 flex items-start gap-1">
-                <MapPin className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
-                <span>{place.address}</span>
-              </p>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+    <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-slate-900 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-2xl w-full max-w-lg max-h-[82vh] flex flex-col overflow-hidden shadow-2xl">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleFileInput}
+          className="hidden"
+        />
+
+        {/* Drag Handle Pill */}
+        <div className="flex justify-center pt-2.5 pb-1 shrink-0">
+          <div className="w-10 h-1 rounded-full bg-slate-600" />
         </div>
 
-        <div className="p-4 space-y-4 overflow-y-auto">
-          {/* Quick Actions */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        {/* Bottom Sheet Header */}
+        <div className="px-4 pb-3 pt-1 border-b border-slate-800 space-y-2.5 shrink-0">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1 flex-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {customLabel && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 inline-flex items-center gap-1">
+                    <Tag className="w-2.5 h-2.5" /> {customLabel}
+                  </span>
+                )}
+                <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
+                  {place.isDroppedPin ? 'Dropped Pin' : (place.subcategory || place.category).replace(/_/g, ' ')}
+                </span>
+                {place.distanceKm != null && (
+                  <span className="text-[11px] text-emerald-400 font-semibold">{place.distanceKm} km away</span>
+                )}
+              </div>
+
+              <h3 className="text-base sm:text-lg font-extrabold text-white leading-snug">
+                {place.name}
+              </h3>
+
+              {/* Honest Rating & Real OSM Open/Closed Row */}
+              {!place.isLoading && (
+                <div className="flex items-center gap-2.5 text-xs flex-wrap">
+                  {realRating !== null && realReviewCount > 0 ? (
+                    <span className="font-bold text-amber-400 flex items-center gap-1">
+                      <Star className="w-3.5 h-3.5 fill-amber-400" />
+                      {realRating}
+                      <span className="text-slate-400 font-normal">({realReviewCount} TripSync)</span>
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">No TripSync ratings yet</span>
+                  )}
+
+                  {hoursEval && hoursEval.status !== 'unknown' && (
+                    <span
+                      className={`text-[11px] font-bold ${
+                        hoursEval.status === 'open' ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      • {hoursEval.status === 'open' ? 'Open now' : 'Closed'}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
-              onClick={() => {
-                onNavigate(place);
-                onClose();
-              }}
-              className="py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+              onClick={onClose}
+              className="p-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
+              title="Close"
             >
-              <Navigation className="w-3.5 h-3.5" /> Directions
+              <X className="w-4 h-4" />
             </button>
-            <button
-              type="button"
-              onClick={() => onOpenStreetView(place)}
-              className="py-2.5 px-3 bg-cyan-600/20 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-cyan-500/40 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
-            >
-              <Camera className="w-3.5 h-3.5" /> Street Photos
-            </button>
-            {hasActiveTrip && onAddStop && (
+          </div>
+
+          {/* Horizontal Action Buttons Strip */}
+          {!place.isLoading && (
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
               <button
                 type="button"
                 onClick={() => {
-                  onAddStop(place);
+                  onNavigate(place);
                   onClose();
                 }}
-                className="py-2.5 px-3 bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 col-span-2 sm:col-span-1"
+                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 shadow"
               >
-                <Plus className="w-3.5 h-3.5" /> Add Stop
+                <Navigation className="w-3.5 h-3.5" /> Directions
               </button>
-            )}
-          </div>
 
-          {/* OpenStreetMap Live Metadata */}
-          <div className="space-y-2 text-xs bg-slate-800/50 border border-slate-800 rounded-xl p-3">
-            {place.opening_hours && (
-              <div className="flex items-center gap-2 text-slate-200">
-                <Clock className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>
-                  <strong className="text-slate-400">Hours:</strong> {place.opening_hours}
-                </span>
-              </div>
-            )}
-            {place.phone && (
-              <a href={`tel:${place.phone}`} className="flex items-center gap-2 text-indigo-300 hover:underline">
-                <Phone className="w-4 h-4 text-indigo-400 shrink-0" />
-                <span>{place.phone}</span>
-              </a>
-            )}
-            {place.website && (
-              <a
-                href={place.website}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-2 text-cyan-300 hover:underline truncate"
+              {place.phone && (
+                <a
+                  href={`tel:${place.phone}`}
+                  className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <Phone className="w-3.5 h-3.5" /> Call
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={handleToggleSave}
+                disabled={savingPin}
+                className={`px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 border shrink-0 transition-colors ${
+                  isSaved
+                    ? 'bg-amber-500/25 border-amber-400 text-amber-300'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                }`}
               >
-                <Globe className="w-4 h-4 text-cyan-400 shrink-0" />
-                <span className="truncate">{place.website}</span>
-              </a>
-            )}
-            {place.amenities && place.amenities.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {place.amenities.map((a, i) => (
-                  <span
-                    key={i}
-                    className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] text-slate-300"
-                  >
-                    {a}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
+                <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-amber-300' : ''}`} />
+                {isSaved ? 'Saved' : 'Save'}
+              </button>
 
-          {/* Reviews Section */}
-          <div className="space-y-3">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              TripSync Ratings &amp; Reviews ({reviews.length})
-            </h4>
+              <button
+                type="button"
+                onClick={() => {
+                  setLabelDraft(customLabel);
+                  setShowLabelEditor((v) => !v);
+                }}
+                className={`px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 border shrink-0 transition-colors ${
+                  customLabel
+                    ? 'bg-cyan-600/25 border-cyan-400 text-cyan-300'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5" />
+                {customLabel ? 'Edit Label' : 'Add Label'}
+              </button>
 
-            {currentUser && (
-              <form onSubmit={handleSubmitReview} className="bg-slate-800/60 border border-slate-700/80 rounded-xl p-3 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-300">Rate this place:</span>
-                  <div className="flex items-center gap-1">
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <button
-                        key={star}
-                        type="button"
-                        onClick={() => setRatingInput(star)}
-                        className="p-0.5"
-                      >
-                        <Star
-                          className={`w-4 h-4 ${
-                            star <= ratingInput ? 'text-amber-400 fill-amber-400' : 'text-slate-600'
-                          }`}
-                        />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={commentInput}
-                    onChange={(e) => setCommentInput(e.target.value)}
-                    placeholder="Share a quick tip or review..."
-                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none"
-                  />
+              <button
+                type="button"
+                onClick={handleSharePlace}
+                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0"
+              >
+                <Share2 className="w-3.5 h-3.5" /> Share
+              </button>
+
+              {hasActiveTrip && onAddStop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAddStop({
+                      ...place,
+                      rating: place.rating ?? 0,
+                      price_level: place.price_level ?? 0
+                    });
+                    onClose();
+                  }}
+                  className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Stop
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Inline Custom Label Editor */}
+          {showLabelEditor && !place.isLoading && (
+            <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-2.5 space-y-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {['Home', 'Work', 'College', 'Garage'].map((preset) => (
                   <button
-                    type="submit"
-                    disabled={submitting}
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold"
+                    key={preset}
+                    type="button"
+                    onClick={() => setLabelDraft(preset)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                      labelDraft === preset
+                        ? 'bg-cyan-600 border-cyan-400 text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
                   >
-                    Post
+                    {preset}
                   </button>
-                </div>
-              </form>
-            )}
-
-            {reviews.length === 0 ? (
-              <p className="text-xs text-slate-500">No reviews yet. Be the first traveler to rate this place!</p>
-            ) : (
-              <div className="space-y-2">
-                {reviews.map((rev) => (
-                  <div key={rev.id} className="bg-slate-800/50 border border-slate-800 rounded-xl p-2.5 space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-white">{rev.user_name}</span>
-                      <span className="text-amber-400 font-bold">⭐ {rev.rating}</span>
-                    </div>
-                    {rev.comment && <p className="text-xs text-slate-300">{rev.comment}</p>}
-                  </div>
                 ))}
               </div>
-            )}
-          </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={labelDraft}
+                  onChange={(e) => setLabelDraft(e.target.value)}
+                  placeholder="Custom label (e.g. Friend House)..."
+                  className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveLabel(labelDraft)}
+                  className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-bold"
+                >
+                  Save
+                </button>
+                {customLabel && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveLabel('')}
+                    className="px-2.5 py-1.5 bg-slate-900 text-rose-400 border border-slate-700 rounded-lg text-xs font-bold"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 5 Tabs Strip */}
+          {!place.isLoading && (
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
+              {tabs.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  className={`px-3 py-1.5 text-xs font-bold whitespace-nowrap border-b-2 transition-colors ${
+                    activeTab === t.id
+                      ? 'border-indigo-400 text-indigo-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Scrollable Tab Body */}
+        <div className="p-4 overflow-y-auto flex-1 space-y-4">
+          {place.isLoading ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-6 h-6 animate-spin text-indigo-400" />
+              <span>Fetching real OpenStreetMap place details...</span>
+            </div>
+          ) : (
+            <>
+              {/* TAB 1: OVERVIEW */}
+              {activeTab === 'overview' && (
+                <div className="space-y-3 text-xs">
+                  {place.address && (
+                    <div className="flex items-start gap-2.5 text-slate-200 bg-slate-800/50 border border-slate-800 rounded-xl p-3">
+                      <MapPin className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                      <span>{place.address}</span>
+                    </div>
+                  )}
+
+                  <div className="bg-slate-800/50 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <Clock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      {hoursEval ? (
+                        <div>
+                          <span
+                            className={`font-bold ${
+                              hoursEval.status === 'open'
+                                ? 'text-emerald-400'
+                                : hoursEval.status === 'closed'
+                                  ? 'text-rose-400'
+                                  : 'text-slate-200'
+                            }`}
+                          >
+                            {hoursEval.detail}
+                          </span>
+                          <span className="block text-[10px] text-slate-500 mt-0.5">
+                            Source: OpenStreetMap
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">Opening hours not listed on OpenStreetMap</span>
+                      )}
+                    </div>
+
+                    {place.phone && (
+                      <a href={`tel:${place.phone}`} className="flex items-center gap-2.5 text-indigo-300 hover:underline">
+                        <Phone className="w-4 h-4 text-indigo-400 shrink-0" />
+                        <span>{place.phone}</span>
+                      </a>
+                    )}
+
+                    {place.website && (
+                      <a
+                        href={place.website}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-2.5 text-cyan-300 hover:underline truncate"
+                      >
+                        <Globe className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <span className="truncate">{place.website}</span>
+                      </a>
+                    )}
+
+                    <div className="flex items-center gap-2.5 text-slate-400 font-mono text-[11px]">
+                      <Info className="w-4 h-4 text-slate-500 shrink-0" />
+                      <span>
+                        {place.lat.toFixed(5)}, {place.lng.toFixed(5)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Quick preview of real Wikimedia / Traveler photos */}
+                  {(travelerPhotos.length > 0 || wikiPhotos.length > 0) && (
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                        Photos
+                      </span>
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {travelerPhotos.slice(0, 4).map((p) => (
+                          <img
+                            key={p.id}
+                            src={p.image_data}
+                            alt={p.caption || place.name}
+                            onClick={() => setLightboxImg(p.image_data)}
+                            className="w-24 h-20 rounded-xl object-cover border border-slate-700 shrink-0 cursor-pointer"
+                          />
+                        ))}
+                        {wikiPhotos.slice(0, 4).map((p) => (
+                          <img
+                            key={p.id}
+                            src={p.thumbUrl}
+                            alt={p.title}
+                            onClick={() => setLightboxImg(p.url)}
+                            className="w-24 h-20 rounded-xl object-cover border border-slate-700 shrink-0 cursor-pointer"
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenStreetView(place)}
+                      className="flex-1 py-2.5 px-3 bg-cyan-600/20 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-cyan-500/40 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+                    >
+                      <Camera className="w-3.5 h-3.5" /> Street Photos
+                    </button>
+                    <a
+                      href={externalPanoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> 360° Panorama
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: REVIEWS (TripSync Community Only — Zero Fake Reviews) */}
+              {activeTab === 'reviews' && (
+                <div className="space-y-3">
+                  <p className="text-[11px] text-slate-400">
+                    Showing real <strong className="text-slate-200">TripSync community</strong> reviews only.
+                  </p>
+
+                  {currentUser && (
+                    <form onSubmit={handleSubmitReview} className="bg-slate-800/60 border border-slate-700/80 rounded-xl p-3 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-300">Your rating:</span>
+                        <div className="flex items-center gap-1">
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <button
+                              key={star}
+                              type="button"
+                              onClick={() => setRatingInput(star)}
+                              className="p-0.5"
+                            >
+                              <Star
+                                className={`w-4 h-4 ${
+                                  star <= ratingInput ? 'text-amber-400 fill-amber-400' : 'text-slate-600'
+                                }`}
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={commentInput}
+                          onChange={(e) => setCommentInput(e.target.value)}
+                          placeholder="Write your honest review..."
+                          className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={submittingReview}
+                          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold"
+                        >
+                          Post
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {reviews.length === 0 ? (
+                    <p className="text-xs text-slate-500 bg-slate-800/40 border border-slate-800 rounded-xl p-4 text-center">
+                      No TripSync reviews yet. Be the first traveler to rate this place!
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {reviews.map((rev) => (
+                        <div key={rev.id} className="bg-slate-800/50 border border-slate-800 rounded-xl p-3 space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-white">{rev.user_name}</span>
+                            <span className="text-amber-400 font-bold">⭐ {rev.rating}</span>
+                          </div>
+                          {rev.comment && <p className="text-xs text-slate-300">{rev.comment}</p>}
+                          <span className="text-[10px] text-slate-500 block">
+                            {new Date(rev.created_at).toLocaleDateString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 3: PHOTOS (Wikimedia Real + TripSync Traveler Uploads) */}
+              {activeTab === 'photos' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">
+                      Real Wikimedia &amp; TripSync traveler photos
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handlePickPhoto}
+                      disabled={uploadingPhoto}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shrink-0"
+                    >
+                      {uploadingPhoto ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      Add Photo
+                    </button>
+                  </div>
+
+                  {loadingPhotos ? (
+                    <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-400">
+                      <Loader2 className="w-4 h-4 animate-spin text-indigo-400" /> Loading photos...
+                    </div>
+                  ) : travelerPhotos.length === 0 && wikiPhotos.length === 0 ? (
+                    <p className="text-xs text-slate-500 bg-slate-800/40 border border-slate-800 rounded-xl p-4 text-center">
+                      No photos available for this spot yet. Upload the first photo using Add Photo above!
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {travelerPhotos.map((p) => (
+                        <div
+                          key={p.id}
+                          onClick={() => setLightboxImg(p.image_data)}
+                          className="rounded-xl overflow-hidden border border-slate-700 bg-slate-950 cursor-pointer"
+                        >
+                          <img src={p.image_data} alt={p.caption || place.name} className="w-full h-28 object-cover" />
+                          <div className="px-2 py-1 text-[10px] text-slate-300 truncate">
+                            By {p.user_name}
+                          </div>
+                        </div>
+                      ))}
+                      {wikiPhotos.map((p) => (
+                        <div
+                          key={p.id}
+                          onClick={() => setLightboxImg(p.url)}
+                          className="rounded-xl overflow-hidden border border-slate-700 bg-slate-950 cursor-pointer"
+                        >
+                          <img src={p.thumbUrl} alt={p.title} className="w-full h-28 object-cover" />
+                          <div className="px-2 py-1 text-[10px] text-slate-400 truncate">
+                            {p.title} ({p.distanceM}m)
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 4: UPDATES (TripSync Traveler Updates Only) */}
+              {activeTab === 'updates' && (
+                <div className="space-y-3">
+                  <p className="text-[11px] text-slate-400">
+                    Share live tips (crowd, parking, road condition) as a <strong className="text-slate-200">TripSync traveler update</strong>.
+                  </p>
+
+                  {currentUser && (
+                    <form onSubmit={handleSubmitUpdate} className="flex gap-2">
+                      <input
+                        type="text"
+                        value={updateInput}
+                        onChange={(e) => setUpdateInput(e.target.value)}
+                        placeholder="Post a live update or tip..."
+                        className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={submittingUpdate || !updateInput.trim()}
+                        className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1"
+                      >
+                        <MessageSquarePlus className="w-3.5 h-3.5" /> Post
+                      </button>
+                    </form>
+                  )}
+
+                  {updates.length === 0 ? (
+                    <p className="text-xs text-slate-500 bg-slate-800/40 border border-slate-800 rounded-xl p-4 text-center">
+                      No traveler updates yet for this location.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {updates.map((upd) => (
+                        <div key={upd.id} className="bg-slate-800/50 border border-slate-800 rounded-xl p-3 space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-emerald-300">{upd.user_name}</span>
+                            <span className="text-[10px] text-slate-500">
+                              {new Date(upd.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-200">{upd.text}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 5: ABOUT (Real OpenStreetMap Metadata Only) */}
+              {activeTab === 'about' && (
+                <div className="space-y-3 text-xs">
+                  {place.amenities && place.amenities.length > 0 && (
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                        Attributes &amp; Amenities
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {place.amenities.map((a, i) => (
+                          <span
+                            key={i}
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-[11px] text-slate-200"
+                          >
+                            {a}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {place.aboutTags && place.aboutTags.length > 0 ? (
+                    <div className="bg-slate-800/50 border border-slate-800 rounded-xl divide-y divide-slate-800">
+                      {place.aboutTags.map((tag, i) => (
+                        <div key={i} className="p-2.5 flex items-center justify-between gap-2">
+                          <span className="text-slate-400">{tag.key}</span>
+                          <span className="text-slate-100 font-semibold text-right">{tag.value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (!place.amenities || place.amenities.length === 0) ? (
+                    <p className="text-xs text-slate-500 bg-slate-800/40 border border-slate-800 rounded-xl p-4 text-center">
+                      No additional OpenStreetMap attributes available for this location.
+                    </p>
+                  ) : null}
+
+                  <div className="bg-slate-800/40 border border-slate-800 rounded-xl p-3 space-y-1 text-[11px] text-slate-400">
+                    <p>
+                      <strong className="text-slate-300">Data Source:</strong> OpenStreetMap &amp; TripSync Community
+                    </p>
+                    <p className="font-mono">
+                      <strong className="text-slate-300 font-sans">Coordinates:</strong> {place.lat.toFixed(6)}, {place.lng.toFixed(6)}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
+
+      {/* Photo Lightbox */}
+      {lightboxImg && (
+        <div
+          onClick={() => setLightboxImg(null)}
+          className="fixed inset-0 z-[70] bg-black/95 flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImg(null)}
+            className="absolute top-4 right-4 p-2 rounded-full bg-slate-800 text-white"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={lightboxImg}
+            alt="Place Preview"
+            className="max-w-full max-h-[85vh] rounded-xl object-contain"
+          />
+        </div>
+      )}
     </div>
   );
 };
