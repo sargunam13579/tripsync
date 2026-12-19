@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Compass, Battery, Wifi, WifiOff, Users, BarChart3, User as UserIcon, Bell, CheckCheck } from 'lucide-react';
 import { User, Trip, GroupNotification } from '../types';
+import { useBackHandler } from '../utils/backNavigation';
 
 interface NavbarProps {
   user: User | null;
@@ -26,6 +27,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAnalytics
 }) => {
   const [showNotifPanel, setShowNotifPanel] = useState(false);
+  useBackHandler(showNotifPanel, () => setShowNotifPanel(false), 92);
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   const badgeColors: Record<GroupNotification['type'], string> = {

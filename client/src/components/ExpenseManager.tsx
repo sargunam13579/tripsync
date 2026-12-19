@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Wallet, Plus, ArrowRight } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { Expense, Settlement, TripMember, User } from '../types';
+import { useBackHandler } from '../utils/backNavigation';
 
 interface ExpenseManagerProps {
   expenses: Expense[];
@@ -23,6 +24,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
   onSettle
 }) => {
   const [showAddModal, setShowAddModal] = useState(false);
+  useBackHandler(showAddModal, () => setShowAddModal(false), 85);
   const availablePayers =
     members.length > 0
       ? members.map((m) => ({ id: m.id, name: m.name }))

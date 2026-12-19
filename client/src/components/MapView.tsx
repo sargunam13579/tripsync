@@ -49,6 +49,7 @@ import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { getDistanceKm } from '../utils/geo';
 import { api } from '../services/api';
 import { createCachedOsmTileLayer } from '../utils/offlineTiles';
+import { useBackHandler } from '../utils/backNavigation';
 import {
   formatOsrmStepInstruction,
   minDistanceToPolylineMeters,
@@ -674,6 +675,56 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const spokenStepKeysRef = useRef<Set<string>>(new Set());
   const lastRerouteAtRef = useRef<number>(0);
+
+  // Android back button stack: peel overlays, search, nearby, nav, and route back to clean Explore map
+  useBackHandler(Boolean(streetViewTarget), () => setStreetViewTarget(null), 85);
+  useBackHandler(showOfflineModal, () => setShowOfflineModal(false), 84);
+  useBackHandler(showDirectionModal, () => setShowDirectionModal(false), 83);
+  useBackHandler(showAlongRouteDrawer, () => setShowAlongRouteDrawer(false), 82);
+  useBackHandler(
+    searchResults.length > 0,
+    () => {
+      setSearchResults([]);
+      searchInputRef.current?.blur();
+    },
+    55
+  );
+  useBackHandler(
+    showNearbyBar || osmPlaces.length > 0,
+    () => {
+      setShowNearbyBar(false);
+      setSelectedNearbyCategory(null);
+      setOsmPlaces([]);
+    },
+    54
+  );
+  useBackHandler(
+    isNavigating,
+    () => {
+      setIsNavigating(false);
+      setCompassFollow(false);
+    },
+    53
+  );
+  useBackHandler(
+    Boolean(routeDestination),
+    () => {
+      setRouteDestination(null);
+      setAllRoutes([]);
+      setSelectedRouteIdx(0);
+    },
+    52
+  );
+  useBackHandler(
+    Boolean(searchedLocation) || searchQuery.trim().length > 0,
+    () => {
+      setSearchedLocation(null);
+      setSearchQuery('');
+      setSearchResults([]);
+      searchInputRef.current?.blur();
+    },
+    51
+  );
 
   const activeRoute = allRoutes[selectedRouteIdx] || allRoutes[0] || null;
   const routePoints = activeRoute?.coords || [];

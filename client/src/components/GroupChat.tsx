@@ -21,6 +21,7 @@ import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 import QRCode from 'qrcode';
 import { Message, Poll, Trip, TripMember } from '../types';
+import { useBackHandler } from '../utils/backNavigation';
 
 interface GroupChatProps {
   activeTrip: Trip | null;
@@ -90,6 +91,13 @@ export const GroupChat: React.FC<GroupChatProps> = ({
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const shouldSendVoiceRef = useRef(false);
   const recordSecondsRef = useRef(0);
+
+  // Android back button stack
+  useBackHandler(showMentions, () => setShowMentions(false), 91);
+  useBackHandler(showHeaderMenu, () => setShowHeaderMenu(false), 90);
+  useBackHandler(Boolean(callPickerType), () => setCallPickerType(null), 86);
+  useBackHandler(showPollModal, () => setShowPollModal(false), 85);
+  useBackHandler(chatView !== 'chat', () => setChatView('chat'), 60);
 
   useEffect(() => {
     setChatView('chat');

@@ -29,6 +29,7 @@ import {
   resizeImageToPlacePhoto,
   UserPlacePin
 } from '../utils/placeHelpers';
+import { useBackHandler } from '../utils/backNavigation';
 
 export interface PlaceReview {
   id: string;
@@ -119,6 +120,11 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [showLabelEditor, setShowLabelEditor] = useState(false);
   const [labelDraft, setLabelDraft] = useState('');
   const [savingPin, setSavingPin] = useState(false);
+
+  // Android back button stack (unconditional hooks before any early return)
+  useBackHandler(Boolean(lightboxImg), () => setLightboxImg(null), 100);
+  useBackHandler(showLabelEditor, () => setShowLabelEditor(false), 90);
+  useBackHandler(Boolean(place), () => onClose(), 70);
 
   const isSaved = userPin ? userPin.isSaved : Boolean(place?.isSaved);
   const customLabel = userPin ? userPin.customLabel : place?.customLabel || '';

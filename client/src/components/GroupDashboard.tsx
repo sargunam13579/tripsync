@@ -32,6 +32,7 @@ import { Trip, TripMember, MeetingPoint, TripHistoryItem } from '../types';
 import { getDistanceKm } from '../utils/geo';
 import { LocationPickerModal } from './LocationPickerModal';
 import { LocationSearchField } from './LocationSearchField';
+import { useBackHandler } from '../utils/backNavigation';
 
 interface GroupDashboardProps {
   activeTrip: Trip | null;
@@ -135,6 +136,23 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
       } catch {}
     }
   };
+
+  // Android back button stack
+  useBackHandler(Boolean(openHistoryMenuId), () => setOpenHistoryMenuId(null), 90);
+  useBackHandler(
+    isScanning,
+    () => {
+      stopCameraScanner().finally(() => {
+        setIsScanning(false);
+        setScanError('');
+      });
+    },
+    86
+  );
+  useBackHandler(showDestPicker, () => setShowDestPicker(false), 85);
+  useBackHandler(showQRModal, () => setShowQRModal(false), 84);
+  useBackHandler(subPage !== 'main', () => setSubPage('main'), 60);
+  useBackHandler(Boolean(expandedHistoryId), () => setExpandedHistoryId(null), 58);
 
   const handleDecodedQr = async (decodedText: string) => {
     if (scannerHandledRef.current) return;

@@ -33,6 +33,7 @@ import {
 } from './types';
 import { api, getSocket } from './services/api';
 import { watchAccurateLocation } from './utils/gps';
+import { dispatchBackAction, useBackHandler } from './utils/backNavigation';
 import { geocodeSearch } from './utils/geocode';
 import {
   geocodeLocation,
@@ -141,6 +142,90 @@ export function App() {
     dlng?: number;
   } | null>(null);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [showExitHint, setShowExitHint] = useState(false);
+
+  const activeTabRef = useRef<TabType>(activeTab);
+  activeTabRef.current = activeTab;
+  const previousTabRef = useRef<TabType>(previousTab);
+  previousTabRef.current = previousTab;
+  const lastBackPressRef = useRef<number>(0);
+  const exitHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // App-level modal back handlers
+  useBackHandler(Boolean(activeCall), () => true, 110);
+  useBackHandler(
+    Boolean(pendingInvite),
+    () => {
+      setPendingInvite(null);
+    },
+    100
+  );
+  useBackHandler(
+    showAnalyticsModal,
+    () => {
+      setShowAnalyticsModal(false);
+    },
+    95
+  );
+
+  // Google-Maps-style Android hardware/gesture Back button navigation
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let backHandle: any = null;
+    let disposed = false;
+
+    CapacitorApp.addListener('backButton', () => {
+      if (dispatchBackAction()) return;
+
+      const cur = activeTabRef.current;
+      const prev = previousTabRef.current;
+
+      if (cur === 'profile' || cur === 'sos') {
+        setActiveTab(prev && prev !== cur ? prev : 'map');
+        return;
+      }
+
+      if (cur !== 'map') {
+        setActiveTab('map');
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        if (exitHintTimerRef.current) {
+          clearTimeout(exitHintTimerRef.current);
+          exitHintTimerRef.current = null;
+        }
+        setShowExitHint(false);
+        CapacitorApp.exitApp();
+      } else {
+        lastBackPressRef.current = now;
+        setShowExitHint(true);
+        if (exitHintTimerRef.current) clearTimeout(exitHintTimerRef.current);
+        exitHintTimerRef.current = setTimeout(() => {
+          setShowExitHint(false);
+          exitHintTimerRef.current = null;
+        }, 2000);
+      }
+    })
+      .then((h) => {
+        if (disposed) {
+          h?.remove?.();
+        } else {
+          backHandle = h;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      backHandle?.remove?.();
+      if (exitHintTimerRef.current) {
+        clearTimeout(exitHintTimerRef.current);
+        exitHintTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const liveSyncRef = useRef({ user, userLocation, batteryLevel, activeTrip, userTrips });
   liveSyncRef.current = { user, userLocation, batteryLevel, activeTrip, userTrips };
@@ -1736,7 +1821,10 @@ export function App() {
             }}
             onFindMeetingPoints={handleFindMeetingPoints}
             onOpenAnalytics={() => setShowAnalyticsModal(true)}
-            onOpenSOS={() => setActiveTab('sos')}
+            onOpenSOS={() => {
+              setPreviousTab('group');
+              setActiveTab('sos');
+            }}
           />
         )}
 
@@ -1813,6 +1901,12 @@ export function App() {
           onChangeTab={setActiveTab}
           unreadMessagesCount={messages.length}
         />
+      )}
+
+      {showExitHint && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[1200] px-4 py-2 rounded-full bg-slate-900/95 border border-slate-700 text-slate-100 text-xs font-semibold shadow-2xl pointer-events-none">
+          Press back again to exit TripSync
+        </div>
       )}
 
       {/* Global Modals */}
