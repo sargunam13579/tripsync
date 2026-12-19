@@ -33,6 +33,7 @@ import { DirectionModal, MapTravelMode } from './DirectionModal';
 import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
 import { PlaceDetailSheet, RichPlace } from './PlaceDetailSheet';
+import { DirectionsPanel, RoutePoint, formatDurationHrMin } from './DirectionsPanel';
 import { getAccurateCurrentLocation, watchCompassHeading, formatCompassDirection } from '../utils/gps';
 import { geocodeSearch, reverseGeocode, GeocodeCandidate } from '../utils/geocode';
 import {
@@ -186,6 +187,30 @@ const createDroppedPinIcon = () => {
     `,
     iconSize: [32, 32],
     iconAnchor: [16, 32]
+  });
+};
+
+const createOriginPinIcon = () => {
+  return L.divIcon({
+    className: 'origin-pin-marker',
+    html: `
+      <div style="background: #0f172a; width: 20px; height: 20px; border-radius: 50%; border: 4px solid #38bdf8; box-shadow: 0 4px 12px rgba(56,189,248,0.55);"></div>
+    `,
+    iconSize: [20, 20],
+    iconAnchor: [10, 10]
+  });
+};
+
+const createRouteStopIcon = (num: number) => {
+  return L.divIcon({
+    className: 'route-stop-marker',
+    html: `
+      <div style="background: #f59e0b; color: #0f172a; width: 26px; height: 26px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 4px 12px rgba(245,158,11,0.55); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900;">
+        ${num}
+      </div>
+    `,
+    iconSize: [26, 26],
+    iconAnchor: [13, 13]
   });
 };
 
@@ -356,10 +381,12 @@ function MapRecenter({
 
 function MapFitBounds({
   bounds,
-  routeKey
+  routeKey,
+  isDirectionsMode = false
 }: {
   bounds: L.LatLngBoundsExpression | null;
   routeKey: string;
+  isDirectionsMode?: boolean;
 }) {
   const map = useMap();
   const lastFittedKeyRef = useRef<string>('');
@@ -367,12 +394,20 @@ function MapFitBounds({
   useEffect(() => {
     if (bounds && routeKey && routeKey !== lastFittedKeyRef.current) {
       lastFittedKeyRef.current = routeKey;
-      map.fitBounds(bounds, { padding: [60, 60], maxZoom: 15 });
+      if (isDirectionsMode) {
+        map.fitBounds(bounds, {
+          paddingTopLeft: [40, 175],
+          paddingBottomRight: [40, 225],
+          maxZoom: 15
+        });
+      } else {
+        map.fitBounds(bounds, { padding: [60, 60], maxZoom: 15 });
+      }
     }
     if (!routeKey) {
       lastFittedKeyRef.current = '';
     }
-  }, [bounds, routeKey, map]);
+  }, [bounds, routeKey, isDirectionsMode, map]);
 
   return null;
 }
@@ -657,9 +692,41 @@ export const MapView: React.FC<MapViewProps> = ({
   };
 
   // Multi-Route & Turn-by-Turn Navigation States
+  const [isDirectionsMode, setIsDirectionsMode] = useState(false);
+  const [routeOrigin, setRouteOrigin] = useState<RoutePoint | null>(null);
+  const [routeStops, setRouteStops] = useState<RoutePoint[]>([]);
+  const [modeEtas, setModeEtas] = useState<Partial<Record<MapTravelMode, number>>>({});
   const [routeDestination, setRouteDestination] = useState<{ lat: number; lng: number; name: string } | null>(null);
-  const activeDestination = destination || routeDestination;
+  const activeDestination = routeDestination || destination;
   const activeDestinationName = activeDestination?.name;
+  const effectiveOrigin: RoutePoint | null =
+    routeOrigin || (userLocation ? { lat: userLocation.lat, lng: userLocation.lng, name: 'Your location' } : null);
+  const routeStopsKey = routeStops.map((s) => `${s.lat.toFixed(5)},${s.lng.toFixed(5)}`).join('|');
+
+  const openDirectionsForPlace = (
+    place: { lat: number; lng: number; name: string },
+    customOrigin?: RoutePoint | null
+  ) => {
+    setSearchedLocation(place);
+    setRouteDestination(place);
+    if (customOrigin !== undefined) setRouteOrigin(customOrigin);
+    setDroppedPin(null);
+    setSelectedPlaceDetail(null);
+    setIsNavigating(false);
+    setIsDirectionsMode(true);
+  };
+
+  const exitDirectionsMode = () => {
+    setIsDirectionsMode(false);
+    setIsNavigating(false);
+    setCompassFollow(false);
+    setRouteStops([]);
+    setRouteOrigin(null);
+    setRouteDestination(null);
+    setAllRoutes([]);
+    setSelectedRouteIdx(0);
+    setModeEtas({});
+  };
 
   const [allRoutes, setAllRoutes] = useState<RouteOption[]>([]);
   const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);
@@ -672,11 +739,19 @@ export const MapView: React.FC<MapViewProps> = ({
   const spokenStepKeysRef = useRef<Set<string>>(new Set());
   const lastRerouteAtRef = useRef<number>(0);
 
-  // Android back button stack: peel overlays, search, nearby, nav, and route back to clean Explore map
+  // Android back button stack: peel overlays, search, nearby, nav, directions, and route back to clean Explore map
   useBackHandler(Boolean(streetViewTarget), () => setStreetViewTarget(null), 85);
   useBackHandler(showOfflineModal, () => setShowOfflineModal(false), 84);
   useBackHandler(showDirectionModal, () => setShowDirectionModal(false), 83);
   useBackHandler(showAlongRouteDrawer, () => setShowAlongRouteDrawer(false), 82);
+  useBackHandler(
+    isNavigating,
+    () => {
+      setIsNavigating(false);
+      setCompassFollow(false);
+    },
+    56
+  );
   useBackHandler(
     searchResults.length > 0,
     () => {
@@ -695,19 +770,9 @@ export const MapView: React.FC<MapViewProps> = ({
     54
   );
   useBackHandler(
-    isNavigating,
+    isDirectionsMode || Boolean(routeDestination),
     () => {
-      setIsNavigating(false);
-      setCompassFollow(false);
-    },
-    53
-  );
-  useBackHandler(
-    Boolean(routeDestination),
-    () => {
-      setRouteDestination(null);
-      setAllRoutes([]);
-      setSelectedRouteIdx(0);
+      exitDirectionsMode();
     },
     52
   );
@@ -749,7 +814,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
   // Fetch Multiple Alternate Routes + Speed Segments (or Transit multi-modal stops & route)
   useEffect(() => {
-    if (!activeDestination || !userLocation) {
+    if (!activeDestination || !effectiveOrigin) {
       setAllRoutes([]);
       setSelectedRouteIdx(0);
       setTransitStops([]);
@@ -762,8 +827,12 @@ export const MapView: React.FC<MapViewProps> = ({
     setCurrentStepIdx(0);
     spokenStepKeysRef.current.clear();
 
-    const startLat = userLocation.lat;
-    const startLng = userLocation.lng;
+    const startLat = effectiveOrigin.lat;
+    const startLng = effectiveOrigin.lng;
+    const combinedWaypoints = [
+      ...routeStops.map((s) => ({ lat: s.lat, lng: s.lng })),
+      ...stops.map((s) => ({ lat: s.lat, lng: s.lng }))
+    ];
 
     const loadRoutes = async () => {
       // Public Transit Multi-Modal Routing (Walk -> Bus/Metro/Rail -> Walk)
@@ -782,7 +851,7 @@ export const MapView: React.FC<MapViewProps> = ({
           const originStop = origStops[0];
           const destStop = destStops[0];
 
-          if (originStop && destStop) {
+          if (originStop && destStop && combinedWaypoints.length === 0) {
             const walk1Coords = `${startLng},${startLat};${originStop.lng},${originStop.lat}`;
             const walk2Coords = `${destStop.lng},${destStop.lat};${activeDestination.lng},${activeDestination.lat}`;
             const [w1Res, w2Res] = await Promise.all([
@@ -852,14 +921,14 @@ export const MapView: React.FC<MapViewProps> = ({
         } catch {}
       }
 
-      setTransitStops([]);
+      if (travelMode !== 'transit') setTransitStops([]);
       let osrmProfile = 'driving';
       if (travelMode === 'walking') osrmProfile = 'foot';
       else if (travelMode === 'two_wheeler') osrmProfile = 'bike';
 
       const pointsList = [
         `${startLng},${startLat}`,
-        ...stops.map((s) => `${s.lng},${s.lat}`),
+        ...combinedWaypoints.map((s) => `${s.lng},${s.lat}`),
         `${activeDestination.lng},${activeDestination.lat}`
       ];
       const coordsPath = pointsList.join(';');
@@ -879,7 +948,13 @@ export const MapView: React.FC<MapViewProps> = ({
               );
               const distKm = Math.round((r.distance / 1000) * 10) / 10;
               let durationMin = Math.max(1, Math.round(r.duration / 60));
-              if (travelMode === 'two_wheeler') durationMin = Math.max(1, Math.round(durationMin * 0.92));
+              if (travelMode === 'two_wheeler') {
+                durationMin = Math.max(1, Math.round(durationMin * 0.92));
+              } else if (travelMode === 'walking' && r.distance / Math.max(1, r.duration) > 2.2) {
+                durationMin = Math.max(1, Math.round((distKm / 4.8) * 60));
+              } else if (travelMode === 'transit') {
+                durationMin = Math.max(5, Math.round((distKm / 28) * 60) + 8);
+              }
 
               const steps: NavigationStep[] = [];
               if (Array.isArray(r.legs)) {
@@ -902,13 +977,26 @@ export const MapView: React.FC<MapViewProps> = ({
 
               return {
                 index: idx,
-                label: idx === 0 ? 'Fastest' : `Alt ${idx + 1}`,
+                label:
+                  travelMode === 'transit'
+                    ? idx === 0
+                      ? 'Transit (est.)'
+                      : `Alt ${idx + 1}`
+                    : idx === 0
+                      ? 'Fastest'
+                      : `Alt ${idx + 1}`,
                 coords,
                 distanceKm: distKm,
                 durationMins: durationMin,
                 steps,
-                speedSegments: buildSpeedSegmentsFromOsrm(coords, r.legs),
-                bounds: L.latLngBounds(coords)
+                speedSegments:
+                  travelMode === 'transit'
+                    ? [{ positions: coords, color: '#8b5cf6' }]
+                    : buildSpeedSegmentsFromOsrm(coords, r.legs),
+                bounds: L.latLngBounds(coords),
+                isTransit: travelMode === 'transit',
+                transitSummary:
+                  travelMode === 'transit' ? 'Estimated transit route via main roads' : undefined
               };
             });
 
@@ -966,15 +1054,57 @@ export const MapView: React.FC<MapViewProps> = ({
       isMounted = false;
     };
   }, [
-    userLocation?.lat,
-    userLocation?.lng,
+    effectiveOrigin?.lat,
+    effectiveOrigin?.lng,
     activeDestination?.lat,
     activeDestination?.lng,
     travelMode,
     avoidTolls,
     stops.length,
+    routeStopsKey,
     rerouteSeq
   ]);
+
+  // Sync active route duration into the 4 mode ETA tabs
+  useEffect(() => {
+    if (!isDirectionsMode || !activeRoute) return;
+    setModeEtas((prev) =>
+      prev[travelMode] === activeRoute.durationMins ? prev : { ...prev, [travelMode]: activeRoute.durationMins }
+    );
+  }, [isDirectionsMode, travelMode, activeRoute?.durationMins]);
+
+  // Fetch single lightweight driving baseline to populate Car/Bike/Train/Walk ETA badges instantly
+  useEffect(() => {
+    if (!isDirectionsMode || !effectiveOrigin || !activeDestination) return;
+    let cancelled = false;
+    const waypoints = [
+      `${effectiveOrigin.lng},${effectiveOrigin.lat}`,
+      ...routeStops.map((s) => `${s.lng},${s.lat}`),
+      ...stops.map((s) => `${s.lng},${s.lat}`),
+      `${activeDestination.lng},${activeDestination.lat}`
+    ].join(';');
+
+    fetch(`https://router.project-osrm.org/route/v1/driving/${waypoints}?overview=false&steps=false`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        const rt = data?.routes?.[0];
+        if (!rt) return;
+        const distKm = rt.distance / 1000;
+        const driveMins = Math.max(1, Math.round(rt.duration / 60));
+        setModeEtas((prev) => ({
+          driving: prev.driving ?? driveMins,
+          two_wheeler: prev.two_wheeler ?? Math.max(1, Math.round(driveMins * 0.92)),
+          transit: prev.transit ?? Math.max(5, Math.round((distKm / 28) * 60) + 8),
+          walking: prev.walking ?? Math.max(1, Math.round((distKm / 4.8) * 60))
+        }));
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isDirectionsMode, effectiveOrigin?.lat, effectiveOrigin?.lng, activeDestination?.lat, activeDestination?.lng, routeStopsKey, stops.length]);
 
   // Fetch Traffic Signals / Toll markers when Traffic layer & destination/user exist
   useEffect(() => {
@@ -1217,10 +1347,12 @@ export const MapView: React.FC<MapViewProps> = ({
     const loc = { lat: parseFloat(item.lat), lng: parseFloat(item.lon), name: item.display_name };
     setSearchedLocation(loc);
     setRouteDestination(null);
+    setIsDirectionsMode(false);
     setSearchQuery(item.display_name);
     addToSearchHistory({ name: item.display_name, address: item.display_name, lat: loc.lat, lng: loc.lng });
     onSelectPlaceToNavigate?.(loc);
     setSearchResults([]);
+    handleInspectPoint(loc.lat, loc.lng, item.display_name.split(',')[0]);
   };
 
   const currentNavStep = activeRoute?.steps?.[currentStepIdx] || activeRoute?.steps?.[0];
@@ -1291,7 +1423,7 @@ export const MapView: React.FC<MapViewProps> = ({
       )}
 
       {/* Floating Search Bar + Nearby Shops Bar */}
-      {!isNavigating && (
+      {!isNavigating && !isDirectionsMode && (
         <div className="absolute top-3 left-3 right-3 md:left-auto md:right-4 md:w-[440px] z-20 flex flex-col gap-2">
           <form
             onSubmit={handleLocationSearch}
@@ -1413,7 +1545,7 @@ export const MapView: React.FC<MapViewProps> = ({
       )}
 
       {/* Left Vertical Stack: Travel Modes */}
-      {!isKeyboardOpen && (
+      {!isKeyboardOpen && !isDirectionsMode && (
         <div
           className={`absolute ${
             isNavigating ? 'top-24' : 'top-[64px] md:top-3'
@@ -1446,7 +1578,11 @@ export const MapView: React.FC<MapViewProps> = ({
 
       {/* Compass Bearing Pill + Right Floating Map Controls */}
       {!isKeyboardOpen && (
-        <div className="absolute bottom-24 right-3 z-20 flex flex-col gap-2.5 items-center">
+        <div
+          className={`absolute ${
+            isDirectionsMode && !isNavigating ? 'bottom-56' : 'bottom-24'
+          } right-3 z-20 flex flex-col gap-2.5 items-center transition-all`}
+        >
           {/* Compass / Heading-Up Lock */}
           <button
             type="button"
@@ -1481,13 +1617,15 @@ export const MapView: React.FC<MapViewProps> = ({
           </button>
 
           {/* Directions */}
-          <button
-            onClick={() => setShowDirectionModal(true)}
-            className="w-12 h-12 bg-gradient-to-tr from-cyan-600 via-teal-500 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-2xl shadow-2xl shadow-cyan-500/30 flex items-center justify-center transition-all duration-200 active:scale-90 group border border-cyan-300/40"
-            title="Get Directions"
-          >
-            <CornerUpRight className="w-5 h-5 group-hover:scale-110 transition-transform" />
-          </button>
+          {!isDirectionsMode && (
+            <button
+              onClick={() => setShowDirectionModal(true)}
+              className="w-12 h-12 bg-gradient-to-tr from-cyan-600 via-teal-500 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-2xl shadow-2xl shadow-cyan-500/30 flex items-center justify-center transition-all duration-200 active:scale-90 group border border-cyan-300/40"
+              title="Get Directions"
+            >
+              <CornerUpRight className="w-5 h-5 group-hover:scale-110 transition-transform" />
+            </button>
+          )}
         </div>
       )}
 
@@ -1518,11 +1656,56 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
+      {/* Google-Maps-Style Directions Preview Overlay */}
+      {isDirectionsMode && !isNavigating && activeDestination && (
+        <DirectionsPanel
+          origin={routeOrigin}
+          destination={activeDestination}
+          stops={routeStops}
+          userLocation={userLocation}
+          travelMode={travelMode}
+          modeEtas={modeEtas}
+          routes={allRoutes}
+          selectedRouteIdx={selectedRouteIdx}
+          isLoadingRoute={isLoadingRoute}
+          showTrafficLayer={showTrafficLayer}
+          avoidTolls={avoidTolls}
+          searchHistory={searchHistory}
+          onClose={exitDirectionsMode}
+          onChangeTravelMode={setTravelMode}
+          onSelectRouteIdx={setSelectedRouteIdx}
+          onToggleTraffic={() => setShowTrafficLayer((v) => !v)}
+          onToggleAvoidTolls={() => setAvoidTolls((v) => !v)}
+          onChangeOrigin={(pt) => setRouteOrigin(pt)}
+          onChangeDestination={(pt) => {
+            const loc = { lat: pt.lat, lng: pt.lng, name: pt.name };
+            setRouteDestination(loc);
+            setSearchedLocation(loc);
+          }}
+          onSwapEndpoints={() => {
+            if (!effectiveOrigin || !activeDestination) return;
+            const prevDest = { ...activeDestination };
+            const prevOrigin = { ...effectiveOrigin };
+            setRouteOrigin(prevDest);
+            setRouteDestination(prevOrigin);
+            setSearchedLocation(prevOrigin);
+          }}
+          onAddStop={(pt) => {
+            setRouteStops((prev) => (prev.length >= 6 ? prev : [...prev, pt]));
+          }}
+          onRemoveStop={(index) => {
+            setRouteStops((prev) => prev.filter((_, idx) => idx !== index));
+          }}
+          onStartNavigation={handleToggleNavigation}
+          onFocusStep={(lat, lng) => setRecenterTarget({ lat, lng, seq: Date.now() })}
+        />
+      )}
+
       {/* Alternate Routes Switcher & Bottom Navigation Bar */}
-      {!isKeyboardOpen && (
+      {!isKeyboardOpen && (!isDirectionsMode || isNavigating) && (
         <div className="absolute bottom-3 left-3 right-3 z-20 max-w-xl mx-auto space-y-1.5">
-          {/* Alternate Routes & Avoid Tolls Chips (when route active) */}
-          {allRoutes.length > 0 && !isNavigating && (
+          {/* Alternate Routes & Avoid Tolls Chips (when route active outside directions preview) */}
+          {allRoutes.length > 0 && !isNavigating && !isDirectionsMode && (
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1">
               {allRoutes.map((rt, idx) => (
                 <button
@@ -1535,7 +1718,7 @@ export const MapView: React.FC<MapViewProps> = ({
                       : 'bg-slate-900/90 text-slate-300 border-slate-700 hover:bg-slate-800'
                   }`}
                 >
-                  {rt.label}: {rt.durationMins < 60 ? `${rt.durationMins}m` : `${Math.floor(rt.durationMins / 60)}h ${rt.durationMins % 60}m`} ({rt.distanceKm} km)
+                  {rt.label}: {formatDurationHrMin(rt.durationMins, true)} ({rt.distanceKm} km)
                 </button>
               ))}
               {travelMode === 'driving' && (
@@ -1579,10 +1762,7 @@ export const MapView: React.FC<MapViewProps> = ({
                 </p>
                 {routeDurationMins !== null && routeDistanceKm !== null ? (
                   <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-blue-600/30 text-blue-300 text-[10px] font-bold border border-blue-400/40 truncate max-w-full">
-                    {routeDurationMins < 60
-                      ? `${routeDurationMins} min`
-                      : `${Math.floor(routeDurationMins / 60)}h ${routeDurationMins % 60}m`}{' '}
-                    • {routeDistanceKm} km
+                    {formatDurationHrMin(routeDurationMins)} • {routeDistanceKm} km
                     {activeRoute?.isTransit ? ` • ${activeRoute.label}` : ''}
                   </span>
                 ) : (
@@ -1648,7 +1828,7 @@ export const MapView: React.FC<MapViewProps> = ({
         >
           <CachedMapTileLayer mapLayer={mapLayer} />
           <ViewportObserver onCenterChange={setViewportCenter} />
-          <MapTapInspector disabled={isNavigating} onInspect={(lat, lng) => handleInspectPoint(lat, lng)} />
+          <MapTapInspector disabled={isNavigating || isDirectionsMode} onInspect={(lat, lng) => handleInspectPoint(lat, lng)} />
           <MapRecenter
             userLocation={userLocation}
             searchedLocation={searchedLocation}
@@ -1658,9 +1838,10 @@ export const MapView: React.FC<MapViewProps> = ({
           {routeBounds && (
             <MapFitBounds
               bounds={routeBounds}
+              isDirectionsMode={isDirectionsMode}
               routeKey={
                 activeDestination
-                  ? `${activeDestination.lat},${activeDestination.lng},${travelMode},${avoidTolls},${stops.length}`
+                  ? `${effectiveOrigin?.lat ?? ''},${effectiveOrigin?.lng ?? ''},${activeDestination.lat},${activeDestination.lng},${travelMode},${avoidTolls},${stops.length},${routeStopsKey},${isDirectionsMode}`
                   : ''
               }
             />
@@ -1905,6 +2086,32 @@ export const MapView: React.FC<MapViewProps> = ({
             />
           ))}
 
+          {/* Custom Route Origin Marker (when swapped or manually chosen) */}
+          {routeOrigin && (
+            <Marker position={[routeOrigin.lat, routeOrigin.lng]} icon={createOriginPinIcon()}>
+              <Popup>
+                <div className="p-1 text-slate-900 text-xs font-sans">
+                  <strong>Start: {routeOrigin.name}</strong>
+                </div>
+              </Popup>
+            </Marker>
+          )}
+
+          {/* Numbered Intermediate Route Stops */}
+          {routeStops.map((st, idx) => (
+            <Marker
+              key={`rstop-${st.id || idx}`}
+              position={[st.lat, st.lng]}
+              icon={createRouteStopIcon(idx + 1)}
+            >
+              <Popup>
+                <div className="p-1 text-slate-900 text-xs font-sans">
+                  <strong>Stop {idx + 1}: {st.name}</strong>
+                </div>
+              </Popup>
+            </Marker>
+          ))}
+
           {/* Dropped Inspection Pin */}
           {droppedPin && (
             <Marker
@@ -1989,15 +2196,13 @@ export const MapView: React.FC<MapViewProps> = ({
           } catch {}
         }}
         onSelectRoute={async (place, customOrigin) => {
-          if (customOrigin) {
-            onUpdateUserLocation?.({ lat: customOrigin.lat, lng: customOrigin.lng });
-          }
-          const loc = { lat: place.lat, lng: place.lng, name: place.name };
-          setSearchedLocation(loc);
-          setRouteDestination(loc);
           setSearchQuery(place.name);
-          addToSearchHistory({ name: place.name, address: place.address || place.name, lat: loc.lat, lng: loc.lng });
-          onSelectPlaceToNavigate?.(loc);
+          addToSearchHistory({ name: place.name, address: place.address || place.name, lat: place.lat, lng: place.lng });
+          onSelectPlaceToNavigate?.({ lat: place.lat, lng: place.lng, name: place.name });
+          openDirectionsForPlace(
+            { lat: place.lat, lng: place.lng, name: place.name },
+            customOrigin ? { name: customOrigin.name, lat: customOrigin.lat, lng: customOrigin.lng } : null
+          );
         }}
       />
 
@@ -2026,11 +2231,7 @@ export const MapView: React.FC<MapViewProps> = ({
           setDroppedPin(null);
         }}
         onNavigate={(p) => {
-          const loc = { lat: p.lat, lng: p.lng, name: p.name };
-          setSearchedLocation(loc);
-          setRouteDestination(loc);
-          setDroppedPin(null);
-          setIsNavigating(true);
+          openDirectionsForPlace({ lat: p.lat, lng: p.lng, name: p.name });
         }}
         onOpenStreetView={(p) => {
           setSelectedPlaceDetail(null);

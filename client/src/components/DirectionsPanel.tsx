@@ -1,0 +1,773 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  Bike,
+  Car,
+  Clock,
+  Flag,
+  Footprints,
+  ListOrdered,
+  Loader2,
+  LocateFixed,
+  MapPin,
+  Mic,
+  MicOff,
+  Navigation,
+  Plus,
+  PlusCircle,
+  RotateCcw,
+  Search,
+  TrainFront,
+  X
+} from 'lucide-react';
+import { MapTravelMode } from './DirectionModal';
+import { NavigationStep } from '../utils/mapExtras';
+import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
+import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
+import { useBackHandler } from '../utils/backNavigation';
+
+export interface RoutePoint {
+  id?: string;
+  name: string;
+  lat: number;
+  lng: number;
+}
+
+export interface DirectionsRouteOption {
+  index: number;
+  label: string;
+  coords: [number, number][];
+  distanceKm: number;
+  durationMins: number;
+  steps: NavigationStep[];
+  speedSegments: { positions: [number, number][]; color: string }[];
+  isTransit?: boolean;
+  transitSummary?: string;
+}
+
+export function formatDurationHrMin(mins: number, compact = false): string {
+  const safe = Math.max(1, Math.round(mins));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (compact) {
+    if (h === 0) return `${safe}m`;
+    if (m === 0) return `${h}h`;
+    return `${h}h ${m}m`;
+  }
+  if (h === 0) return `${safe} min`;
+  if (m === 0) return `${h} hr`;
+  return `${h} hr ${m} min`;
+}
+
+export function formatStepDistance(meters: number): string {
+  if (!Number.isFinite(meters) || meters <= 0) return '0 m';
+  if (meters < 1000) return `${Math.max(10, Math.round(meters))} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+export function computeTrafficStatus(route: DirectionsRouteOption | null): {
+  label: string;
+  detail: string;
+  textClass: string;
+  dotClass: string;
+} {
+  if (route?.isTransit) {
+    return {
+      label: 'Transit route',
+      detail: route.transitSummary || 'Public transit',
+      textClass: 'text-violet-400',
+      dotClass: 'bg-violet-500'
+    };
+  }
+
+  const segs = route?.speedSegments || [];
+  let totalPts = 0;
+  let redPts = 0;
+  let amberPts = 0;
+
+  for (const s of segs) {
+    const w = Math.max(1, s.positions.length - 1);
+    totalPts += w;
+    if (s.color === '#ef4444') redPts += w;
+    else if (s.color === '#f59e0b') amberPts += w;
+  }
+
+  if (totalPts > 0) {
+    const redShare = redPts / totalPts;
+    const slowShare = (redPts + amberPts) / totalPts;
+    if (redShare >= 0.25) {
+      return {
+        label: 'Heavy traffic',
+        detail: 'Slower road speeds on route',
+        textClass: 'text-rose-400',
+        dotClass: 'bg-rose-500'
+      };
+    }
+    if (slowShare >= 0.45) {
+      return {
+        label: 'Moderate traffic',
+        detail: 'Usual city traffic flow',
+        textClass: 'text-amber-400',
+        dotClass: 'bg-amber-500'
+      };
+    }
+  }
+
+  return {
+    label: 'Light traffic',
+    detail: 'Fastest route, usual flow',
+    textClass: 'text-emerald-400',
+    dotClass: 'bg-emerald-500'
+  };
+}
+
+interface DirectionsPanelProps {
+  origin: RoutePoint | null;
+  destination: RoutePoint;
+  stops: RoutePoint[];
+  userLocation?: { lat: number; lng: number } | null;
+  travelMode: MapTravelMode;
+  modeEtas: Partial<Record<MapTravelMode, number>>;
+  routes: DirectionsRouteOption[];
+  selectedRouteIdx: number;
+  isLoadingRoute: boolean;
+  showTrafficLayer: boolean;
+  avoidTolls: boolean;
+  searchHistory: { name: string; address: string; lat: number; lng: number }[];
+  onClose: () => void;
+  onChangeTravelMode: (mode: MapTravelMode) => void;
+  onSelectRouteIdx: (idx: number) => void;
+  onToggleTraffic: () => void;
+  onToggleAvoidTolls: () => void;
+  onChangeOrigin: (pt: RoutePoint | null) => void;
+  onChangeDestination: (pt: RoutePoint) => void;
+  onSwapEndpoints: () => void;
+  onAddStop: (pt: RoutePoint) => void;
+  onRemoveStop: (index: number) => void;
+  onStartNavigation: () => void;
+  onFocusStep: (lat: number, lng: number) => void;
+}
+
+const MODE_TABS: { id: MapTravelMode; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'driving', label: 'Car', icon: Car },
+  { id: 'two_wheeler', label: 'Bike', icon: Bike },
+  { id: 'transit', label: 'Train', icon: TrainFront },
+  { id: 'walking', label: 'Walk', icon: Footprints }
+];
+
+const shortLabel = (name: string) => name.split(',')[0].trim() || name;
+
+export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
+  origin,
+  destination,
+  stops,
+  userLocation,
+  travelMode,
+  modeEtas,
+  routes,
+  selectedRouteIdx,
+  isLoadingRoute,
+  showTrafficLayer,
+  avoidTolls,
+  searchHistory,
+  onClose,
+  onChangeTravelMode,
+  onSelectRouteIdx,
+  onToggleTraffic,
+  onToggleAvoidTolls,
+  onChangeOrigin,
+  onChangeDestination,
+  onSwapEndpoints,
+  onAddStop,
+  onRemoveStop,
+  onStartNavigation,
+  onFocusStep
+}) => {
+  const [showSteps, setShowSteps] = useState(false);
+  const [searchTarget, setSearchTarget] = useState<'origin' | 'destination' | 'add_stop' | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [searchResults, setSearchResults] = useState<GeocodeCandidate[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reqIdRef = useRef(0);
+  const voiceStopRef = useRef<(() => void) | null>(null);
+
+  // Unconditional Android back button hooks
+  useBackHandler(
+    searchTarget !== null,
+    () => {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setIsListeningVoice(false);
+      setSearchTarget(null);
+    },
+    88
+  );
+  useBackHandler(showSteps, () => setShowSteps(false), 80);
+
+  useEffect(() => {
+    if (searchTarget) {
+      setSearchText('');
+      setSearchResults([]);
+      setTimeout(() => searchInputRef.current?.focus(), 60);
+    } else {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setIsListeningVoice(false);
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    }
+  }, [searchTarget]);
+
+  useEffect(() => {
+    return () => {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  const activeRoute = routes[selectedRouteIdx] || routes[0] || null;
+  const traffic = computeTrafficStatus(activeRoute);
+
+  const runSearch = (val: string) => {
+    setSearchText(val);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+
+    const trimmed = val.trim();
+    if (trimmed.length < 2) {
+      reqIdRef.current += 1;
+      setSearchResults([]);
+      setIsSearching(false);
+      return;
+    }
+
+    const reqId = ++reqIdRef.current;
+    debounceRef.current = setTimeout(async () => {
+      setIsSearching(true);
+      try {
+        const res = await geocodeSearch(trimmed, userLocation);
+        if (reqId === reqIdRef.current) setSearchResults(res);
+      } catch {
+        if (reqId === reqIdRef.current) setSearchResults([]);
+      } finally {
+        if (reqId === reqIdRef.current) setIsSearching(false);
+      }
+    }, 260);
+  };
+
+  const handleToggleVoice = () => {
+    if (isListeningVoice) {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setIsListeningVoice(false);
+      return;
+    }
+    if (!isVoiceSearchSupported()) {
+      alert('Voice search is not supported on this device browser.');
+      return;
+    }
+    setIsListeningVoice(true);
+    voiceStopRef.current = startVoiceSearch({
+      onResult: (transcript) => runSearch(transcript),
+      onError: (msg) => alert(msg),
+      onEnd: () => {
+        voiceStopRef.current = null;
+        setIsListeningVoice(false);
+      }
+    });
+  };
+
+  const applySelectedPoint = (pt: RoutePoint) => {
+    if (searchTarget === 'origin') onChangeOrigin(pt);
+    else if (searchTarget === 'destination') onChangeDestination(pt);
+    else if (searchTarget === 'add_stop') onAddStop(pt);
+    setSearchTarget(null);
+  };
+
+  const renderStepIcon = (modifier?: string, type?: string) => {
+    if (type === 'arrive') return <Flag className="w-4 h-4 text-rose-400" />;
+    if (type === 'roundabout' || type === 'rotary' || modifier === 'uturn') {
+      return <RotateCcw className="w-4 h-4 text-amber-400" />;
+    }
+    if (modifier?.includes('left')) return <ArrowLeft className="w-4 h-4 text-sky-400" />;
+    if (modifier?.includes('right')) return <ArrowRight className="w-4 h-4 text-sky-400" />;
+    return <ArrowUp className="w-4 h-4 text-emerald-400" />;
+  };
+
+  const searchPlaceholder =
+    searchTarget === 'origin'
+      ? 'Choose start location...'
+      : searchTarget === 'add_stop'
+        ? 'Search a stop to add...'
+        : 'Choose destination...';
+
+  return (
+    <>
+      {/* Top Google-Maps-Style Directions Header Card */}
+      <div className="absolute top-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-2xl px-2.5 pt-2.5 pb-1">
+        <div className="max-w-xl mx-auto">
+          <div className="flex items-start gap-2">
+            {/* Left Back + Route Dots Rail */}
+            <div className="flex flex-col items-center shrink-0 pt-0.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+                title="Back to Map"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <div className="flex flex-col items-center gap-0.5 mt-1">
+                <span className="w-2.5 h-2.5 rounded-full border-2 border-sky-400 bg-slate-900" />
+                <span className="w-0.5 h-3 border-l border-dotted border-slate-500" />
+                {stops.map((s, idx) => (
+                  <React.Fragment key={s.id || `${s.lat}-${s.lng}-${idx}`}>
+                    <span className="w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                      {idx + 1}
+                    </span>
+                    <span className="w-0.5 h-2.5 border-l border-dotted border-slate-500" />
+                  </React.Fragment>
+                ))}
+                <MapPin className="w-3.5 h-3.5 text-rose-500 fill-rose-500/25" />
+              </div>
+            </div>
+
+            {/* Middle Origin / Stops / Destination Fields */}
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setSearchTarget('origin')}
+                className="w-full text-left px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold truncate flex items-center gap-1.5 transition-colors"
+              >
+                <span className={origin ? 'text-white truncate' : 'text-sky-300 truncate'}>
+                  {origin ? shortLabel(origin.name) : 'Your location'}
+                </span>
+              </button>
+
+              {stops.map((st, idx) => (
+                <div
+                  key={st.id || `${st.lat}-${st.lng}-${idx}`}
+                  className="w-full px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs font-semibold text-amber-200 flex items-center justify-between gap-2"
+                >
+                  <span className="truncate">
+                    Stop {idx + 1}: {shortLabel(st.name)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveStop(idx)}
+                    className="p-0.5 rounded-full hover:bg-amber-500/25 text-amber-300 shrink-0"
+                    title="Remove stop"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+
+              <button
+                type="button"
+                onClick={() => setSearchTarget('destination')}
+                className="w-full text-left px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-white truncate transition-colors"
+              >
+                {shortLabel(destination.name)}
+              </button>
+            </div>
+
+            {/* Right Swap + Quick Add Stop */}
+            <div className="flex flex-col items-center gap-1 shrink-0 pt-1">
+              <button
+                type="button"
+                onClick={onSwapEndpoints}
+                className="p-2 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+                title="Swap start and destination"
+              >
+                <ArrowUpDown className="w-4 h-4" />
+              </button>
+              {stops.length < 6 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTarget('add_stop')}
+                  className="p-2 rounded-full text-indigo-300 hover:text-white hover:bg-slate-800 transition-colors"
+                  title="Add stop"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 4 Travel Mode Tabs: Car, Bike, Train, Walk */}
+          <div className="grid grid-cols-4 gap-1 mt-2">
+            {MODE_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isSelected = travelMode === tab.id;
+              const eta = modeEtas[tab.id];
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onChangeTravelMode(tab.id)}
+                  className={`relative flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all ${
+                    isSelected
+                      ? 'bg-blue-600/20 text-blue-300'
+                      : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-1">
+                    <Icon className="w-4 h-4" />
+                    <span className="text-[11px] font-bold">{tab.label}</span>
+                  </div>
+                  <span className={`text-[10px] font-semibold mt-0.5 ${isSelected ? 'text-blue-200' : 'text-slate-500'}`}>
+                    {eta != null ? formatDurationHrMin(eta, true) : '--'}
+                  </span>
+                  {isSelected && (
+                    <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-blue-400" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Google-Maps-Style Directions Sheet */}
+      <div className="absolute bottom-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-700/80 rounded-t-3xl shadow-2xl">
+        <div className="max-w-xl mx-auto px-4 pb-3.5 pt-2">
+          {/* Drag Handle Pill */}
+          <button
+            type="button"
+            onClick={() => setShowSteps((v) => !v)}
+            className="w-full flex justify-center py-1 mb-1"
+            aria-label="Toggle route steps"
+          >
+            <span className="w-10 h-1 rounded-full bg-slate-600" />
+          </button>
+
+          {/* Route Summary (hr + min, km, Traffic status) */}
+          {isLoadingRoute ? (
+            <div className="flex items-center gap-2.5 py-2">
+              <Loader2 className="w-5 h-5 animate-spin text-blue-400 shrink-0" />
+              <div>
+                <p className="text-sm font-bold text-white">Calculating best route...</p>
+                <p className="text-[11px] text-slate-400">Checking roads & live speeds</p>
+              </div>
+            </div>
+          ) : activeRoute ? (
+            <div className="space-y-0.5">
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <span className={`text-2xl font-black tracking-tight ${traffic.textClass}`}>
+                  {formatDurationHrMin(activeRoute.durationMins)}
+                </span>
+                <span className="text-base font-bold text-slate-300">
+                  ({activeRoute.distanceKm} km)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-slate-300 flex-wrap">
+                <span className={`w-2 h-2 rounded-full shrink-0 ${traffic.dotClass}`} />
+                <span className="font-semibold text-white">{traffic.label}</span>
+                <span className="text-slate-500">•</span>
+                <span>{activeRoute.label === 'Fastest' ? 'Fastest route' : activeRoute.label}</span>
+                <span className="text-slate-500">•</span>
+                <span className="text-slate-400 truncate">{traffic.detail}</span>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 py-1.5">
+              <div>
+                <p className="text-sm font-bold text-slate-200">Waiting for start location</p>
+                <p className="text-[11px] text-slate-400">Turn on GPS or choose a start point</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSearchTarget('origin')}
+                className="px-3 py-1.5 rounded-full bg-blue-600 text-white text-xs font-bold shrink-0"
+              >
+                Set Start
+              </button>
+            </div>
+          )}
+
+          {/* Alternate Routes Switcher */}
+          {routes.length > 1 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar mt-2.5 pb-0.5">
+              {routes.map((rt, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onSelectRouteIdx(idx)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap transition-all ${
+                    idx === selectedRouteIdx
+                      ? 'bg-blue-600/25 text-blue-200 border-blue-400/70'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                  }`}
+                >
+                  {rt.label} • {formatDurationHrMin(rt.durationMins, true)} ({rt.distanceKm} km)
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Action Pills Row: Start, Steps, Add stops, Traffic, Avoid tolls */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar mt-3 pb-0.5">
+            <button
+              type="button"
+              onClick={onStartNavigation}
+              disabled={!activeRoute}
+              className={`px-4 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 shadow-lg transition-all ${
+                activeRoute
+                  ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/30 active:scale-95'
+                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              <Navigation className="w-3.5 h-3.5 fill-current" />
+              Start
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSteps((v) => !v)}
+              disabled={!activeRoute || activeRoute.steps.length === 0}
+              className={`px-3.5 py-2 rounded-full text-xs font-bold border flex items-center gap-1.5 shrink-0 transition-all ${
+                showSteps
+                  ? 'bg-indigo-600 border-indigo-400 text-white'
+                  : activeRoute && activeRoute.steps.length > 0
+                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                    : 'bg-slate-800/60 border-slate-800 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              <ListOrdered className="w-3.5 h-3.5" />
+              Steps
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSearchTarget('add_stop')}
+              disabled={stops.length >= 6}
+              className={`px-3.5 py-2 rounded-full text-xs font-bold border flex items-center gap-1.5 shrink-0 transition-all ${
+                stops.length >= 6
+                  ? 'bg-slate-800/60 border-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+              }`}
+            >
+              <PlusCircle className="w-3.5 h-3.5 text-amber-400" />
+              Add stops{stops.length > 0 ? ` (${stops.length})` : ''}
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleTraffic}
+              className={`px-3.5 py-2 rounded-full text-xs font-bold border flex items-center gap-1.5 shrink-0 transition-all ${
+                showTrafficLayer
+                  ? 'bg-emerald-600/25 border-emerald-500/60 text-emerald-300'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              Traffic
+            </button>
+
+            {travelMode === 'driving' && (
+              <button
+                type="button"
+                onClick={onToggleAvoidTolls}
+                className={`px-3.5 py-2 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition-all ${
+                  avoidTolls
+                    ? 'bg-amber-600/25 border-amber-400/70 text-amber-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                }`}
+              >
+                {avoidTolls ? 'Tolls avoided' : 'Avoid tolls'}
+              </button>
+            )}
+          </div>
+
+          {/* Expandable Turn-by-Turn Steps List */}
+          {showSteps && activeRoute && (
+            <div className="max-h-[42vh] overflow-y-auto border-t border-slate-800 mt-3 pt-2.5 space-y-1.5 pr-1">
+              <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl bg-slate-800/60">
+                <span className="w-6 h-6 rounded-full bg-sky-500/20 border border-sky-400/50 flex items-center justify-center shrink-0">
+                  <LocateFixed className="w-3.5 h-3.5 text-sky-400" />
+                </span>
+                <p className="text-xs font-bold text-sky-200 truncate">
+                  {origin ? origin.name : 'Your location'}
+                </p>
+              </div>
+
+              {activeRoute.steps.map((st, idx) => (
+                <button
+                  key={`${idx}-${st.lat}-${st.lng}`}
+                  type="button"
+                  onClick={() => {
+                    onFocusStep(st.lat, st.lng);
+                    setShowSteps(false);
+                  }}
+                  className="w-full text-left flex items-start gap-2.5 px-2 py-2 rounded-xl hover:bg-slate-800/90 border border-transparent hover:border-slate-700 transition-colors"
+                >
+                  <span className="w-6 h-6 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 mt-0.5">
+                    {renderStepIcon(st.modifier, st.maneuverType)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-white leading-snug">{st.instruction}</p>
+                    {st.roadName && <p className="text-[11px] text-slate-400 truncate">{st.roadName}</p>}
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-slate-300 shrink-0 mt-0.5">
+                    {formatStepDistance(st.distanceM)}
+                  </span>
+                </button>
+              ))}
+
+              {stops.length > 0 && (
+                <div className="px-2 py-1 text-[11px] text-amber-300/90 font-semibold">
+                  Includes {stops.length} stop{stops.length > 1 ? 's' : ''}: {stops.map((s) => shortLabel(s.name)).join(' → ')}
+                </div>
+              )}
+
+              <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30">
+                <span className="w-6 h-6 rounded-full bg-rose-500/20 flex items-center justify-center shrink-0">
+                  <MapPin className="w-3.5 h-3.5 text-rose-400" />
+                </span>
+                <p className="text-xs font-bold text-rose-200 truncate">{destination.name}</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Full Inline Location Search Overlay (Origin / Destination / Add Stop) */}
+      {searchTarget && (
+        <div className="absolute inset-0 z-40 bg-slate-950/98 backdrop-blur-md flex flex-col">
+          <div className="px-3 py-3 border-b border-slate-800 flex items-center gap-2 bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setSearchTarget(null)}
+              className="p-2 rounded-full text-slate-300 hover:text-white hover:bg-slate-800"
+              title="Back"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div className="flex-1 flex items-center gap-1.5 bg-slate-800 border border-slate-700 rounded-2xl px-3 py-2">
+              <Search className="w-4 h-4 text-indigo-400 shrink-0" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchText}
+                onChange={(e) => runSearch(e.target.value)}
+                placeholder={searchPlaceholder}
+                className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder-slate-400 focus:outline-none"
+              />
+              {isSearching && <Loader2 className="w-4 h-4 animate-spin text-indigo-400 shrink-0" />}
+              {searchText && (
+                <button
+                  type="button"
+                  onClick={() => runSearch('')}
+                  className="text-slate-400 hover:text-white p-0.5"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                className={`p-1.5 rounded-xl transition-all shrink-0 ${
+                  isListeningVoice ? 'bg-rose-600 text-white animate-pulse' : 'text-indigo-300 hover:bg-slate-700'
+                }`}
+                title="Voice search"
+              >
+                {isListeningVoice ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 space-y-1.5 max-w-xl w-full mx-auto">
+            {searchTarget === 'origin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeOrigin(null);
+                  setSearchTarget(null);
+                }}
+                className="w-full text-left p-3 rounded-2xl bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 flex items-center gap-3 transition-colors"
+              >
+                <span className="w-8 h-8 rounded-full bg-sky-500/20 flex items-center justify-center shrink-0">
+                  <LocateFixed className="w-4 h-4 text-sky-400" />
+                </span>
+                <div>
+                  <p className="text-xs font-bold text-sky-200">Your location</p>
+                  <p className="text-[11px] text-slate-400">Use live GPS position</p>
+                </div>
+              </button>
+            )}
+
+            {searchResults.length > 0 ? (
+              searchResults.map((item, idx) => (
+                <button
+                  key={`${item.lat}-${item.lon}-${idx}`}
+                  type="button"
+                  onClick={() =>
+                    applySelectedPoint({
+                      id: `stop-${Date.now()}-${idx}`,
+                      name: item.display_name,
+                      lat: parseFloat(item.lat),
+                      lng: parseFloat(item.lon)
+                    })
+                  }
+                  className="w-full text-left p-3 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-800 flex items-start gap-3 transition-colors"
+                >
+                  <MapPin className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-white line-clamp-2">{item.display_name}</p>
+                    {(item.distanceKm != null || item.category) && (
+                      <div className="flex items-center gap-2 mt-1">
+                        {item.distanceKm != null && (
+                          <span className="text-[10px] font-bold text-emerald-400">{item.distanceKm} km</span>
+                        )}
+                        {item.category && (
+                          <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300 border border-slate-700">
+                            {item.category}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              ))
+            ) : searchText.trim().length < 2 && searchHistory.length > 0 ? (
+              <>
+                <p className="text-[10px] font-bold uppercase text-slate-500 px-1 pt-1">Recent</p>
+                {searchHistory.map((h, idx) => (
+                  <button
+                    key={`${h.name}-${idx}`}
+                    type="button"
+                    onClick={() =>
+                      applySelectedPoint({
+                        id: `hist-${Date.now()}-${idx}`,
+                        name: h.address || h.name,
+                        lat: h.lat,
+                        lng: h.lng
+                      })
+                    }
+                    className="w-full text-left p-3 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-800 flex items-start gap-3 transition-colors"
+                  >
+                    <Clock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white truncate">{h.name}</p>
+                      <p className="text-[11px] text-slate-400 truncate">{h.address}</p>
+                    </div>
+                  </button>
+                ))}
+              </>
+            ) : !isSearching && searchText.trim().length >= 2 ? (
+              <p className="text-xs text-slate-400 text-center py-8">No matching locations found.</p>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
