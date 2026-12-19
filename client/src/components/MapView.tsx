@@ -279,16 +279,21 @@ function CachedMapTileLayer({ mapLayer }: { mapLayer: 'standard' | 'satellite' }
   return null;
 }
 
-/** Tracks viewport center cleanly without causing unnecessary parent state thrashing. */
+/** Tracks viewport center cleanly and detects manual drag to switch to free pan mode. */
 function ViewportObserver({
-  onCenterChange
+  onCenterChange,
+  onUserDrag
 }: {
   onCenterChange: (center: { lat: number; lng: number; zoom: number }) => void;
+  onUserDrag?: () => void;
 }) {
   const map = useMapEvents({
     moveend() {
       const c = map.getCenter();
       onCenterChange({ lat: c.lat, lng: c.lng, zoom: map.getZoom() });
+    },
+    dragstart() {
+      onUserDrag?.();
     }
   });
   return null;
@@ -523,9 +528,12 @@ export const MapView: React.FC<MapViewProps> = ({
   const [isLoadingNearby, setIsLoadingNearby] = useState(false);
   const [transitStops, setTransitStops] = useState<TransitStop[]>([]);
 
-  // Compass / Heading Lock
+  // Compass / 3-Stage Location Follow & Heading-Up Map Rotation
+  const [locationMode, setLocationMode] = useState<'free' | 'centered' | 'compass'>('free');
   const [compassFollow, setCompassFollow] = useState(false);
   const [deviceCompass, setDeviceCompass] = useState<number | null>(null);
+  const mapShellRef = useRef<HTMLDivElement | null>(null);
+  const smoothBearingRef = useRef<number>(0);
 
   // Modals: Street View Photos, Offline Maps, Rich Place Details
   const [streetViewTarget, setStreetViewTarget] = useState<{ lat: number; lng: number; name: string } | null>(null);
@@ -818,16 +826,48 @@ export const MapView: React.FC<MapViewProps> = ({
   const routeDurationMins = activeRoute?.durationMins ?? null;
   const routeBounds = activeRoute?.bounds ?? null;
 
-  // Device compass heading subscription when Compass mode is ON
+  // Always track device compass while Map tab is visible so the blue dot cone rotates live
   useEffect(() => {
-    if (!compassFollow) {
-      setDeviceCompass(null);
-      return;
-    }
+    if (!isVisible) return;
     return watchCompassHeading((deg) => setDeviceCompass(deg));
-  }, [compassFollow]);
+  }, [isVisible]);
 
   const effectiveHeading = deviceCompass ?? userHeading ?? null;
+  const isHeadingUpActive = isNavigating ? compassFollow : locationMode === 'compass';
+  const rawBearing =
+    isHeadingUpActive && effectiveHeading != null && Number.isFinite(effectiveHeading)
+      ? ((effectiveHeading % 360) + 360) % 360
+      : 0;
+
+  // Shortest-path continuous rotation angle so crossing 359° -> 1° rotates +2° smoothly
+  const smoothBearing = useMemo(() => {
+    const prev = smoothBearingRef.current;
+    if (!isHeadingUpActive) {
+      const snapped = Math.round(prev / 360) * 360;
+      smoothBearingRef.current = snapped === prev ? 0 : snapped;
+      return 0;
+    }
+    const prevMod = ((prev % 360) + 360) % 360;
+    let delta = rawBearing - prevMod;
+    if (delta > 180) delta -= 360;
+    if (delta < -180) delta += 360;
+    const next = prev + delta;
+    smoothBearingRef.current = next;
+    return next;
+  }, [isHeadingUpActive, rawBearing]);
+
+  // Scale rotated Leaflet canvas minimally to hide corners cleanly at any heading
+  const rotationScale = useMemo(() => {
+    if (!isHeadingUpActive || rawBearing === 0) return 1;
+    const w = mapShellRef.current?.clientWidth || window.innerWidth || 400;
+    const h = mapShellRef.current?.clientHeight || window.innerHeight || 700;
+    const rad = (rawBearing * Math.PI) / 180;
+    const cosA = Math.abs(Math.cos(rad));
+    const sinA = Math.abs(Math.sin(rad));
+    const scaleX = (w * cosA + h * sinA) / w;
+    const scaleY = (w * sinA + h * cosA) / h;
+    return Math.min(2.1, Math.max(1, scaleX, scaleY));
+  }, [isHeadingUpActive, rawBearing]);
 
   useEffect(() => {
     if (activeDestination && !userLocation) {
@@ -1257,15 +1297,48 @@ export const MapView: React.FC<MapViewProps> = ({
     }
   };
 
-  const handleFindMyLocation = async () => {
+  const handleResetNorth = () => {
+    setCompassFollow(false);
+    setLocationMode((prev) => (prev === 'compass' ? 'centered' : prev));
+  };
+
+  const handleLocationCompassClick = async () => {
+    if (locationMode === 'centered') {
+      // Stage 2 -> Stage 3: enable live Heading-Up Compass mode (Blue Compass)
+      setLocationMode('compass');
+      setCompassFollow(true);
+      if (userLocation) {
+        setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
+      }
+      return;
+    }
+
+    if (locationMode === 'compass') {
+      // Stage 3 -> Stage 2: snap back to North-Up while staying centered
+      setLocationMode('centered');
+      setCompassFollow(false);
+      return;
+    }
+
+    // Stage 1 -> Stage 2: center on live GPS (instant recenter + accurate refresh)
+    if (userLocation) {
+      setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
+      setLocationMode('centered');
+      setCompassFollow(false);
+    }
+
     setIsLocating(true);
     try {
       const fix = await getAccurateCurrentLocation();
       const loc = { lat: fix.lat, lng: fix.lng };
       onUpdateUserLocation?.(loc);
       setRecenterTarget({ lat: fix.lat, lng: fix.lng, seq: Date.now() });
+      setLocationMode('centered');
+      setCompassFollow(false);
     } catch (err: any) {
-      alert(err?.message || 'Unable to retrieve GPS location. Please turn on Location/GPS.');
+      if (!userLocation) {
+        alert(err?.message || 'Unable to retrieve GPS location. Please turn on Location/GPS.');
+      }
     } finally {
       setIsLocating(false);
     }
@@ -1417,6 +1490,7 @@ export const MapView: React.FC<MapViewProps> = ({
           isRerouting={isRerouting}
           userSpeed={userSpeed}
           effectiveHeading={effectiveHeading}
+          mapBearing={isHeadingUpActive ? smoothBearing : 0}
           compassFollow={compassFollow}
           voiceEnabled={voiceEnabled}
           routeDurationMins={routeDurationMins}
@@ -1565,43 +1639,67 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
-      {/* Compass Bearing Pill + Right Floating Map Controls */}
+      {/* Top-Right Red & White North Compass (shown on Explore while Heading-Up rotation is ON) */}
+      {!isKeyboardOpen && !isNavigating && !isDirectionsMode && isHeadingUpActive && (
+        <button
+          type="button"
+          onClick={handleResetNorth}
+          className="absolute top-20 right-3 z-20 w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-all"
+          title="Reset North-Up"
+          aria-label="Reset map to North-Up"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            className="w-6 h-6 transition-transform duration-300"
+            style={{ transform: `rotate(${-Math.round(smoothBearing)}deg)` }}
+          >
+            <polygon points="12,3 15.2,12 8.8,12" fill="#dc2626" />
+            <polygon points="12,21 15.2,12 8.8,12" fill="#94a3b8" />
+            <circle cx="12" cy="12" r="1.4" fill="#ffffff" />
+          </svg>
+        </button>
+      )}
+
+      {/* Right Floating Map Controls: 3-Stage My Location / Compass + Directions */}
       {!isKeyboardOpen && !isNavigating && (
         <div
           className={`absolute ${
             isDirectionsMode && !isNavigating ? 'bottom-56' : 'bottom-24'
           } right-3 z-20 flex flex-col gap-2.5 items-center transition-all`}
         >
-          {/* Compass / Heading-Up Lock */}
+          {/* 3-Stage Google-Maps-Style Location & Compass Follow Button */}
           <button
             type="button"
-            onClick={() => setCompassFollow((v) => !v)}
-            className={`w-11 h-11 rounded-full border shadow-2xl flex flex-col items-center justify-center transition-all ${
-              compassFollow
-                ? 'bg-cyan-600 border-cyan-300 text-white'
-                : 'bg-slate-900/95 border-slate-700/80 text-cyan-300 hover:text-white'
-            }`}
-            title="Toggle Compass Heading Lock"
-          >
-            <Compass className="w-4 h-4" />
-            {effectiveHeading != null && (
-              <span className="text-[8px] font-bold leading-none mt-0.5">
-                {formatCompassDirection(effectiveHeading)}
-              </span>
-            )}
-          </button>
-
-          {/* Find My Location */}
-          <button
-            onClick={handleFindMyLocation}
+            onClick={handleLocationCompassClick}
             disabled={isLocating}
-            className="w-11 h-11 bg-slate-900/95 hover:bg-slate-800 text-indigo-400 hover:text-white border border-slate-700/80 rounded-full shadow-2xl flex items-center justify-center transition-all duration-200 active:scale-90 group"
-            title="Find My Current Location"
+            className={`w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center transition-all duration-200 active:scale-90 ${
+              locationMode === 'compass'
+                ? 'border-2 border-blue-500 ring-2 ring-blue-300/60 text-blue-600'
+                : 'border border-slate-200 text-slate-800'
+            }`}
+            title={
+              locationMode === 'free'
+                ? 'Center on My Location'
+                : locationMode === 'centered'
+                  ? 'Enable Compass Heading-Up'
+                  : 'Reset to North-Up'
+            }
+            aria-label={
+              locationMode === 'free'
+                ? 'Center on My Location'
+                : locationMode === 'centered'
+                  ? 'Enable Compass Heading-Up'
+                  : 'Reset to North-Up'
+            }
           >
             {isLocating ? (
-              <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
+              <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+            ) : locationMode === 'free' ? (
+              <LocateFixed className="w-5 h-5 text-slate-800" />
+            ) : locationMode === 'centered' ? (
+              <Compass className="w-5 h-5 text-slate-900" />
             ) : (
-              <LocateFixed className="w-5 h-5 group-hover:scale-110 transition-transform" />
+              <Compass className="w-5 h-5 text-blue-600" />
             )}
           </button>
 
@@ -1802,9 +1900,23 @@ export const MapView: React.FC<MapViewProps> = ({
 
       {/* Main Full-Height Interactive Leaflet Map Component */}
       <div
-        className="absolute inset-0 z-0"
+        ref={mapShellRef}
+        className="absolute inset-0 z-0 overflow-hidden"
         style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 0 }}
       >
+        <div
+          className="w-full h-full"
+          style={{
+            width: '100%',
+            height: '100%',
+            transform:
+              isHeadingUpActive && rawBearing !== 0
+                ? `rotate(${-smoothBearing}deg) scale(${rotationScale})`
+                : 'none',
+            transition: 'transform 280ms ease-out',
+            transformOrigin: 'center center'
+          }}
+        >
         <MapContainer
           center={[
             searchedLocation ? searchedLocation.lat : userLocation ? userLocation.lat : 20.5937,
@@ -1817,7 +1929,13 @@ export const MapView: React.FC<MapViewProps> = ({
           style={{ height: '100%', width: '100%' }}
         >
           <CachedMapTileLayer mapLayer={mapLayer} />
-          <ViewportObserver onCenterChange={setViewportCenter} />
+          <ViewportObserver
+            onCenterChange={setViewportCenter}
+            onUserDrag={() => {
+              setLocationMode('free');
+              setCompassFollow(false);
+            }}
+          />
           <MapTapInspector disabled={isNavigating || isDirectionsMode} onInspect={(lat, lng) => handleInspectPoint(lat, lng)} />
           <MapRecenter
             userLocation={userLocation}
@@ -1987,7 +2105,7 @@ export const MapView: React.FC<MapViewProps> = ({
           {userLocation && (
             <Marker
               position={[userLocation.lat, userLocation.lng]}
-              icon={createUserIcon('You', currentUser?.avatar, effectiveHeading)}
+              icon={createUserIcon('You', currentUser?.avatar, isHeadingUpActive ? rawBearing : effectiveHeading)}
             >
               <Popup>
                 <div className="p-1 text-slate-900 font-sans space-y-0.5">
@@ -2117,6 +2235,7 @@ export const MapView: React.FC<MapViewProps> = ({
             />
           )}
         </MapContainer>
+        </div>
       </div>
 
       {/* Places Along Route Drawer */}

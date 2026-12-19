@@ -32,6 +32,7 @@ interface ActiveNavigationHUDProps {
   isRerouting: boolean;
   userSpeed: number;
   effectiveHeading: number | null;
+  mapBearing?: number;
   compassFollow: boolean;
   voiceEnabled: boolean;
   routeDurationMins: number | null;
@@ -77,6 +78,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   isRerouting,
   userSpeed,
   effectiveHeading,
+  mapBearing = 0,
   compassFollow,
   voiceEnabled,
   routeDurationMins,
@@ -238,7 +240,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
     );
   };
 
-  const needleDeg = effectiveHeading != null && Number.isFinite(effectiveHeading) ? -Math.round(effectiveHeading) : 0;
+  const needleDeg = compassFollow ? -Math.round(mapBearing) : 0;
 
   return (
     <>
@@ -277,8 +279,8 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
           className={`w-12 h-12 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center active:scale-95 transition-transform ${
             compassFollow ? 'border-2 border-blue-500 ring-2 ring-blue-300/60' : 'border border-slate-200'
           }`}
-          title="Toggle Compass Heading Lock"
-          aria-label="Toggle Compass Heading Lock"
+          title={compassFollow ? 'Switch to North-Up' : 'Switch to Heading-Up'}
+          aria-label={compassFollow ? 'Switch to North-Up' : 'Switch to Heading-Up'}
         >
           <svg
             viewBox="0 0 24 24"
