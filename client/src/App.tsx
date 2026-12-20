@@ -147,6 +147,7 @@ export function App() {
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [isMapDirectionsActive, setIsMapDirectionsActive] = useState(false);
   const [isMapNavigating, setIsMapNavigating] = useState(false);
+  const [isGroupPinPickerOpen, setIsGroupPinPickerOpen] = useState(false);
   const [showExitHint, setShowExitHint] = useState(false);
 
   // Convoy Alert, Live Arrival Detection, Pit-Stop Alert & Map Focus state
@@ -1863,8 +1864,8 @@ export function App() {
       className="h-full w-full overflow-hidden bg-slate-950 text-slate-100 font-sans flex flex-col"
       style={{ height: '100%', width: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
     >
-      {/* Top Header App Bar (hidden during Map Directions / Turn-by-Turn Navigation) */}
-      {!(activeTab === 'map' && isMapDirectionsActive) && (
+      {/* Top Header App Bar (hidden during Map Directions / Navigation & Create Trip Pin Picker) */}
+      {!(activeTab === 'map' && isMapDirectionsActive) && !(activeTab === 'group' && isGroupPinPickerOpen) && (
         <Navbar
           user={user}
           activeTrip={activeTrip}
@@ -2081,6 +2082,7 @@ export function App() {
             onSendPitStop={handleSendPitStop}
             onClearPitStop={handleClearPitStop}
             onLocateMember={(lat, lng) => handleLocateOnMap(lat, lng)}
+            onPinPickerOpenChange={setIsGroupPinPickerOpen}
             onCreateTrip={handleCreateTrip}
             onJoinTrip={handleJoinTrip}
             onScannedInvite={parseInviteFromUrl}

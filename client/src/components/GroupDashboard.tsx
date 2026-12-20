@@ -63,6 +63,7 @@ interface GroupDashboardProps {
   onFindMeetingPoints?: () => void;
   onOpenAnalytics?: () => void;
   onOpenSOS?: () => void;
+  onPinPickerOpenChange?: (open: boolean) => void;
 }
 
 export const GroupDashboard: React.FC<GroupDashboardProps> = ({
@@ -90,7 +91,8 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onStartTripAgain,
   onRefreshTrip,
   onCallMember,
-  onOpenAnalytics
+  onOpenAnalytics,
+  onPinPickerOpenChange
 }) => {
   const [subPage, setSubPage] = useState<'main' | 'create' | 'join'>('main');
   const [showQRModal, setShowQRModal] = useState(false);
@@ -117,6 +119,14 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
     maxMembers: 10
   });
   const [showDestPicker, setShowDestPicker] = useState(false);
+
+  useEffect(() => {
+    const open = subPage === 'create' && showDestPicker;
+    onPinPickerOpenChange?.(open);
+    return () => {
+      onPinPickerOpenChange?.(false);
+    };
+  }, [subPage, showDestPicker, onPinPickerOpenChange]);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [openHistoryMenuId, setOpenHistoryMenuId] = useState<string | null>(null);
 
