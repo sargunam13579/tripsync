@@ -21,7 +21,10 @@ import {
   Route,
   Receipt,
   MoreVertical,
-  RotateCcw
+  RotateCcw,
+  Map as MapIcon,
+  ShieldAlert,
+  Trophy
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -129,6 +132,41 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   }, [subPage, showDestPicker, onPinPickerOpenChange]);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [openHistoryMenuId, setOpenHistoryMenuId] = useState<string | null>(null);
+  const [expandStartLoc, setExpandStartLoc] = useState(false);
+  const [expandDestLoc, setExpandDestLoc] = useState(false);
+  const [showTripMenu, setShowTripMenu] = useState(false);
+  const [showConvoyDropdown, setShowConvoyDropdown] = useState(false);
+  const [showLeaderboardDropdown, setShowLeaderboardDropdown] = useState(false);
+  const [showMembersDropdown, setShowMembersDropdown] = useState(true);
+
+  useEffect(() => {
+    setExpandStartLoc(false);
+    setExpandDestLoc(false);
+    setShowTripMenu(false);
+  }, [activeTrip?.id]);
+
+  useEffect(() => {
+    if (!showTripMenu) return;
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('[data-trip-menu-root]')) {
+        setShowTripMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [showTripMenu]);
+
+  const getShortLocation = (full?: string | null, fallback = 'Not set') => {
+    if (!full || !full.trim()) return fallback;
+    const first = full.split(',')[0].trim();
+    return first || full.trim();
+  };
+
+  const hasLongerAddress = (full?: string | null) => {
+    if (!full || !full.trim()) return false;
+    return full.trim().length > getShortLocation(full).length + 2;
+  };
 
   useEffect(() => {
     if (!openHistoryMenuId) return;
@@ -160,6 +198,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   };
 
   // Android back button stack
+  useBackHandler(showTripMenu, () => setShowTripMenu(false), 91);
   useBackHandler(Boolean(openHistoryMenuId), () => setOpenHistoryMenuId(null), 90);
   useBackHandler(
     isScanning,
@@ -662,336 +701,595 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
       )}
 
       {/* Active Trip Info & Sharing Controls */}
-      {activeTrip ? (
-        <div className="space-y-6">
-          {/* Main Trip Card */}
-          <div className="bg-slate-900/90 border border-slate-800 p-5 rounded-2xl shadow-xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[10px] font-bold tracking-wider uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
-                  {(activeTrip.trip_type || 'road_trip').replace('_', ' ')}
-                </span>
-                <h3 className="text-2xl font-black text-white mt-2">{activeTrip.name}</h3>
-                <p className="text-xs text-slate-400 mt-1 flex items-center gap-1 flex-wrap">
-                  <MapPin className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>{activeTrip.start_location}</span> ➔{' '}
-                  <span className="text-emerald-400 font-semibold">{activeTrip.destination}</span>
-                </p>
-                <div className="flex flex-wrap items-center gap-2 mt-2.5">
-                  {onOpenAnalytics && (
-                    <button
-                      onClick={onOpenAnalytics}
-                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <BarChart3 className="w-3.5 h-3.5" /> View Trip Analytics
-                    </button>
-                  )}
-                  {onFinishTrip && (
-                    <button
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            `Finish "${activeTrip.name}"? Full trip details will be saved to your Trip History and you will leave this group trip so you can create or join a new one.`
-                          )
-                        ) {
-                          onFinishTrip(activeTrip.id);
-                        }
-                      }}
-                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shadow"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Finish Trip
-                    </button>
-                  )}
-                </div>
-              </div>
+      {activeTrip ? (() => {
+        const onlineCount = members.filter((m) => m.is_online).length;
+        const startFull = activeTrip.start_location || 'Current Location';
+        const destFull = activeTrip.destination || 'Destination';
+        const startShort = getShortLocation(startFull, 'Current Location');
+        const destShort = getShortLocation(destFull, 'Destination');
+        const startCanExpand = hasLongerAddress(startFull);
+        const destCanExpand = hasLongerAddress(destFull);
+        const startLat = activeTrip.start_lat ?? userLocation?.lat;
+        const startLng = activeTrip.start_lng ?? userLocation?.lng;
 
-              {/* Trip Share Code */}
-              <div className="flex flex-col items-end gap-2 shrink-0">
-                <div className="bg-slate-800 border border-slate-700 px-3 py-1.5 rounded-xl text-center">
-                  <span className="text-[10px] text-slate-400 block font-medium">TRIP CODE</span>
-                  <span className="font-mono text-base font-black text-indigo-400">{activeTrip.trip_code}</span>
+        return (
+          <div className="rounded-3xl bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 border border-indigo-500/25 shadow-2xl shadow-indigo-950/40 overflow-hidden">
+            {/* Gradient Header Band */}
+            <div className="bg-gradient-to-r from-indigo-600/20 via-purple-600/15 to-emerald-500/15 border-b border-slate-800/80 p-4 sm:p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/35">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      {(activeTrip.trip_type || 'road_trip').replace('_', ' ')}
+                    </span>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-900/70 border border-slate-700/80 text-emerald-300">
+                      {onlineCount}/{members.length} Online
+                    </span>
+                  </div>
+                  <h3 className="text-xl sm:text-2xl font-black text-white mt-2 leading-tight break-words">
+                    {activeTrip.name}
+                  </h3>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => setShowQRModal(true)}
-                    className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700"
-                    title="Show Join QR Code"
-                  >
-                    <QrCode className="w-4 h-4 text-emerald-400" />
-                  </button>
-                  <button
-                    onClick={handleShareTrip}
-                    className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700"
-                    title="Share Trip Link"
-                  >
-                    <Share2 className="w-4 h-4 text-indigo-400" />
-                  </button>
-                  {onLeaveTrip && (
+
+                {/* Trip Code Pill + 3-Dot Dropdown */}
+                <div className="flex items-start gap-2 shrink-0">
+                  <div className="bg-slate-950/80 border border-indigo-500/35 px-3 py-1.5 rounded-2xl text-center shadow-inner">
+                    <span className="text-[9px] text-slate-400 block font-bold tracking-widest">CODE</span>
+                    <span className="font-mono text-sm sm:text-base font-black text-indigo-300 tracking-wider">
+                      {activeTrip.trip_code}
+                    </span>
+                  </div>
+
+                  <div className="relative" data-trip-menu-root>
                     <button
-                      onClick={() => {
-                        if (window.confirm(`Leave "${activeTrip.name}" group trip?`)) {
-                          onLeaveTrip(activeTrip.id);
-                        }
-                      }}
-                      className="p-2 bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white rounded-lg border border-amber-500/40 transition-colors"
-                      title="Leave Trip"
+                      type="button"
+                      onClick={() => setShowTripMenu((v) => !v)}
+                      className="p-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-200 border border-slate-700/80 transition-colors"
+                      title="Trip Options"
+                      aria-label="Trip Options"
                     >
-                      <LogOut className="w-4 h-4" />
+                      <MoreVertical className="w-4 h-4" />
                     </button>
-                  )}
-                  {onDeleteTrip && isAdmin && (
-                    <button
-                      onClick={() => {
-                        if (window.confirm(`Delete "${activeTrip.name}" for all group members?`)) {
-                          onDeleteTrip(activeTrip.id);
-                        }
-                      }}
-                      className="p-2 bg-rose-600/20 hover:bg-rose-600 text-rose-400 hover:text-white rounded-lg border border-rose-500/40 transition-colors"
-                      title="Delete Trip (Admin Only)"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+
+                    {showTripMenu && (
+                      <div className="absolute right-0 mt-1.5 w-48 bg-slate-900/98 backdrop-blur-xl border border-slate-700 rounded-2xl shadow-2xl z-30 py-1.5 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowTripMenu(false);
+                            setShowQRModal(true);
+                          }}
+                          className="w-full text-left px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                        >
+                          <QrCode className="w-4 h-4 text-emerald-400" />
+                          <span>Show QR Code</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowTripMenu(false);
+                            handleShareTrip();
+                          }}
+                          className="w-full text-left px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                        >
+                          <Share2 className="w-4 h-4 text-indigo-400" />
+                          <span>Share Trip Link</span>
+                        </button>
+                        {onOpenAnalytics && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowTripMenu(false);
+                              onOpenAnalytics();
+                            }}
+                            className="w-full text-left px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                          >
+                            <BarChart3 className="w-4 h-4 text-cyan-400" />
+                            <span>Trip Analytics</span>
+                          </button>
+                        )}
+                        {onRefreshTrip && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowTripMenu(false);
+                              onRefreshTrip();
+                            }}
+                            className="w-full text-left px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                          >
+                            <RefreshCw className="w-4 h-4 text-sky-400" />
+                            <span>Sync Group</span>
+                          </button>
+                        )}
+                        {(onLeaveTrip || (onDeleteTrip && isAdmin)) && (
+                          <div className="my-1 border-t border-slate-800" />
+                        )}
+                        {onLeaveTrip && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowTripMenu(false);
+                              if (window.confirm(`Leave "${activeTrip.name}" group trip?`)) {
+                                onLeaveTrip(activeTrip.id);
+                              }
+                            }}
+                            className="w-full text-left px-3.5 py-2.5 text-xs font-semibold text-amber-300 hover:bg-amber-600/15 flex items-center gap-2.5"
+                          >
+                            <LogOut className="w-4 h-4" />
+                            <span>Leave Trip</span>
+                          </button>
+                        )}
+                        {onDeleteTrip && isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowTripMenu(false);
+                              if (window.confirm(`Delete "${activeTrip.name}" for all group members?`)) {
+                                onDeleteTrip(activeTrip.id);
+                              }
+                            }}
+                            className="w-full text-left px-3.5 py-2.5 text-xs font-semibold text-rose-400 hover:bg-rose-600/15 flex items-center gap-2.5"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                            <span>Delete Trip</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Convoy Separation Guard & One-Tap Pit-Stop Bar */}
-            {(onChangeConvoyLimit || onSendPitStop) && (
-              <div className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-3.5 space-y-3">
-                {onChangeConvoyLimit && (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-200">Convoy Split Alert</span>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {[
-                        { val: 0, label: 'Off' },
-                        { val: 0.5, label: '0.5 km' },
-                        { val: 1, label: '1 km' },
-                        { val: 2, label: '2 km' },
-                        { val: 5, label: '5 km' }
-                      ].map((opt) => (
-                        <button
-                          key={opt.val}
-                          type="button"
-                          onClick={() => onChangeConvoyLimit(opt.val)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
-                            convoyLimitKm === opt.val
-                              ? 'bg-amber-600 border-amber-400 text-white'
-                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {onSendPitStop && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-200">One-Tap Pit-Stop Alert</span>
-                      {activePitStop && onClearPitStop && (
-                        <button
-                          type="button"
-                          onClick={onClearPitStop}
-                          className="text-[11px] font-semibold text-rose-400 hover:text-rose-300"
-                        >
-                          Clear Active Alert
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {[
-                        { type: 'fuel' as PitStopType, emoji: '⛽', label: 'Low Fuel' },
-                        { type: 'food' as PitStopType, emoji: '🍽️', label: 'Food Break' },
-                        { type: 'breakdown' as PitStopType, emoji: '🔧', label: 'Breakdown' },
-                        { type: 'restroom' as PitStopType, emoji: '🚻', label: 'Restroom' }
-                      ].map((btn) => (
-                        <button
-                          key={btn.type}
-                          type="button"
-                          onClick={() => onSendPitStop(btn.type)}
-                          className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-amber-600/25 border border-slate-700 hover:border-amber-500/60 text-xs font-bold text-slate-100 flex items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <span>{btn.emoji}</span>
-                          <span>{btn.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Live Group ETA Leaderboard to Destination */}
-            {activeTrip.dest_lat != null && activeTrip.dest_lng != null && members.length > 0 && (
-              <div className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-3.5 space-y-2.5">
-                <h4 className="text-xs font-bold text-slate-200 flex items-center justify-between">
-                  <span>Live Group ETA Leaderboard</span>
-                  <span className="text-[10px] text-emerald-400 font-semibold truncate max-w-[160px]">
-                    → {activeTrip.destination}
-                  </span>
-                </h4>
-                <div className="space-y-1.5">
-                  {[...members]
-                    .map((m) => {
-                      const lat = m.id === currentUserId && userLocation ? userLocation.lat : m.lat;
-                      const lng = m.id === currentUserId && userLocation ? userLocation.lng : m.lng;
-                      const distKm =
-                        lat != null && lng != null
-                          ? getDistanceKm(lat, lng, activeTrip.dest_lat, activeTrip.dest_lng)
-                          : null;
-                      const arrived = distKm !== null && distKm <= 0.15;
-                      const speedKmh = m.speed && m.speed > 5 ? m.speed : 38;
-                      const etaMins =
-                        distKm !== null && !arrived ? Math.max(1, Math.round((distKm / speedKmh) * 60)) : null;
-                      return { member: m, lat, lng, distKm, arrived, etaMins };
-                    })
-                    .sort((a, b) => {
-                      if (a.arrived !== b.arrived) return a.arrived ? -1 : 1;
-                      if (a.distKm === null && b.distKm === null) return 0;
-                      if (a.distKm === null) return 1;
-                      if (b.distKm === null) return -1;
-                      return a.distKm - b.distKm;
-                    })
-                    .map((row, idx) => (
-                      <div
-                        key={row.member.id}
-                        className="flex items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-xl px-2.5 py-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-[11px] font-black text-indigo-400 w-5 text-center shrink-0">
-                            #{idx + 1}
-                          </span>
-                          <img
-                            src={row.member.avatar}
-                            alt={row.member.name}
-                            className="w-7 h-7 rounded-full object-cover bg-slate-700 shrink-0"
-                          />
-                          <span className="text-xs font-bold text-white truncate">
-                            {row.member.name}
-                            {row.member.id === currentUserId ? ' (You)' : ''}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {row.arrived ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-extrabold">
-                              Arrived 🎉
-                            </span>
-                          ) : row.distKm !== null ? (
-                            <div className="text-right">
-                              <span className="text-[11px] font-bold text-emerald-400 block">
-                                {row.distKm.toFixed(1)} km
-                              </span>
-                              <span className="text-[10px] text-slate-400">~{row.etaMins} min</span>
-                            </div>
-                          ) : (
-                            <span className="text-[10px] text-slate-500">Waiting GPS</span>
-                          )}
-                          {onLocateMember && row.lat != null && row.lng != null && (
-                            <button
-                              type="button"
-                              onClick={() => onLocateMember(row.lat!, row.lng!, row.member.name)}
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-slate-700"
-                              title={`Locate ${row.member.name}`}
-                            >
-                              <MapPin className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                </div>
-              </div>
-            )}
-
-            {/* Group Members List */}
-            <div>
-              <h4 className="text-sm font-bold text-slate-200 mb-3 flex items-center justify-between">
-                <span>Group Members ({members.length})</span>
-                {onRefreshTrip && (
-                  <button
-                    type="button"
-                    onClick={onRefreshTrip}
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-lg text-[11px] font-semibold flex items-center gap-1"
-                  >
-                    <RefreshCw className="w-3 h-3" /> Sync
-                  </button>
-                )}
-              </h4>
-
-              {members.length === 0 ? (
-                <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl p-4 text-center text-xs text-slate-400">
-                  No members joined yet. Share your Trip Code or QR to invite friends!
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {members.map((member) => {
-                    const { distLabel, etaLabel } = getMemberDistanceInfo(member);
-                    const memberIsAdmin = member.role === 'admin';
-                    return (
-                      <div
-                        key={member.id}
-                        className={`relative bg-slate-800/80 border-2 p-3 ${
-                          memberIsAdmin ? 'pt-6' : ''
-                        } rounded-xl flex items-center justify-between gap-2 transition-colors ${
-                          member.is_online ? 'border-emerald-500' : 'border-rose-500'
-                        }`}
-                      >
-                        {memberIsAdmin && (
-                          <span className="absolute top-1.5 left-2 text-[8px] leading-none px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-300 font-bold border border-indigo-500/40 tracking-wider">
-                            ADMIN
+            {/* Card Body */}
+            <div className="p-4 sm:p-5 space-y-3.5">
+              {/* Sleek Route Box: Expandable Start & Destination + Individual Map Icon Buttons */}
+              <div className="bg-slate-950/70 border border-slate-800/90 rounded-2xl p-3.5">
+                {/* Start Location Row */}
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <span className="mt-1.5 w-3 h-3 rounded-full bg-sky-400 ring-4 ring-sky-500/20 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => setExpandStartLoc((v) => !v)}
+                      className="text-left min-w-0 flex-1 group"
+                    >
+                      <span className="text-[10px] font-bold tracking-wider uppercase text-sky-400 flex items-center gap-1">
+                        <span>Start</span>
+                        {startCanExpand && (
+                          <span className="text-slate-500 font-medium normal-case tracking-normal flex items-center">
+                            {expandStartLoc ? (
+                              <ChevronUp className="w-3 h-3 text-sky-300" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3 text-slate-400 group-hover:text-sky-300" />
+                            )}
                           </span>
                         )}
-                        <div className="flex items-center gap-3 min-w-0">
-                          <img
-                            src={member.avatar}
-                            alt={member.name}
-                            className="w-10 h-10 rounded-full object-cover bg-slate-700 shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <h5 className="text-sm font-bold text-white truncate">
-                              {member.name}
-                            </h5>
-                          </div>
-                        </div>
+                      </span>
+                      <p
+                        className={`text-xs sm:text-sm font-bold text-slate-100 mt-0.5 leading-snug ${
+                          expandStartLoc ? 'whitespace-normal break-words' : 'truncate'
+                        }`}
+                      >
+                        {expandStartLoc ? startFull : startShort}
+                      </p>
+                    </button>
+                  </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <div className="text-right">
-                            <span className="text-xs font-bold text-emerald-400 block">{distLabel}</span>
-                            <span className="text-[10px] text-slate-400">{etaLabel}</span>
+                  {onLocateMember && startLat != null && startLng != null && (
+                    <button
+                      type="button"
+                      onClick={() => onLocateMember(startLat, startLng, startShort)}
+                      className="w-9 h-9 rounded-xl bg-sky-500/15 hover:bg-sky-500 text-sky-300 hover:text-white border border-sky-500/35 flex items-center justify-center shrink-0 transition-all active:scale-95"
+                      title="Show Start on Map"
+                      aria-label="Show Start on Map"
+                    >
+                      <MapIcon className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Vertical Route Connector */}
+                <div className="ml-[5px] my-1.5 h-3.5 border-l-2 border-dotted border-slate-700" />
+
+                {/* Destination Location Row */}
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <span className="mt-1.5 w-3 h-3 rounded-full bg-emerald-400 ring-4 ring-emerald-500/20 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => setExpandDestLoc((v) => !v)}
+                      className="text-left min-w-0 flex-1 group"
+                    >
+                      <span className="text-[10px] font-bold tracking-wider uppercase text-emerald-400 flex items-center gap-1">
+                        <span>Destination</span>
+                        {destCanExpand && (
+                          <span className="text-slate-500 font-medium normal-case tracking-normal flex items-center">
+                            {expandDestLoc ? (
+                              <ChevronUp className="w-3 h-3 text-emerald-300" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3 text-slate-400 group-hover:text-emerald-300" />
+                            )}
+                          </span>
+                        )}
+                      </span>
+                      <p
+                        className={`text-xs sm:text-sm font-bold text-white mt-0.5 leading-snug ${
+                          expandDestLoc ? 'whitespace-normal break-words' : 'truncate'
+                        }`}
+                      >
+                        {expandDestLoc ? destFull : destShort}
+                      </p>
+                    </button>
+                  </div>
+
+                  {onLocateMember && activeTrip.dest_lat != null && activeTrip.dest_lng != null && (
+                    <button
+                      type="button"
+                      onClick={() => onLocateMember(activeTrip.dest_lat, activeTrip.dest_lng, destShort)}
+                      className="w-9 h-9 rounded-xl bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-white border border-emerald-500/35 flex items-center justify-center shrink-0 transition-all active:scale-95"
+                      title="Show Destination on Map"
+                      aria-label="Show Destination on Map"
+                    >
+                      <MapIcon className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Quick Action Bar */}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQRModal(true)}
+                  className="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-emerald-300 border border-slate-700/80 text-xs font-bold inline-flex items-center gap-1.5 transition-colors active:scale-95"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>QR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShareTrip}
+                  className="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-indigo-300 border border-slate-700/80 text-xs font-bold inline-flex items-center gap-1.5 transition-colors active:scale-95"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Share</span>
+                </button>
+                {onFinishTrip && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Finish "${activeTrip.name}"? Full trip details will be saved to your Trip History and you will leave this group trip so you can create or join a new one.`
+                        )
+                      ) {
+                        onFinishTrip(activeTrip.id);
+                      }
+                    }}
+                    className="flex-1 py-2.5 px-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-950/50 transition-all active:scale-95"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Finish Trip</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Dropdown Accordion 1: Convoy Separation Guard & One-Tap Pit-Stop */}
+              {(onChangeConvoyLimit || onSendPitStop) && (
+                <div className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowConvoyDropdown((v) => !v)}
+                    className="w-full px-3.5 py-3 flex items-center justify-between gap-2 hover:bg-slate-800/60 transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
+                        <ShieldAlert className="w-4 h-4" />
+                      </span>
+                      <span className="text-xs font-bold text-slate-100 truncate">Convoy & Pit-Stop</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        {convoyLimitKm > 0 ? `${convoyLimitKm} km` : 'Off'}
+                      </span>
+                      {showConvoyDropdown ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
+                  </button>
+
+                  {showConvoyDropdown && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-800/80 space-y-3">
+                      {onChangeConvoyLimit && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-400">Split Alert Limit</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {[
+                              { val: 0, label: 'Off' },
+                              { val: 0.5, label: '0.5 km' },
+                              { val: 1, label: '1 km' },
+                              { val: 2, label: '2 km' },
+                              { val: 5, label: '5 km' }
+                            ].map((opt) => (
+                              <button
+                                key={opt.val}
+                                type="button"
+                                onClick={() => onChangeConvoyLimit(opt.val)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                  convoyLimitKm === opt.val
+                                    ? 'bg-amber-600 border-amber-400 text-white'
+                                    : 'bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
                           </div>
-                          {onCallMember && member.id !== currentUserId && (
-                            <div className="flex items-center gap-1.5 pl-1">
-                              <button
-                                type="button"
-                                onClick={() => onCallMember(member, 'voice')}
-                                className="p-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 transition-colors"
-                                title={`Voice Call ${member.name}`}
-                              >
-                                <Phone className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onCallMember(member, 'video')}
-                                className="p-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 transition-colors"
-                                title={`Video Call ${member.name}`}
-                              >
-                                <Video className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          )}
                         </div>
-                      </div>
-                    );
-                  })}
+                      )}
+
+                      {onSendPitStop && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-semibold text-slate-400">One-Tap Pit-Stop Alert</span>
+                            {activePitStop && onClearPitStop && (
+                              <button
+                                type="button"
+                                onClick={onClearPitStop}
+                                className="text-[11px] font-semibold text-rose-400 hover:text-rose-300"
+                              >
+                                Clear Active
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {[
+                              { type: 'fuel' as PitStopType, emoji: '⛽', label: 'Low Fuel' },
+                              { type: 'food' as PitStopType, emoji: '🍽️', label: 'Food Break' },
+                              { type: 'breakdown' as PitStopType, emoji: '🔧', label: 'Breakdown' },
+                              { type: 'restroom' as PitStopType, emoji: '🚻', label: 'Restroom' }
+                            ].map((btn) => (
+                              <button
+                                key={btn.type}
+                                type="button"
+                                onClick={() => onSendPitStop(btn.type)}
+                                className="py-2 px-2.5 rounded-xl bg-slate-950 hover:bg-amber-600/25 border border-slate-700 hover:border-amber-500/60 text-xs font-bold text-slate-100 flex items-center justify-center gap-1.5 transition-colors"
+                              >
+                                <span>{btn.emoji}</span>
+                                <span>{btn.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
+
+              {/* Dropdown Accordion 2: Live Group ETA Leaderboard */}
+              {activeTrip.dest_lat != null && activeTrip.dest_lng != null && members.length > 0 && (
+                <div className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowLeaderboardDropdown((v) => !v)}
+                    className="w-full px-3.5 py-3 flex items-center justify-between gap-2 hover:bg-slate-800/60 transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0">
+                        <Trophy className="w-4 h-4" />
+                      </span>
+                      <span className="text-xs font-bold text-slate-100 truncate">Live ETA Leaderboard</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10px] font-semibold text-emerald-300 truncate max-w-[110px]">
+                        → {destShort}
+                      </span>
+                      {showLeaderboardDropdown ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
+                  </button>
+
+                  {showLeaderboardDropdown && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-800/80 space-y-1.5">
+                      {[...members]
+                        .map((m) => {
+                          const lat = m.id === currentUserId && userLocation ? userLocation.lat : m.lat;
+                          const lng = m.id === currentUserId && userLocation ? userLocation.lng : m.lng;
+                          const distKm =
+                            lat != null && lng != null
+                              ? getDistanceKm(lat, lng, activeTrip.dest_lat, activeTrip.dest_lng)
+                              : null;
+                          const arrived = distKm !== null && distKm <= 0.15;
+                          const speedKmh = m.speed && m.speed > 5 ? m.speed : 38;
+                          const etaMins =
+                            distKm !== null && !arrived ? Math.max(1, Math.round((distKm / speedKmh) * 60)) : null;
+                          return { member: m, lat, lng, distKm, arrived, etaMins };
+                        })
+                        .sort((a, b) => {
+                          if (a.arrived !== b.arrived) return a.arrived ? -1 : 1;
+                          if (a.distKm === null && b.distKm === null) return 0;
+                          if (a.distKm === null) return 1;
+                          if (b.distKm === null) return -1;
+                          return a.distKm - b.distKm;
+                        })
+                        .map((row, idx) => (
+                          <div
+                            key={row.member.id}
+                            className="flex items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-2"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-[11px] font-black text-indigo-400 w-5 text-center shrink-0">
+                                #{idx + 1}
+                              </span>
+                              <img
+                                src={row.member.avatar}
+                                alt={row.member.name}
+                                className="w-7 h-7 rounded-full object-cover bg-slate-700 shrink-0"
+                              />
+                              <span className="text-xs font-bold text-white truncate">
+                                {row.member.name}
+                                {row.member.id === currentUserId ? ' (You)' : ''}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {row.arrived ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-extrabold">
+                                  Arrived 🎉
+                                </span>
+                              ) : row.distKm !== null ? (
+                                <div className="text-right">
+                                  <span className="text-[11px] font-bold text-emerald-400 block">
+                                    {row.distKm.toFixed(1)} km
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">~{row.etaMins} min</span>
+                                </div>
+                              ) : (
+                                <span className="text-[10px] text-slate-500">Waiting GPS</span>
+                              )}
+                              {onLocateMember && row.lat != null && row.lng != null && (
+                                <button
+                                  type="button"
+                                  onClick={() => onLocateMember(row.lat!, row.lng!, row.member.name)}
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-slate-700"
+                                  title={`Locate ${row.member.name}`}
+                                >
+                                  <MapPin className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Dropdown Accordion 3: Group Members List */}
+              <div className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
+                <div className="px-3.5 py-3 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowMembersDropdown((v) => !v)}
+                    className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                  >
+                    <span className="w-7 h-7 rounded-lg bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center text-indigo-400 shrink-0">
+                      <Users className="w-4 h-4" />
+                    </span>
+                    <span className="text-xs font-bold text-slate-100 truncate">
+                      Group Members ({members.length})
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onRefreshTrip && (
+                      <button
+                        type="button"
+                        onClick={onRefreshTrip}
+                        className="px-2 py-1 bg-slate-950 hover:bg-slate-800 text-indigo-300 border border-slate-700 rounded-lg text-[10px] font-semibold flex items-center gap-1"
+                        title="Sync Members"
+                      >
+                        <RefreshCw className="w-3 h-3" /> Sync
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowMembersDropdown((v) => !v)}
+                      className="p-1 text-slate-400 hover:text-white"
+                      aria-label="Toggle Group Members"
+                    >
+                      {showMembersDropdown ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {showMembersDropdown && (
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-800/80">
+                    {members.length === 0 ? (
+                      <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center text-xs text-slate-400">
+                        No members joined yet. Share your Trip Code or QR to invite friends!
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {members.map((member) => {
+                          const { distLabel, etaLabel } = getMemberDistanceInfo(member);
+                          const memberIsAdmin = member.role === 'admin';
+                          return (
+                            <div
+                              key={member.id}
+                              className={`relative bg-slate-950/75 border-2 p-3 ${
+                                memberIsAdmin ? 'pt-6' : ''
+                              } rounded-xl flex items-center justify-between gap-2 transition-colors ${
+                                member.is_online ? 'border-emerald-500' : 'border-rose-500'
+                              }`}
+                            >
+                              {memberIsAdmin && (
+                                <span className="absolute top-1.5 left-2 text-[8px] leading-none px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-300 font-bold border border-indigo-500/40 tracking-wider">
+                                  ADMIN
+                                </span>
+                              )}
+                              <div className="flex items-center gap-3 min-w-0">
+                                <img
+                                  src={member.avatar}
+                                  alt={member.name}
+                                  className="w-10 h-10 rounded-full object-cover bg-slate-700 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <h5 className="text-sm font-bold text-white truncate">
+                                    {member.name}
+                                  </h5>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="text-right">
+                                  <span className="text-xs font-bold text-emerald-400 block">{distLabel}</span>
+                                  <span className="text-[10px] text-slate-400">{etaLabel}</span>
+                                </div>
+                                {onCallMember && member.id !== currentUserId && (
+                                  <div className="flex items-center gap-1.5 pl-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => onCallMember(member, 'voice')}
+                                      className="p-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 transition-colors"
+                                      title={`Voice Call ${member.name}`}
+                                    >
+                                      <Phone className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onCallMember(member, 'video')}
+                                      className="p-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 transition-colors"
+                                      title={`Video Call ${member.name}`}
+                                    >
+                                      <Video className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      ) : (
+        );
+      })() : (
         <div className="bg-slate-900/90 border border-slate-800 p-12 rounded-2xl text-center space-y-4">
           <Users className="w-12 h-12 text-indigo-500 mx-auto animate-bounce" />
           <h3 className="text-xl font-bold text-white">No Active Trip Selected</h3>
