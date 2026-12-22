@@ -3,6 +3,8 @@ import {
   BookOpen,
   Bookmark,
   Camera,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   Globe,
@@ -76,6 +78,8 @@ export interface RichPlace extends Omit<Place, 'rating' | 'price_level'> {
   wikiDescription?: string;
   wikiUrl?: string;
   heroPhotoUrl?: string;
+  boundaryPolygons?: [number, number][][];
+  boundaryBounds?: [[number, number], [number, number]];
   isSaved?: boolean;
   customLabel?: string;
 }
@@ -129,18 +133,28 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Label editor state
+  // Label editor & 2-stage Peek/Expand sheet state
   const [showLabelEditor, setShowLabelEditor] = useState(false);
   const [labelDraft, setLabelDraft] = useState('');
   const [savingPin, setSavingPin] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const touchStartYRef = useRef<number | null>(null);
 
   // Android back button stack (unconditional hooks before any early return)
   useBackHandler(isActive && Boolean(lightboxImg), () => setLightboxImg(null), 100);
   useBackHandler(isActive && showLabelEditor, () => setShowLabelEditor(false), 90);
+  useBackHandler(isActive && Boolean(place) && isExpanded, () => setIsExpanded(false), 82);
   useBackHandler(isActive && Boolean(place), () => onClose(), 70);
 
   const isSaved = userPin ? userPin.isSaved : Boolean(place?.isSaved);
   const customLabel = userPin ? userPin.customLabel : place?.customLabel || '';
+
+  // Always start in compact Peek mode when a new place is selected so map + boundary stay visible
+  useEffect(() => {
+    if (place?.id) {
+      setIsExpanded(false);
+    }
+  }, [place?.id]);
 
   // Reset tab & load real data whenever place ID changes
   useEffect(() => {
@@ -370,8 +384,210 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
   const externalPanoUrl = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${place.lat},${place.lng}`;
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const startY = touchStartYRef.current;
+    touchStartYRef.current = null;
+    if (startY === null || place.isLoading) return;
+    const endY = e.changedTouches[0]?.clientY ?? startY;
+    const deltaY = endY - startY;
+    if (deltaY < -35) {
+      setIsExpanded(true);
+    } else if (deltaY > 45) {
+      if (isExpanded) setIsExpanded(false);
+      else onClose();
+    }
+  };
+
+  // Stage 1: Non-Blocking Google-Maps-Style Peek Card (Map & Red-White Boundary Stay 100% Visible)
+  if (!isExpanded) {
+    return (
+      <div className="absolute inset-x-0 bottom-0 z-40 pointer-events-none flex justify-center">
+        <div
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="pointer-events-auto bg-slate-900/98 border-t sm:border border-slate-700/90 rounded-t-3xl w-full max-w-lg shadow-2xl px-4 pt-2 pb-3.5 space-y-2.5"
+        >
+          {/* Swipeable / Tappable Drag Handle */}
+          <button
+            type="button"
+            onClick={() => !place.isLoading && setIsExpanded(true)}
+            className="w-full flex justify-center py-1 cursor-pointer"
+            title="Expand details"
+          >
+            <div className="w-10 h-1 rounded-full bg-slate-500" />
+          </button>
+
+          {place.isLoading ? (
+            <div className="flex items-center justify-between gap-3 py-1.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-400 shrink-0" />
+                <span className="text-sm font-bold text-white truncate">{place.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-start justify-between gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsExpanded(true)}
+                  className="min-w-0 flex-1 text-left space-y-0.5"
+                >
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h3 className="text-base font-extrabold text-white truncate max-w-full">
+                      {place.name}
+                    </h3>
+                    <span
+                      className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                        place.isRegion
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                      }`}
+                    >
+                      {place.isRegion
+                        ? place.placeType || 'City'
+                        : place.isDroppedPin
+                          ? 'Pin'
+                          : (place.subcategory || place.category).replace(/_/g, ' ')}
+                    </span>
+                    {weather && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700 shrink-0">
+                        {weather.emoji} {weather.tempC}°C
+                      </span>
+                    )}
+                  </div>
+
+                  {(place.subtitle || place.wikiDescription) ? (
+                    <p className="text-xs text-slate-300 truncate">
+                      {place.subtitle || place.wikiDescription}
+                    </p>
+                  ) : realRating !== null && realReviewCount > 0 ? (
+                    <p className="text-xs text-amber-400 font-bold flex items-center gap-1">
+                      <Star className="w-3 h-3 fill-amber-400" />
+                      {realRating}
+                      <span className="text-slate-400 font-normal">({realReviewCount})</span>
+                      {hoursEval && hoursEval.status !== 'unknown' && (
+                        <span className={hoursEval.status === 'open' ? 'text-emerald-400' : 'text-rose-400'}>
+                          · {hoursEval.status === 'open' ? 'Open' : 'Closed'}
+                        </span>
+                      )}
+                    </p>
+                  ) : place.address ? (
+                    <p className="text-xs text-slate-400 truncate">{place.address}</p>
+                  ) : null}
+                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleSave}
+                    disabled={savingPin}
+                    className={`p-2 rounded-full border transition-colors ${
+                      isSaved
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
+                    title={isSaved ? 'Saved' : 'Save'}
+                  >
+                    <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-amber-300' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSharePlace}
+                    className="p-2 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                    title="Share"
+                  >
+                    <Share2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="p-2 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Compact Google-Maps-Style Action Pills Row */}
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate(place);
+                    onClose();
+                  }}
+                  className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-full text-xs font-extrabold flex items-center gap-1.5 shrink-0 shadow"
+                >
+                  <Navigation className="w-3.5 h-3.5" /> Directions
+                </button>
+
+                {place.phone && (
+                  <a
+                    href={`tel:${place.phone}`}
+                    className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0"
+                  >
+                    <Phone className="w-3.5 h-3.5" /> Call
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleSharePlace}
+                  className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <Share2 className="w-3.5 h-3.5" /> Share
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleSave}
+                  disabled={savingPin}
+                  className={`px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 border shrink-0 transition-colors ${
+                    isSaved
+                      ? 'bg-amber-500/25 border-amber-400 text-amber-300'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-amber-300' : ''}`} />
+                  {isSaved ? 'Saved' : 'Save'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsExpanded(true)}
+                  className="px-3.5 py-2 bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 rounded-full text-xs font-bold flex items-center gap-1 shrink-0"
+                >
+                  Details <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Stage 2: Expanded Full Details Sheet (Tap backdrop or chevron to collapse back to Peek)
   return (
-    <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setIsExpanded(false);
+      }}
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
       <div className="bg-slate-900 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-2xl w-full max-w-lg max-h-[82vh] flex flex-col overflow-hidden shadow-2xl">
         <input
           ref={fileInputRef}
@@ -381,13 +597,24 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
           className="hidden"
         />
 
-        {/* Drag Handle Pill */}
-        <div className="flex justify-center pt-2.5 pb-1 shrink-0">
+        {/* Drag Handle Pill (Tap or Swipe Down to Collapse Back to Peek) */}
+        <button
+          type="button"
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          onClick={() => setIsExpanded(false)}
+          className="w-full flex justify-center pt-2.5 pb-1 shrink-0 cursor-pointer"
+          title="Collapse to map view"
+        >
           <div className="w-10 h-1 rounded-full bg-slate-600" />
-        </div>
+        </button>
 
         {/* Bottom Sheet Header */}
-        <div className="px-4 pb-3 pt-1 border-b border-slate-800 space-y-2.5 shrink-0">
+        <div
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="px-4 pb-3 pt-1 border-b border-slate-800 space-y-2.5 shrink-0"
+        >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-1 flex-1">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -465,14 +692,24 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                 )}
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
-              title="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsExpanded(false)}
+                className="p-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300"
+                title="Show map"
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {/* Horizontal Action Buttons Strip */}

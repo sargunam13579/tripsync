@@ -651,21 +651,202 @@ function attachRealDbState(place, userId) {
   return place;
 }
 
+// In-memory GeoJSON boundary polygon cache (60 min TTL for hits, 15 min for misses)
+const boundaryCache = new Map();
+const BOUNDARY_MAX_CACHE = 120;
+const BOUNDARY_HIT_TTL_MS = 60 * 60 * 1000;
+const BOUNDARY_MISS_TTL_MS = 15 * 60 * 1000;
+
+function setBoundaryCache(key, data) {
+  if (boundaryCache.has(key)) boundaryCache.delete(key);
+  boundaryCache.set(key, { ts: Date.now(), data });
+  if (boundaryCache.size > BOUNDARY_MAX_CACHE) {
+    const oldest = boundaryCache.keys().next().value;
+    if (oldest !== undefined) boundaryCache.delete(oldest);
+  }
+}
+
+function downsampleRingLatLng(rawRing, maxPoints = 260) {
+  if (!Array.isArray(rawRing) || rawRing.length < 3) return null;
+  const converted = [];
+  for (const pt of rawRing) {
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    const lon = Number(pt[0]);
+    const lat = Number(pt[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      converted.push([lat, lon]);
+    }
+  }
+  if (converted.length < 3) return null;
+
+  if (converted.length <= maxPoints) {
+    return converted;
+  }
+
+  const stride = Math.ceil(converted.length / maxPoints);
+  const sampled = [];
+  for (let i = 0; i < converted.length; i += stride) {
+    sampled.push(converted[i]);
+  }
+  const last = converted[converted.length - 1];
+  const tail = sampled[sampled.length - 1];
+  if (!tail || tail[0] !== last[0] || tail[1] !== last[1]) {
+    sampled.push(last);
+  }
+  return sampled.length >= 3 ? sampled : null;
+}
+
+function extractBoundaryPolygonsFromGeoJson(geojson) {
+  if (!geojson || typeof geojson !== 'object') return null;
+  const { type, coordinates } = geojson;
+  if (!Array.isArray(coordinates)) return null;
+
+  let rawRings = [];
+  if (type === 'Polygon' && Array.isArray(coordinates[0])) {
+    rawRings = [coordinates[0]];
+  } else if (type === 'MultiPolygon') {
+    rawRings = coordinates
+      .filter((poly) => Array.isArray(poly) && Array.isArray(poly[0]))
+      .map((poly) => poly[0])
+      .sort((a, b) => b.length - a.length)
+      .slice(0, 8);
+  } else {
+    return null;
+  }
+
+  const polygons = [];
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+
+  for (const ring of rawRings) {
+    const clean = downsampleRingLatLng(ring, 260);
+    if (!clean) continue;
+    polygons.push(clean);
+    for (const [lat, lng] of clean) {
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+    }
+  }
+
+  if (
+    polygons.length === 0 ||
+    !Number.isFinite(minLat) ||
+    !Number.isFinite(maxLat) ||
+    !Number.isFinite(minLng) ||
+    !Number.isFinite(maxLng)
+  ) {
+    return null;
+  }
+
+  return {
+    polygons,
+    bounds: [
+      [minLat, minLng],
+      [maxLat, maxLng]
+    ]
+  };
+}
+
+async function fetchBoundaryPolygonFallback(regionName, contextParts = [], placeType = 'City', tapLat, tapLng) {
+  const cleanName = String(regionName || '').trim();
+  if (!cleanName) return null;
+
+  const uniqueCtx = Array.from(
+    new Set(
+      contextParts
+        .map((c) => String(c || '').trim())
+        .filter((c) => c && c.toLowerCase() !== cleanName.toLowerCase())
+    )
+  );
+  const cacheKey = `${cleanName.toLowerCase()}|${uniqueCtx.join(',').toLowerCase()}|${String(placeType || '').toLowerCase()}`;
+  const cached = boundaryCache.get(cacheKey);
+  if (cached) {
+    const ttl = cached.data ? BOUNDARY_HIT_TTL_MS : BOUNDARY_MISS_TTL_MS;
+    if (Date.now() - cached.ts < ttl) {
+      return cached.data;
+    }
+  }
+
+  const query = [cleanName, ...uniqueCtx].join(', ');
+  const maxDistKm =
+    placeType === 'State' || placeType === 'Country'
+      ? 550
+      : placeType === 'District' || placeType === 'City'
+        ? 85
+        : 25;
+
+  let result = null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&polygon_geojson=1&polygon_threshold=0.0005&limit=4&accept-language=en`;
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (resp.ok) {
+      const items = await resp.json();
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          const gType = item?.geojson?.type;
+          if (gType !== 'Polygon' && gType !== 'MultiPolygon') continue;
+          const itemLat = parseFloat(item.lat);
+          const itemLon = parseFloat(item.lon);
+          if (Number.isFinite(itemLat) && Number.isFinite(itemLon) && Number.isFinite(tapLat) && Number.isFinite(tapLng)) {
+            if (getDistanceKm(tapLat, tapLng, itemLat, itemLon) > maxDistKm) continue;
+          }
+          const extracted = extractBoundaryPolygonsFromGeoJson(item.geojson);
+          if (extracted) {
+            result = extracted;
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    clearTimeout(timer);
+  }
+
+  setBoundaryCache(cacheKey, result);
+  return result;
+}
+
+async function attachRegionBoundary(regionPlace, revData, addr, tapLat, tapLng) {
+  let boundary = extractBoundaryPolygonsFromGeoJson(revData?.geojson);
+  if (!boundary) {
+    const ctxParts = [addr?.state_district, addr?.state, addr?.country].filter(Boolean);
+    boundary = await fetchBoundaryPolygonFallback(regionPlace.name, ctxParts, regionPlace.placeType, tapLat, tapLng);
+  }
+  if (boundary) {
+    regionPlace.boundaryPolygons = boundary.polygons;
+    regionPlace.boundaryBounds = boundary.bounds;
+  }
+  return regionPlace;
+}
+
 function buildRegionPlace({
   lat,
   lng,
   revData,
   hintName,
   nomZoom,
-  preferLocalArea = false
+  preferLocalArea = false,
+  tierLevel
 }) {
   const addr = revData?.address || {};
   const revExtra = revData?.extratags || {};
+  const resolvedTier =
+    tierLevel || (nomZoom <= 5 ? 'state' : preferLocalArea ? 'local' : nomZoom <= 8 ? 'district' : 'city');
 
   let regionName = '';
   let placeType = 'Region';
 
-  if (nomZoom <= 5) {
+  if (resolvedTier === 'state') {
     if (addr.state) {
       regionName = addr.state;
       placeType = 'State';
@@ -676,27 +857,38 @@ function buildRegionPlace({
       regionName = addr.country;
       placeType = 'Country';
     }
-  } else if (preferLocalArea) {
-    if (addr.suburb) {
+  } else if (resolvedTier === 'district') {
+    if (addr.state_district || addr.county) {
+      regionName = addr.state_district || addr.county;
+      placeType = 'District';
+    } else if (addr.city) {
+      regionName = addr.city;
+      placeType = 'City';
+    } else if (addr.state) {
+      regionName = addr.state;
+      placeType = 'State';
+    }
+  } else if (resolvedTier === 'local') {
+    if (addr.village || addr.hamlet) {
+      regionName = addr.village || addr.hamlet;
+      placeType = 'Village';
+    } else if (addr.town) {
+      regionName = addr.town;
+      placeType = 'Town';
+    } else if (addr.suburb) {
       regionName = addr.suburb;
       placeType = 'Locality';
     } else if (addr.neighbourhood) {
       regionName = addr.neighbourhood;
       placeType = 'Neighborhood';
-    } else if (addr.town) {
-      regionName = addr.town;
-      placeType = 'Town';
-    } else if (addr.village) {
-      regionName = addr.village;
-      placeType = 'Village';
     } else if (addr.city_district) {
       regionName = addr.city_district;
       placeType = 'District';
     } else if (addr.city) {
       regionName = addr.city;
       placeType = 'City';
-    } else if (addr.county || addr.state_district) {
-      regionName = addr.county || addr.state_district;
+    } else if (addr.state_district || addr.county) {
+      regionName = addr.state_district || addr.county;
       placeType = 'District';
     }
   } else {
@@ -805,12 +997,13 @@ router.get('/inspect-point', async (req, res) => {
       return res.status(400).json({ error: 'Valid lat and lng are required.' });
     }
 
-    const fetchNominatimReverse = async (nomZoom) => {
+    const fetchNominatimReverse = async (nomZoom, includePolygon = false) => {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 4500);
+      const timer = setTimeout(() => ctrl.abort(), 5000);
       try {
         const zoomParam = nomZoom ? `&zoom=${nomZoom}` : '';
-        const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}${zoomParam}&accept-language=en&addressdetails=1&extratags=1&namedetails=1`;
+        const polyParam = includePolygon ? '&polygon_geojson=1&polygon_threshold=0.0005' : '';
+        const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}${zoomParam}${polyParam}&accept-language=en&addressdetails=1&extratags=1&namedetails=1`;
         const resp = await fetch(url, {
           headers: { 'User-Agent': WIKI_UA },
           signal: ctrl.signal
@@ -826,19 +1019,24 @@ router.get('/inspect-point', async (req, res) => {
 
     let place;
 
-    // TIER 1: Zoomed Out (City / Town / District / State View)
+    // TIER 1: Zoomed Out (State / District / City / Town View with Real Boundary Polygon)
     if (hasZoom && rawZoom <= 11.5) {
-      const nomZoom = rawZoom <= 6.5 ? 5 : rawZoom <= 8.5 ? 8 : 10;
-      const revData = await fetchNominatimReverse(nomZoom);
+      const tierLevel = rawZoom <= 6.5 ? 'state' : rawZoom <= 9.0 ? 'district' : 'city';
+      const nomZoom = tierLevel === 'state' ? 5 : tierLevel === 'district' ? 8 : 10;
+      const revData = await fetchNominatimReverse(nomZoom, true);
       const { place: regionPlace, wikiContextHint, osmWikipediaTag } = buildRegionPlace({
         lat,
         lng,
         revData,
         hintName,
         nomZoom,
-        preferLocalArea: false
+        preferLocalArea: false,
+        tierLevel
       });
-      const wiki = await fetchWikipediaSummary(regionPlace.name, wikiContextHint, osmWikipediaTag);
+      const [wiki] = await Promise.all([
+        fetchWikipediaSummary(regionPlace.name, wikiContextHint, osmWikipediaTag),
+        attachRegionBoundary(regionPlace, revData, revData?.address || {}, lat, lng)
+      ]);
       if (wiki) {
         regionPlace.wikiSummary = wiki.extract;
         regionPlace.wikiDescription = wiki.description;
@@ -849,12 +1047,12 @@ router.get('/inspect-point', async (req, res) => {
       return res.json({ place });
     }
 
-    // TIER 2: Medium Zoom (Town / Suburb / Locality / Village View + Notable Landmarks)
+    // TIER 2: Medium Zoom (Oor / Village / Town / Suburb / Locality View + Notable Landmarks + Boundary Polygon)
     if (hasZoom && rawZoom > 11.5 && rawZoom < 15) {
       const notableQl = `[out:json][timeout:5];(nwr["tourism"]["name"](around:90,${lat},${lng});nwr["historic"]["name"](around:90,${lat},${lng});nwr["railway"="station"]["name"](around:90,${lat},${lng});nwr["amenity"~"^(hospital|university|college|bus_station|place_of_worship|marketplace)$"]["name"](around:90,${lat},${lng}););out center 4;`;
       const [osmElements, revData] = await Promise.all([
         queryOverpass(notableQl),
-        fetchNominatimReverse(14)
+        fetchNominatimReverse(14, true)
       ]);
 
       let closestPoi = null;
@@ -901,9 +1099,13 @@ router.get('/inspect-point', async (req, res) => {
           revData,
           hintName,
           nomZoom: 14,
-          preferLocalArea: true
+          preferLocalArea: true,
+          tierLevel: 'local'
         });
-        const wiki = await fetchWikipediaSummary(areaPlace.name, wikiContextHint, osmWikipediaTag);
+        const [wiki] = await Promise.all([
+          fetchWikipediaSummary(areaPlace.name, wikiContextHint, osmWikipediaTag),
+          attachRegionBoundary(areaPlace, revData, revData?.address || {}, lat, lng)
+        ]);
         if (wiki) {
           areaPlace.wikiSummary = wiki.extract;
           areaPlace.wikiDescription = wiki.description;
@@ -919,7 +1121,7 @@ router.get('/inspect-point', async (req, res) => {
 
     // TIER 3: Close-up Zoom (Street / Building / Exact POI View) or No Zoom Passed
     const ql = `[out:json][timeout:6];nwr["name"](around:65,${lat},${lng});out center 5;`;
-    const [osmElements, revData] = await Promise.all([queryOverpass(ql), fetchNominatimReverse(18)]);
+    const [osmElements, revData] = await Promise.all([queryOverpass(ql), fetchNominatimReverse(18, true)]);
 
     // Find closest named OSM element within 65m
     let closestPoi = null;
@@ -990,15 +1192,27 @@ router.get('/inspect-point', async (req, res) => {
         }
       }
     } else if (isAdminSettlement) {
+      const tierLevel =
+        revType === 'state'
+          ? 'state'
+          : revType === 'state_district' || revType === 'county'
+            ? 'district'
+            : revType === 'suburb' || revType === 'village' || revType === 'hamlet'
+              ? 'local'
+              : 'city';
       const { place: regionPlace, wikiContextHint, osmWikipediaTag } = buildRegionPlace({
         lat,
         lng,
         revData,
         hintName,
-        nomZoom: 10,
-        preferLocalArea: revType === 'suburb' || revType === 'village'
+        nomZoom: tierLevel === 'state' ? 5 : tierLevel === 'district' ? 8 : tierLevel === 'local' ? 14 : 10,
+        preferLocalArea: tierLevel === 'local',
+        tierLevel
       });
-      const wiki = await fetchWikipediaSummary(regionPlace.name, wikiContextHint, osmWikipediaTag);
+      const [wiki] = await Promise.all([
+        fetchWikipediaSummary(regionPlace.name, wikiContextHint, osmWikipediaTag),
+        attachRegionBoundary(regionPlace, revData, revData?.address || {}, lat, lng)
+      ]);
       if (wiki) {
         regionPlace.wikiSummary = wiki.extract;
         regionPlace.wikiDescription = wiki.description;

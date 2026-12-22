@@ -417,6 +417,33 @@ function MapRecenter({
   return null;
 }
 
+/** Smoothly frames an administrative boundary polygon ONCE right above the Peek Bottom Sheet. */
+function BoundaryFitBounds({
+  bounds,
+  fitSeq
+}: {
+  bounds: [[number, number], [number, number]] | null;
+  fitSeq: number;
+}) {
+  const map = useMap();
+  const lastFitSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!bounds || fitSeq <= 0 || fitSeq === lastFitSeqRef.current) return;
+    lastFitSeqRef.current = fitSeq;
+    map.invalidateSize({ animate: false, pan: false });
+    map.fitBounds(bounds, {
+      paddingTopLeft: [28, 76],
+      paddingBottomRight: [28, 220],
+      maxZoom: 15,
+      animate: true,
+      duration: 0.45
+    });
+  }, [bounds, fitSeq, map]);
+
+  return null;
+}
+
 function MapFitBounds({
   bounds,
   routeKey,
@@ -587,6 +614,7 @@ export const MapView: React.FC<MapViewProps> = ({
   const [streetViewTarget, setStreetViewTarget] = useState<{ lat: number; lng: number; name: string } | null>(null);
   const [showOfflineModal, setShowOfflineModal] = useState(false);
   const [selectedPlaceDetail, setSelectedPlaceDetail] = useState<RichPlace | null>(null);
+  const [boundaryFitSeq, setBoundaryFitSeq] = useState(0);
   const [droppedPin, setDroppedPin] = useState<{ lat: number; lng: number } | null>(null);
   const [userPins, setUserPins] = useState<UserPlacePin[]>(() =>
     currentUser?.id ? getLocalUserPlacePins(currentUser.id) : []
@@ -661,7 +689,14 @@ export const MapView: React.FC<MapViewProps> = ({
       if (reqId !== inspectReqIdRef.current) return;
       if (res.data?.place) {
         const fetchedPlace: RichPlace = res.data.place;
-        setDroppedPin({ lat: fetchedPlace.lat, lng: fetchedPlace.lng });
+        if (fetchedPlace.boundaryBounds) {
+          setBoundaryFitSeq((s) => s + 1);
+        }
+        if (fetchedPlace.isRegion && fetchedPlace.boundaryPolygons?.length) {
+          setDroppedPin(null);
+        } else {
+          setDroppedPin({ lat: fetchedPlace.lat, lng: fetchedPlace.lng });
+        }
         setSelectedPlaceDetail({ ...fetchedPlace, isLoading: false });
         return;
       }
@@ -1595,11 +1630,15 @@ export const MapView: React.FC<MapViewProps> = ({
     onSelectPlaceToNavigate?.(loc);
     setSearchResults([]);
     const cat = (item.category || '').toLowerCase();
-    const searchZoom = ['city', 'town', 'state', 'administrative', 'county', 'district', 'municipality'].includes(cat)
-      ? 10
-      : ['village', 'suburb', 'locality', 'neighbourhood'].includes(cat)
-        ? 13
-        : undefined;
+    const searchZoom = ['state', 'country'].includes(cat)
+      ? 6
+      : ['district', 'county', 'state_district'].includes(cat)
+        ? 8
+        : ['city', 'town', 'municipality', 'administrative'].includes(cat)
+          ? 10
+          : ['village', 'hamlet', 'suburb', 'locality', 'neighbourhood'].includes(cat)
+            ? 13
+            : undefined;
     handleInspectPoint(loc.lat, loc.lng, item.display_name.split(',')[0], searchZoom);
   };
 
@@ -1811,7 +1850,11 @@ export const MapView: React.FC<MapViewProps> = ({
       {!isKeyboardOpen && !isNavigating && (
         <div
           className={`absolute ${
-            isDirectionsMode && !isNavigating ? 'bottom-56' : 'bottom-6'
+            isDirectionsMode && !isNavigating
+              ? 'bottom-56'
+              : selectedPlaceDetail
+                ? 'bottom-44'
+                : 'bottom-6'
           } right-3 z-20 flex flex-col gap-2.5 items-center transition-all`}
         >
           {/* 3-Stage Google-Maps-Style Location & Compass Follow Button */}
@@ -2307,6 +2350,45 @@ export const MapView: React.FC<MapViewProps> = ({
               </Popup>
             </Marker>
           ))}
+
+          {/* Google-Maps-Style Administrative Boundary Outline (Red & White Dashed Real GeoJSON Polygon) */}
+          {selectedPlaceDetail?.boundaryPolygons &&
+            selectedPlaceDetail.boundaryPolygons.length > 0 &&
+            !isDirectionsMode &&
+            !isNavigating && (
+              <>
+                <BoundaryFitBounds
+                  bounds={selectedPlaceDetail.boundaryBounds || null}
+                  fitSeq={boundaryFitSeq}
+                />
+                {selectedPlaceDetail.boundaryPolygons.map((coords, idx) => (
+                  <React.Fragment key={`bnd-${selectedPlaceDetail.id}-${idx}`}>
+                    <Polygon
+                      positions={coords}
+                      interactive={false}
+                      pathOptions={{
+                        color: '#ffffff',
+                        weight: 4.5,
+                        opacity: 0.95,
+                        fillColor: '#ef4444',
+                        fillOpacity: 0.08
+                      }}
+                    />
+                    <Polygon
+                      positions={coords}
+                      interactive={false}
+                      pathOptions={{
+                        color: '#ef4444',
+                        weight: 3,
+                        opacity: 0.98,
+                        dashArray: '6, 6',
+                        fill: false
+                      }}
+                    />
+                  </React.Fragment>
+                ))}
+              </>
+            )}
 
           {/* Dropped Inspection Pin */}
           {droppedPin && (
