@@ -252,6 +252,7 @@ function MapTapInspector({
   shellRef,
   visualAngleDeg,
   rotationScale,
+  isRotated,
   justTwistedAtRef,
   onInspect
 }: {
@@ -259,12 +260,13 @@ function MapTapInspector({
   shellRef: React.RefObject<HTMLDivElement | null>;
   visualAngleDeg: number;
   rotationScale: number;
+  isRotated: boolean;
   justTwistedAtRef: React.MutableRefObject<number>;
   onInspect: (lat: number, lng: number, zoom: number) => void;
 }) {
   const map = useMap();
   const resolveTapLatLng = (e: L.LeafletMouseEvent) => {
-    if (Math.abs(visualAngleDeg) > 0.5 && shellRef.current && e.originalEvent) {
+    if (isRotated && shellRef.current && e.originalEvent) {
       const rect = shellRef.current.getBoundingClientRect();
       const ox = e.originalEvent.clientX - (rect.left + rect.width / 2);
       const oy = e.originalEvent.clientY - (rect.top + rect.height / 2);
@@ -1489,7 +1491,7 @@ export const MapView: React.FC<MapViewProps> = ({
   const effectiveHeading = deviceCompass ?? userHeading ?? null;
   const isHeadingUpActive = isNavigating ? compassFollow : locationMode === 'compass';
   const manualMod = ((manualBearing % 360) + 360) % 360;
-  const isManualRotated = !isHeadingUpActive && manualMod > 0.5 && manualMod < 359.5;
+  const isManualRotated = !isHeadingUpActive && (isTwistingMap || (manualMod > 0.5 && manualMod < 359.5));
   const isMapRotated = isHeadingUpActive || isManualRotated;
   const rawBearing =
     isHeadingUpActive && effectiveHeading != null && Number.isFinite(effectiveHeading)
@@ -1499,12 +1501,13 @@ export const MapView: React.FC<MapViewProps> = ({
         : 0;
 
   // Shortest-path continuous rotation angle so crossing 359° -> 1° rotates +2° smoothly
+  // and snapping back to North stays on the nearest multiple of 360° (never unwinds 3 turns!)
   const smoothBearing = useMemo(() => {
     const prev = smoothBearingRef.current;
     if (!isMapRotated) {
       const snapped = Math.round(prev / 360) * 360;
-      smoothBearingRef.current = snapped === prev ? 0 : snapped;
-      return 0;
+      smoothBearingRef.current = snapped;
+      return snapped;
     }
     const prevMod = ((prev % 360) + 360) % 360;
     let delta = rawBearing - prevMod;
@@ -1515,7 +1518,7 @@ export const MapView: React.FC<MapViewProps> = ({
     return next;
   }, [isMapRotated, rawBearing]);
 
-  const visualAngleDeg = isMapRotated ? -smoothBearing : 0;
+  const visualAngleDeg = -smoothBearing;
 
   const hasHeadingCone = effectiveHeading != null && Number.isFinite(effectiveHeading);
   const currentUserMarkerIcon = useMemo(
@@ -2620,7 +2623,7 @@ export const MapView: React.FC<MapViewProps> = ({
             width: '100%',
             height: '100%',
             transform:
-              isMapRotated && rawBearing !== 0
+              visualAngleDeg !== 0 || rotationScale !== 1
                 ? `rotate(${visualAngleDeg}deg) scale(${rotationScale})`
                 : 'none',
             transition: isTwistingMap ? 'none' : 'transform 260ms ease-out',
@@ -2685,6 +2688,7 @@ export const MapView: React.FC<MapViewProps> = ({
             shellRef={mapShellRef}
             visualAngleDeg={visualAngleDeg}
             rotationScale={rotationScale}
+            isRotated={isMapRotated}
             justTwistedAtRef={justTwistedAtRef}
             onInspect={(lat, lng, zoom) => handleInspectPoint(lat, lng, undefined, zoom)}
           />
