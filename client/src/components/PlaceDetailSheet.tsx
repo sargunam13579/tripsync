@@ -34,6 +34,7 @@ import {
   UserPlacePin
 } from '../utils/placeHelpers';
 import { useBackHandler } from '../utils/backNavigation';
+import { useSmoothBottomSheet } from '../utils/useSmoothBottomSheet';
 
 export interface PlaceReview {
   id: string;
@@ -142,15 +143,21 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [labelDraft, setLabelDraft] = useState('');
   const [savingPin, setSavingPin] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
-  const [dragHeight, setDragHeight] = useState<number | null>(null);
-  const justDraggedRef = useRef(false);
-  const dragRef = useRef<{
-    startY: number;
-    startHeight: number;
-    lastY: number;
-    lastTime: number;
-    moved: boolean;
-  } | null>(null);
+
+  const {
+    currentHeight,
+    isDragging,
+    progress: expandProgress,
+    justDraggedRef,
+    dragHandlers
+  } = useSmoothBottomSheet({
+    minHeight: PEEK_HEIGHT,
+    maxHeight: expandedHeight,
+    isExpanded,
+    onExpandedChange: setIsExpanded,
+    onDismiss: onClose,
+    disabled: Boolean(place?.isLoading)
+  });
 
   useEffect(() => {
     const onResize = () => {
@@ -173,7 +180,6 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   useEffect(() => {
     if (place?.id) {
       setIsExpanded(false);
-      setDragHeight(null);
     }
   }, [place?.id]);
 
@@ -404,60 +410,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   ];
 
   const externalPanoUrl = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${place.lat},${place.lng}`;
-
-  const currentHeight = dragHeight !== null ? dragHeight : isExpanded ? expandedHeight : PEEK_HEIGHT;
-  const expandProgress = Math.max(
-    0,
-    Math.min(1, (currentHeight - PEEK_HEIGHT) / Math.max(1, expandedHeight - PEEK_HEIGHT))
-  );
   const showExpandedContent = isExpanded || expandProgress > 0.14;
-
-  const beginDrag = (clientY: number) => {
-    if (place.isLoading) return;
-    dragRef.current = {
-      startY: clientY,
-      startHeight: currentHeight,
-      lastY: clientY,
-      lastTime: performance.now(),
-      moved: false
-    };
-  };
-
-  const moveDrag = (clientY: number) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    const deltaY = drag.startY - clientY;
-    if (!drag.moved && Math.abs(deltaY) < 4) return;
-    drag.moved = true;
-    const nextH = Math.max(84, Math.min(expandedHeight + 18, drag.startHeight + deltaY));
-    drag.lastY = clientY;
-    drag.lastTime = performance.now();
-    setDragHeight(nextH);
-  };
-
-  const endDrag = (clientY: number) => {
-    const drag = dragRef.current;
-    dragRef.current = null;
-    if (!drag || !drag.moved) return;
-
-    const now = performance.now();
-    const dt = Math.max(16, now - drag.lastTime);
-    const vy = (clientY - drag.lastY) / dt; // positive = downward flick, negative = upward flick
-    const finalH = dragHeight !== null ? dragHeight : drag.startHeight + (drag.startY - clientY);
-    justDraggedRef.current = true;
-    setTimeout(() => {
-      justDraggedRef.current = false;
-    }, 120);
-
-    setDragHeight(null);
-    if (!isExpanded && (finalH < PEEK_HEIGHT - 54 || vy > 0.55)) {
-      onClose();
-    } else if (vy < -0.32 || finalH > PEEK_HEIGHT + (expandedHeight - PEEK_HEIGHT) * 0.28) {
-      setIsExpanded(true);
-    } else {
-      setIsExpanded(false);
-    }
-  };
 
   // Single Unified Continuously Draggable Google-Maps-Style Bottom Sheet (Solid #0f172a Background)
   return (
@@ -470,7 +423,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
           style={{
             opacity: expandProgress * 0.52,
             pointerEvents: isExpanded ? 'auto' : 'none',
-            transition: dragHeight !== null ? 'none' : 'opacity 220ms ease'
+            transition: isDragging ? 'none' : 'opacity 220ms ease'
           }}
         />
       )}
@@ -483,8 +436,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
             maxHeight: `${expandedHeight}px`,
             backgroundColor: '#0f172a',
             boxShadow: '0 -10px 30px rgba(0, 0, 0, 0.58)',
-            transition:
-              dragHeight !== null ? 'none' : 'height 260ms cubic-bezier(0.22, 1, 0.36, 1)'
+            transition: isDragging ? 'none' : 'height 260ms cubic-bezier(0.22, 1, 0.36, 1)'
           }}
         >
           <input
@@ -497,28 +449,14 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
           {/* Continuous Drag Zone: Handle Pill + Header */}
           <div
-            style={{ touchAction: 'none', backgroundColor: '#0f172a' }}
-            onTouchStart={(e) => beginDrag(e.touches[0].clientY)}
-            onTouchMove={(e) => moveDrag(e.touches[0].clientY)}
-            onTouchEnd={(e) => endDrag(e.changedTouches[0]?.clientY ?? dragRef.current?.lastY ?? 0)}
-            onPointerDown={(e) => {
-              if (e.pointerType !== 'mouse') return;
-              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-              beginDrag(e.clientY);
-            }}
-            onPointerMove={(e) => {
-              if (e.pointerType !== 'mouse') return;
-              moveDrag(e.clientY);
-            }}
-            onPointerUp={(e) => {
-              if (e.pointerType !== 'mouse') return;
-              endDrag(e.clientY);
-            }}
+            style={{ touchAction: 'pan-x', backgroundColor: '#0f172a' }}
+            {...dragHandlers}
             className="px-4 pt-2 pb-2.5 border-b border-slate-800 space-y-2.5 shrink-0 select-none"
           >
             {/* Drag Handle Pill */}
             <button
               type="button"
+              style={{ touchAction: 'none' }}
               onClick={() => {
                 if (justDraggedRef.current || place.isLoading) return;
                 setIsExpanded((v) => !v);
@@ -758,7 +696,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
             style={{
               opacity: showExpandedContent ? 1 : 0,
               pointerEvents: showExpandedContent ? 'auto' : 'none',
-              transition: dragHeight !== null ? 'none' : 'opacity 180ms ease'
+              transition: isDragging ? 'none' : 'opacity 180ms ease'
             }}
           >
             {showLabelEditor && !place.isLoading && (

@@ -22,6 +22,7 @@ import { NavigationStep } from '../utils/mapExtras';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
 import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { useBackHandler } from '../utils/backNavigation';
+import { useSmoothBottomSheet } from '../utils/useSmoothBottomSheet';
 import { DirectionsRouteOption, RoutePoint, formatDurationHrMin, formatStepDistance } from './DirectionsPanel';
 
 interface ActiveNavigationHUDProps {
@@ -103,6 +104,9 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showOverviewDrawer, setShowOverviewDrawer] = useState(false);
+  const [drawerMaxHeight, setDrawerMaxHeight] = useState<number>(() =>
+    Math.min(360, Math.round((typeof window !== 'undefined' ? window.innerHeight : 760) * 0.45))
+  );
   const [showPitStopMenu, setShowPitStopMenu] = useState(false);
   const [showNavSearch, setShowNavSearch] = useState(false);
   const [searchText, setSearchText] = useState('');
@@ -121,6 +125,30 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
     setIsListeningVoice(false);
     setShowNavSearch(false);
   };
+
+  const {
+    currentHeight: drawerHeight,
+    isDragging: isDraggingDrawer,
+    progress: drawerProgress,
+    justDraggedRef: justDraggedDrawerRef,
+    dragHandlers: drawerDragHandlers
+  } = useSmoothBottomSheet({
+    minHeight: 0,
+    maxHeight: drawerMaxHeight,
+    isExpanded: showOverviewDrawer,
+    onExpandedChange: (next) => {
+      setShowOverviewDrawer(next);
+      if (next) onFitRouteOverview();
+    }
+  });
+
+  useEffect(() => {
+    const onResize = () => {
+      setDrawerMaxHeight(Math.min(360, Math.round(window.innerHeight * 0.45)));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // Unconditional Android back button handlers
   useBackHandler(isActive && showNavSearch, closeNavSearch, 89);
@@ -372,69 +400,94 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
         </div>
       </div>
 
-      {/* Bottom Google-Maps-Style White Navigation Card */}
+      {/* Bottom Google-Maps-Style White Navigation Card (Smooth Finger-Draggable Drawer) */}
       <div className="absolute bottom-0 left-0 right-0 z-30 bg-white text-slate-900 rounded-t-3xl shadow-2xl border-t border-slate-200 pointer-events-auto">
         <div className="max-w-xl mx-auto">
-          <button
-            type="button"
-            onClick={() => setShowOverviewDrawer((v) => !v)}
-            className="w-full flex justify-center pt-2.5 pb-1"
-            aria-label="Toggle route overview"
-          >
-            <span className="w-9 h-1 rounded-full bg-slate-300" />
-          </button>
-
-          <div className="px-4 pt-0.5 pb-4 flex items-center justify-between gap-3">
-            {/* Exit Circle (✕) */}
+          <div style={{ touchAction: 'pan-x' }} {...drawerDragHandlers} className="select-none">
             <button
               type="button"
-              onClick={onExitNavigation}
-              className="w-12 h-12 rounded-full border-2 border-slate-300 hover:bg-slate-100 text-slate-800 flex items-center justify-center active:scale-95 transition-all shrink-0"
-              title="Exit navigation"
-              aria-label="Exit navigation"
-            >
-              <X className="w-6 h-6" />
-            </button>
-
-            {/* Center Live ETA / Distance / Arrival Clock */}
-            <button
-              type="button"
-              onClick={() => setShowOverviewDrawer((v) => !v)}
-              className="min-w-0 flex-1 text-center"
-            >
-              <div className="text-2xl font-extrabold text-emerald-700 leading-tight">
-                {routeDurationMins != null ? formatDurationHrMin(routeDurationMins) : '--'}
-              </div>
-              <div className="text-sm font-medium text-slate-600 mt-0.5 truncate">
-                {remainingDistText && arrivalText
-                  ? `${remainingDistText} • ${arrivalText}`
-                  : remainingDistText || arrivalText || destinationName.split(',')[0]}
-              </div>
-            </button>
-
-            {/* Route Overview / Steps Fork Circle */}
-            <button
-              type="button"
+              style={{ touchAction: 'none' }}
               onClick={() => {
+                if (justDraggedDrawerRef.current) return;
                 const next = !showOverviewDrawer;
                 setShowOverviewDrawer(next);
                 if (next) onFitRouteOverview();
               }}
-              className={`w-12 h-12 rounded-full border-2 flex items-center justify-center active:scale-95 transition-all shrink-0 ${
-                showOverviewDrawer
-                  ? 'border-emerald-600 bg-emerald-50 text-emerald-700'
-                  : 'border-slate-300 hover:bg-slate-100 text-slate-800'
-              }`}
-              title="Route overview & steps"
-              aria-label="Route overview and steps"
+              className="w-full flex justify-center pt-2.5 pb-1 cursor-grab active:cursor-grabbing"
+              aria-label="Toggle route overview"
             >
-              <GitFork className="w-5 h-5" />
+              <span className="w-10 h-1.5 rounded-full bg-slate-300" />
             </button>
+
+            <div className="px-4 pt-0.5 pb-4 flex items-center justify-between gap-3">
+              {/* Exit Circle (✕) */}
+              <button
+                type="button"
+                onClick={onExitNavigation}
+                className="w-12 h-12 rounded-full border-2 border-slate-300 hover:bg-slate-100 text-slate-800 flex items-center justify-center active:scale-95 transition-all shrink-0"
+                title="Exit navigation"
+                aria-label="Exit navigation"
+              >
+                <X className="w-6 h-6" />
+              </button>
+
+              {/* Center Live ETA / Distance / Arrival Clock */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (justDraggedDrawerRef.current) return;
+                  const next = !showOverviewDrawer;
+                  setShowOverviewDrawer(next);
+                  if (next) onFitRouteOverview();
+                }}
+                className="min-w-0 flex-1 text-center"
+              >
+                <div className="text-2xl font-extrabold text-emerald-700 leading-tight">
+                  {routeDurationMins != null ? formatDurationHrMin(routeDurationMins) : '--'}
+                </div>
+                <div className="text-sm font-medium text-slate-600 mt-0.5 truncate">
+                  {remainingDistText && arrivalText
+                    ? `${remainingDistText} • ${arrivalText}`
+                    : remainingDistText || arrivalText || destinationName.split(',')[0]}
+                </div>
+              </button>
+
+              {/* Route Overview / Steps Fork Circle */}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showOverviewDrawer;
+                  setShowOverviewDrawer(next);
+                  if (next) onFitRouteOverview();
+                }}
+                className={`w-12 h-12 rounded-full border-2 flex items-center justify-center active:scale-95 transition-all shrink-0 ${
+                  showOverviewDrawer
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-300 hover:bg-slate-100 text-slate-800'
+                }`}
+                title="Route overview & steps"
+                aria-label="Route overview and steps"
+              >
+                <GitFork className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
-          {/* Expandable Alternate Routes & Remaining Steps Drawer */}
-          {showOverviewDrawer && (
-            <div className="max-h-[45vh] overflow-y-auto border-t border-slate-200 px-4 py-3 space-y-2.5">
+          {/* Smoothly Expandable Alternate Routes & Remaining Steps Drawer */}
+          <div
+            className="border-t border-slate-200"
+            style={{
+              height: `${Math.round(drawerHeight)}px`,
+              opacity: drawerProgress > 0.02 ? 1 : 0,
+              borderTopWidth: drawerProgress > 0.02 ? 1 : 0,
+              overflow: isDraggingDrawer || !showOverviewDrawer ? 'hidden' : 'auto',
+              pointerEvents: showOverviewDrawer ? 'auto' : 'none',
+              transition: isDraggingDrawer
+                ? 'none'
+                : 'height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease'
+            }}
+          >
+            <div className="px-4 py-3 space-y-2.5">
               {routes.length > 1 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   {routes.map((rt, idx) => (
@@ -484,13 +537,16 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
                 )}
               </div>
             </div>
-          )}
+          </div>
         </div>
       </div>
 
       {/* Inline Search Overlay (Add Stop Along Route) */}
       {showNavSearch && (
-        <div className="absolute inset-0 z-40 bg-slate-950/95 backdrop-blur-md flex flex-col">
+        <div
+          className="absolute inset-0 z-40 bg-slate-950 flex flex-col"
+          style={{ backgroundColor: '#020617' }}
+        >
           <div className="px-3 py-3 border-b border-slate-800 flex items-center gap-2 bg-slate-900">
             <button
               type="button"

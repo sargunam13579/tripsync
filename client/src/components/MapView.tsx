@@ -2129,6 +2129,7 @@ export const MapView: React.FC<MapViewProps> = ({
           }}
           onStartNavigation={handleToggleNavigation}
           onFocusStep={(lat, lng) => setRecenterTarget({ lat, lng, seq: Date.now() })}
+          onUpdateUserLocation={onUpdateUserLocation}
         />
       )}
 

@@ -753,7 +753,10 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                     </button>
 
                     {showTripMenu && (
-                      <div className="absolute right-0 mt-1.5 w-48 bg-slate-900/98 backdrop-blur-xl border border-slate-700 rounded-2xl shadow-2xl z-30 py-1.5 overflow-hidden">
+                      <div
+                        className="absolute right-0 mt-1.5 w-48 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl z-30 py-1.5 overflow-hidden"
+                        style={{ backgroundColor: '#0f172a' }}
+                      >
                         <button
                           type="button"
                           onClick={() => {

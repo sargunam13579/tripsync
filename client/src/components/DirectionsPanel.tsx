@@ -25,11 +25,18 @@ import {
   TrainFront,
   X
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { MapTravelMode } from './DirectionModal';
 import { NavigationStep } from '../utils/mapExtras';
 import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
+import {
+  checkDeviceLocationReady,
+  getAccurateCurrentLocation,
+  requestEnableDeviceLocation
+} from '../utils/gps';
 import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { useBackHandler } from '../utils/backNavigation';
+import { useSmoothBottomSheet } from '../utils/useSmoothBottomSheet';
 import { estimateFuelCost, getFuelPrefs, saveFuelPrefs, FuelPrefs } from '../utils/fuelEstimator';
 import { fetchPointWeather, RouteWeather } from '../utils/weather';
 
@@ -155,6 +162,7 @@ interface DirectionsPanelProps {
   onRemoveStop: (index: number) => void;
   onStartNavigation: () => void;
   onFocusStep: (lat: number, lng: number) => void;
+  onUpdateUserLocation?: (loc: { lat: number; lng: number }) => void;
 }
 
 const MODE_TABS: { id: MapTravelMode; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -192,9 +200,13 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   onAddStop,
   onRemoveStop,
   onStartNavigation,
-  onFocusStep
+  onFocusStep,
+  onUpdateUserLocation
 }) => {
   const [showSteps, setShowSteps] = useState(false);
+  const [stepsMaxHeight, setStepsMaxHeight] = useState<number>(() =>
+    Math.min(360, Math.round((typeof window !== 'undefined' ? window.innerHeight : 760) * 0.44))
+  );
   const [showModeDropdown, setShowModeDropdown] = useState(false);
   const [showFuelCalc, setShowFuelCalc] = useState(false);
   const [fuelPrefs, setFuelPrefs] = useState<FuelPrefs>(() => getFuelPrefs());
@@ -206,13 +218,44 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   const [isSearching, setIsSearching] = useState(false);
   const [isListeningVoice, setIsListeningVoice] = useState(false);
 
+  const [showLocationPopup, setShowLocationPopup] = useState(false);
+  const [isEnablingLocation, setIsEnablingLocation] = useState(false);
+  const [isLocatingOrigin, setIsLocatingOrigin] = useState(false);
+  const [locationPromptError, setLocationPromptError] = useState<string | null>(null);
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const modeDropdownRef = useRef<HTMLDivElement | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reqIdRef = useRef(0);
   const voiceStopRef = useRef<(() => void) | null>(null);
 
+  const activeRoute = routes[selectedRouteIdx] || routes[0] || null;
+  const traffic = computeTrafficStatus(activeRoute);
+
+  const {
+    currentHeight: stepsSheetHeight,
+    isDragging: isDraggingSteps,
+    progress: stepsProgress,
+    justDraggedRef: justDraggedStepsRef,
+    dragHandlers: stepsDragHandlers
+  } = useSmoothBottomSheet({
+    minHeight: 0,
+    maxHeight: stepsMaxHeight,
+    isExpanded: showSteps,
+    onExpandedChange: setShowSteps,
+    disabled: !activeRoute || activeRoute.steps.length === 0
+  });
+
+  useEffect(() => {
+    const onResize = () => {
+      setStepsMaxHeight(Math.min(360, Math.round(window.innerHeight * 0.44)));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   // Unconditional Android back button hooks
+  useBackHandler(isActive && showLocationPopup, () => setShowLocationPopup(false), 92);
   useBackHandler(
     isActive && searchTarget !== null,
     () => {
@@ -274,9 +317,55 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
     };
   }, []);
 
-  const activeRoute = routes[selectedRouteIdx] || routes[0] || null;
-  const traffic = computeTrafficStatus(activeRoute);
+  const applySelectedPoint = (pt: RoutePoint) => {
+    if (searchTarget === 'origin') onChangeOrigin(pt);
+    else if (searchTarget === 'destination') onChangeDestination(pt);
+    else if (searchTarget === 'add_stop') onAddStop(pt);
+    setSearchTarget(null);
+  };
 
+  const handleSelectYourLocation = async () => {
+    setIsLocatingOrigin(true);
+    try {
+      const status = await checkDeviceLocationReady();
+      const isReady = status.enabled || (!Capacitor.isNativePlatform() && Boolean(userLocation));
+      if (isReady) {
+        if (!userLocation) {
+          try {
+            const fix = await getAccurateCurrentLocation();
+            onUpdateUserLocation?.({ lat: fix.lat, lng: fix.lng });
+          } catch {}
+        }
+        onChangeOrigin(null);
+        setSearchTarget(null);
+      } else {
+        setLocationPromptError(null);
+        setShowLocationPopup(true);
+      }
+    } finally {
+      setIsLocatingOrigin(false);
+    }
+  };
+
+  const handleAllowLocation = async () => {
+    setIsEnablingLocation(true);
+    setLocationPromptError(null);
+    try {
+      const res = await requestEnableDeviceLocation();
+      if (res.enabled) {
+        if (res.fix) {
+          onUpdateUserLocation?.({ lat: res.fix.lat, lng: res.fix.lng });
+        }
+        onChangeOrigin(null);
+        setShowLocationPopup(false);
+        setSearchTarget(null);
+      } else {
+        setLocationPromptError(res.error || 'Please turn on Location/GPS and tap Allow again.');
+      }
+    } finally {
+      setIsEnablingLocation(false);
+    }
+  };
   const runSearch = (val: string) => {
     setSearchText(val);
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -323,13 +412,6 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
         setIsListeningVoice(false);
       }
     });
-  };
-
-  const applySelectedPoint = (pt: RoutePoint) => {
-    if (searchTarget === 'origin') onChangeOrigin(pt);
-    else if (searchTarget === 'destination') onChangeDestination(pt);
-    else if (searchTarget === 'add_stop') onAddStop(pt);
-    setSearchTarget(null);
   };
 
   const renderStepIcon = (modifier?: string, type?: string) => {
@@ -488,21 +570,29 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
         </div>
       </div>
 
-      {/* Bottom Google-Maps-Style Directions Sheet */}
-      <div className="absolute bottom-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-700/80 rounded-t-3xl shadow-2xl">
+      {/* Bottom Google-Maps-Style Directions Sheet (Smooth Finger-Draggable Steps Drawer) */}
+      <div
+        className="absolute bottom-0 left-0 right-0 z-30 bg-slate-900 border-t border-slate-700/90 rounded-t-3xl shadow-2xl"
+        style={{ backgroundColor: '#0f172a', boxShadow: '0 -10px 28px rgba(0, 0, 0, 0.5)' }}
+      >
         <div className="max-w-xl mx-auto px-4 pb-3.5 pt-2">
-          {/* Drag Handle Pill */}
-          <button
-            type="button"
-            onClick={() => setShowSteps((v) => !v)}
-            className="w-full flex justify-center py-1 mb-1"
-            aria-label="Toggle route steps"
-          >
-            <span className="w-10 h-1 rounded-full bg-slate-600" />
-          </button>
+          <div style={{ touchAction: 'pan-x' }} {...stepsDragHandlers} className="select-none">
+            {/* Drag Handle Pill */}
+            <button
+              type="button"
+              style={{ touchAction: 'none' }}
+              onClick={() => {
+                if (justDraggedStepsRef.current) return;
+                setShowSteps((v) => !v);
+              }}
+              className="w-full flex justify-center py-1.5 mb-1 cursor-grab active:cursor-grabbing"
+              aria-label="Toggle route steps"
+            >
+              <span className="w-11 h-1.5 rounded-full bg-slate-500" />
+            </button>
 
-          {/* Route Summary (hr + min, km, Traffic status) */}
-          {isLoadingRoute ? (
+            {/* Route Summary (hr + min, km, Traffic status) */}
+            {isLoadingRoute ? (
             <div className="flex items-center gap-2.5 py-2">
               <Loader2 className="w-5 h-5 animate-spin text-blue-400 shrink-0" />
               <div>
@@ -544,6 +634,7 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
               </button>
             </div>
           )}
+          </div>
 
           {/* Live Destination Weather & Fuel Cost Estimator Pills */}
           {(() => {
@@ -743,9 +834,24 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
             )}
           </div>
 
-          {/* Expandable Turn-by-Turn Steps List */}
-          {showSteps && activeRoute && (
-            <div className="max-h-[42vh] overflow-y-auto border-t border-slate-800 mt-3 pt-2.5 space-y-1.5 pr-1">
+          {/* Smoothly Expandable Turn-by-Turn Steps List */}
+          {activeRoute && activeRoute.steps.length > 0 && (
+            <div
+              className="border-t border-slate-800 pr-1"
+              style={{
+                height: `${Math.round(stepsSheetHeight)}px`,
+                marginTop: stepsProgress > 0.02 ? 12 : 0,
+                paddingTop: stepsProgress > 0.02 ? 10 : 0,
+                opacity: stepsProgress > 0.02 ? 1 : 0,
+                borderTopWidth: stepsProgress > 0.02 ? 1 : 0,
+                overflow: isDraggingSteps || !showSteps ? 'hidden' : 'auto',
+                pointerEvents: showSteps ? 'auto' : 'none',
+                transition: isDraggingSteps
+                  ? 'none'
+                  : 'height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease'
+              }}
+            >
+              <div className="space-y-1.5">
               <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl bg-slate-800/60">
                 <span className="w-6 h-6 rounded-full bg-sky-500/20 border border-sky-400/50 flex items-center justify-center shrink-0">
                   <LocateFixed className="w-3.5 h-3.5 text-sky-400" />
@@ -790,14 +896,18 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
                 </span>
                 <p className="text-xs font-bold text-rose-200 truncate">{destination.name}</p>
               </div>
+              </div>
             </div>
           )}
         </div>
       </div>
 
-      {/* Full Inline Location Search Overlay (Origin / Destination / Add Stop) */}
+      {/* Full Inline Location Search Overlay (Origin / Destination / Add Stop) — Solid Opaque Background */}
       {searchTarget && (
-        <div className="absolute inset-0 z-40 bg-slate-950/98 backdrop-blur-md flex flex-col">
+        <div
+          className="absolute inset-0 z-40 bg-slate-950 flex flex-col"
+          style={{ backgroundColor: '#020617' }}
+        >
           <div className="px-3 py-3 border-b border-slate-800 flex items-center gap-2 bg-slate-900">
             <button
               type="button"
@@ -844,18 +954,22 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
             {searchTarget === 'origin' && (
               <button
                 type="button"
-                onClick={() => {
-                  onChangeOrigin(null);
-                  setSearchTarget(null);
-                }}
-                className="w-full text-left p-3 rounded-2xl bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 flex items-center gap-3 transition-colors"
+                onClick={handleSelectYourLocation}
+                disabled={isLocatingOrigin}
+                className="w-full text-left p-3 rounded-2xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 flex items-center gap-3 transition-colors disabled:opacity-60"
               >
                 <span className="w-8 h-8 rounded-full bg-sky-500/20 flex items-center justify-center shrink-0">
-                  <LocateFixed className="w-4 h-4 text-sky-400" />
+                  {isLocatingOrigin ? (
+                    <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />
+                  ) : (
+                    <LocateFixed className="w-4 h-4 text-sky-400" />
+                  )}
                 </span>
                 <div>
                   <p className="text-xs font-bold text-sky-200">Your location</p>
-                  <p className="text-[11px] text-slate-400">Use live GPS position</p>
+                  <p className="text-[11px] text-slate-300">
+                    {userLocation ? 'Use live GPS position' : 'Turn on GPS & use current location'}
+                  </p>
                 </div>
               </button>
             )}
@@ -921,6 +1035,60 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
             ) : !isSearching && searchText.trim().length >= 2 ? (
               <p className="text-xs text-slate-400 text-center py-8">No matching locations found.</p>
             ) : null}
+          </div>
+        </div>
+      )}
+      {/* Turn On Location Allow Popup (Cancel / Allow) */}
+      {showLocationPopup && (
+        <div className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div
+            className="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-5 shadow-2xl space-y-4"
+            style={{ backgroundColor: '#0f172a' }}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                <LocateFixed className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-extrabold text-white">Turn on Location</h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Turn on device location to use your current location as the start point.
+                </p>
+              </div>
+            </div>
+
+            {locationPromptError && (
+              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+                {locationPromptError}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLocationPopup(false);
+                  setLocationPromptError(null);
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleAllowLocation}
+                disabled={isEnablingLocation}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-lg transition-colors"
+              >
+                {isEnablingLocation ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Allowing...
+                  </>
+                ) : (
+                  'Allow'
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
