@@ -39,6 +39,12 @@ import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { getDistanceKm } from '../utils/geo';
 import { api } from '../services/api';
 import { createCachedOsmTileLayer } from '../utils/offlineTiles';
+import {
+  getCachedViewportLabels,
+  saveViewportLabelsToCache,
+  getCachedInspectedPlace,
+  saveInspectedPlaceToCache
+} from '../utils/mapCache';
 import { useBackHandler } from '../utils/backNavigation';
 import {
   formatOsrmStepInstruction,
@@ -1296,6 +1302,28 @@ export const MapView: React.FC<MapViewProps> = ({
     const reqId = ++inspectReqIdRef.current;
     const fallbackId = `pin-${lat.toFixed(4)}-${lng.toFixed(4)}`;
     const isRegionTarget = Boolean(exactPlaceType);
+    const cacheParams = { lat, lng, name: hintName, zoom: zoomLevel, placeType: exactPlaceType };
+
+    const cachedPlace = getCachedInspectedPlace(cacheParams);
+    if (cachedPlace) {
+      const existingPin = userPins.find((p) => p.placeId === cachedPlace.id);
+      if (cachedPlace.boundaryBounds) {
+        setBoundaryFitSeq((s) => s + 1);
+      }
+      if (cachedPlace.isRegion && cachedPlace.boundaryPolygons?.length) {
+        setDroppedPin(null);
+      } else {
+        setDroppedPin({ lat: cachedPlace.lat, lng: cachedPlace.lng });
+      }
+      setSelectedPlaceDetail({
+        ...cachedPlace,
+        isSaved: existingPin?.isSaved ?? cachedPlace.isSaved ?? false,
+        customLabel: existingPin?.customLabel ?? cachedPlace.customLabel ?? '',
+        isLoading: false
+      });
+      return;
+    }
+
     if (isRegionTarget) {
       setDroppedPin(null);
     } else {
@@ -1332,6 +1360,7 @@ export const MapView: React.FC<MapViewProps> = ({
       if (reqId !== inspectReqIdRef.current) return;
       if (res.data?.place) {
         const fetchedPlace: RichPlace = res.data.place;
+        saveInspectedPlaceToCache(cacheParams, fetchedPlace);
         if (fetchedPlace.boundaryBounds) {
           setBoundaryFitSeq((s) => s + 1);
         }
@@ -1485,25 +1514,36 @@ export const MapView: React.FC<MapViewProps> = ({
       return;
     }
 
+    const { south, west, north, east, zoom } = viewportCenter;
+    const cached = getCachedViewportLabels(south, west, north, east, zoom);
+    if (cached.labels.length > 0 || cached.isAreaCached) {
+      setViewportLabels(cached.labels);
+    }
+    if (cached.isAreaCached) {
+      return;
+    }
+
     const reqId = ++labelsReqIdRef.current;
     const timer = setTimeout(async () => {
       try {
         const res = await api.get('/places/viewport-labels', {
           params: {
-            south: viewportCenter.south,
-            west: viewportCenter.west,
-            north: viewportCenter.north,
-            east: viewportCenter.east,
-            zoom: Math.round(viewportCenter.zoom * 10) / 10
+            south,
+            west,
+            north,
+            east,
+            zoom: Math.round(zoom * 10) / 10
           },
           timeout: 6500
         });
         if (reqId !== labelsReqIdRef.current) return;
         if (Array.isArray(res.data?.labels)) {
-          setViewportLabels(res.data.labels);
+          saveViewportLabelsToCache(south, west, north, east, zoom, res.data.labels);
+          const merged = getCachedViewportLabels(south, west, north, east, zoom);
+          setViewportLabels(merged.labels.length > 0 ? merged.labels : res.data.labels);
         }
       } catch {
-        // Keep last valid labels if request times out transiently
+        // Keep last valid / cached labels if request times out transiently
       }
     }, 320);
 
