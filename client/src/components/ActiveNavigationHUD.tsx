@@ -579,7 +579,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
               <button
                 type="button"
                 onClick={handleToggleVoiceSearch}
-                className={`p-1.5 rounded-xl transition-all shrink-0 ${
+                className={`p-1.5 rounded-full transition-all shrink-0 ${
                   isListeningVoice ? 'bg-rose-600 text-white animate-pulse' : 'text-emerald-300 hover:bg-slate-700'
                 }`}
                 title="Voice search"

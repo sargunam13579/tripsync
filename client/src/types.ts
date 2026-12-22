@@ -102,6 +102,13 @@ export interface MeetingPoint {
   }[];
 }
 
+export interface MessageReply {
+  id: string;
+  sender_name: string;
+  text: string;
+  attachment_type?: string;
+}
+
 export interface Message {
   id: string;
   trip_id: string;
@@ -110,6 +117,11 @@ export interface Message {
   text: string;
   attachment_type?: string;
   attachment_data?: any;
+  reply_to?: MessageReply | null;
+  edited_at?: string | null;
+  is_deleted?: number | boolean;
+  is_pinned?: number | boolean;
+  pinned_by?: string | null;
   created_at: string;
 }
 

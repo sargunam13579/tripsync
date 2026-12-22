@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, CheckCircle2, Loader2 } from 'lucide-react';
+import { BarChart3, CheckCircle2, Loader2, X } from 'lucide-react';
 import { Trip } from '../types';
 import { api } from '../services/api';
 import { formatDuration } from '../utils/geo';
@@ -40,87 +40,100 @@ export const TripAnalyticsModal: React.FC<TripAnalyticsModalProps> = ({ activeTr
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-2xl space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between">
-          <h3 className="text-lg font-bold text-white flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-indigo-400" />
-            <span>Trip Analytics Summary</span>
-          </h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-white text-xs">
-            ✕ Close
-          </button>
-        </div>
-
-        <div className="bg-slate-800/60 border border-slate-700/60 p-4 rounded-xl flex items-center justify-between">
-          <div>
-            <h4 className="text-base font-bold text-white">{data.tripName}</h4>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Destination: <strong className="text-emerald-400">{data.destination}</strong> • {data.membersCount} Members
-            </p>
+    <div className="min-h-full w-full bg-slate-950 p-4 pb-24 max-w-2xl mx-auto space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-full bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300 shrink-0 shadow-md shadow-indigo-950/40">
+            <BarChart3 className="w-5 h-5" />
           </div>
-          {loading && <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />}
-        </div>
-
-        {/* 4 Analytics KPI Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="bg-slate-800/80 border border-slate-700/70 p-3 rounded-xl">
-            <span className="text-[10px] text-slate-400 block font-medium">TOTAL DISTANCE</span>
-            <span className="text-lg font-black text-indigo-400">{data.totalDistanceKm} km</span>
-          </div>
-
-          <div className="bg-slate-800/80 border border-slate-700/70 p-3 rounded-xl">
-            <span className="text-[10px] text-slate-400 block font-medium">TRAVEL TIME</span>
-            <span className="text-lg font-black text-emerald-400">{formatDuration(data.totalTimeMins || 0)}</span>
-          </div>
-
-          <div className="bg-slate-800/80 border border-slate-700/70 p-3 rounded-xl">
-            <span className="text-[10px] text-slate-400 block font-medium">FUEL ESTIMATE</span>
-            <span className="text-lg font-black text-amber-400">
-              {data.estimatedFuelLiters} L (₹{data.estimatedFuelCost})
-            </span>
-          </div>
-
-          <div className="bg-slate-800/80 border border-slate-700/70 p-3 rounded-xl">
-            <span className="text-[10px] text-slate-400 block font-medium">TOTAL EXPENSES</span>
-            <span className="text-lg font-black text-rose-400">₹{data.totalExpenses}</span>
+          <div className="min-w-0">
+            <h2 className="text-lg font-extrabold text-white truncate">Trip Analytics</h2>
+            <p className="text-[11px] text-slate-400 truncate">Live summary &amp; cost breakdown</p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-9 h-9 rounded-full bg-slate-800/90 hover:bg-rose-600/25 text-slate-200 hover:text-rose-300 border border-slate-700 hover:border-rose-500/50 flex items-center justify-center shadow-lg transition-all active:scale-95 shrink-0"
+          title="Close Analytics"
+          aria-label="Close Analytics"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
 
-        {/* Visited Places Summary */}
-        <div className="space-y-2">
-          <h4 className="text-xs font-bold text-slate-300">
-            Planned Stops & Waypoints ({(data.stopsVisited || []).length})
-          </h4>
-          {(data.stopsVisited || []).length === 0 ? (
-            <p className="text-xs text-slate-500 py-3">No intermediate stops added yet.</p>
-          ) : (
-            <div className="space-y-2">
-              {data.stopsVisited.map((spot: any, idx: number) => (
-                <div
-                  key={spot.id || idx}
-                  className="bg-slate-800/80 border border-slate-700/80 p-3 rounded-xl flex items-center justify-between text-xs"
-                >
-                  <span className="font-bold text-white flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" /> {spot.name}
-                  </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 font-medium uppercase">
-                    {spot.category}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+      <div className="bg-slate-900/90 border border-slate-800 p-4 rounded-2xl flex items-center justify-between gap-3 shadow-xl">
+        <div className="min-w-0">
+          <h4 className="text-base font-bold text-white truncate">{data.tripName}</h4>
+          <p className="text-xs text-slate-400 mt-0.5 truncate">
+            Destination: <strong className="text-emerald-400">{data.destination}</strong> • {data.membersCount} Members
+          </p>
+        </div>
+        {loading && <Loader2 className="w-5 h-5 animate-spin text-indigo-400 shrink-0" />}
+      </div>
+
+      {/* 4 Analytics KPI Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="bg-slate-900/90 border border-slate-800 p-3.5 rounded-2xl shadow-lg">
+          <span className="text-[10px] text-slate-400 block font-bold tracking-wider">TOTAL DISTANCE</span>
+          <span className="text-lg font-black text-indigo-400 mt-1 block">{data.totalDistanceKm} km</span>
         </div>
 
-        <div className="flex justify-end pt-2">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-lg"
-          >
-            Done
-          </button>
+        <div className="bg-slate-900/90 border border-slate-800 p-3.5 rounded-2xl shadow-lg">
+          <span className="text-[10px] text-slate-400 block font-bold tracking-wider">TRAVEL TIME</span>
+          <span className="text-lg font-black text-emerald-400 mt-1 block">
+            {formatDuration(data.totalTimeMins || 0)}
+          </span>
         </div>
+
+        <div className="bg-slate-900/90 border border-slate-800 p-3.5 rounded-2xl shadow-lg">
+          <span className="text-[10px] text-slate-400 block font-bold tracking-wider">FUEL ESTIMATE</span>
+          <span className="text-lg font-black text-amber-400 mt-1 block">
+            {data.estimatedFuelLiters} L (₹{data.estimatedFuelCost})
+          </span>
+        </div>
+
+        <div className="bg-slate-900/90 border border-slate-800 p-3.5 rounded-2xl shadow-lg">
+          <span className="text-[10px] text-slate-400 block font-bold tracking-wider">TOTAL EXPENSES</span>
+          <span className="text-lg font-black text-rose-400 mt-1 block">₹{data.totalExpenses}</span>
+        </div>
+      </div>
+
+      {/* Visited Places Summary */}
+      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3 shadow-xl">
+        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+          Planned Stops &amp; Waypoints ({(data.stopsVisited || []).length})
+        </h4>
+        {(data.stopsVisited || []).length === 0 ? (
+          <p className="text-xs text-slate-500 py-2">No intermediate stops added yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {data.stopsVisited.map((spot: any, idx: number) => (
+              <div
+                key={spot.id || idx}
+                className="bg-slate-800/80 border border-slate-700/80 p-3 rounded-xl flex items-center justify-between text-xs gap-2"
+              >
+                <span className="font-bold text-white flex items-center gap-2 min-w-0 truncate">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="truncate">{spot.name}</span>
+                </span>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-700 text-slate-300 font-semibold uppercase shrink-0">
+                  {spot.category}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex justify-end pt-1">
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-full text-xs font-bold shadow-lg transition-all active:scale-95"
+        >
+          Done
+        </button>
       </div>
     </div>
   );

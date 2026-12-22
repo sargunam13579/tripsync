@@ -456,7 +456,8 @@ router.get('/:tripId', (req, res) => {
       stops,
       messages: messages.map(m => ({
         ...m,
-        attachment_data: m.attachment_data ? JSON.parse(m.attachment_data) : null
+        attachment_data: m.attachment_data ? JSON.parse(m.attachment_data) : null,
+        reply_to: m.reply_to_json ? JSON.parse(m.reply_to_json) : null
       })),
       polls: polls.map(p => ({
         ...p,

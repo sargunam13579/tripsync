@@ -450,7 +450,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors"
+              className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 flex items-center justify-center transition-colors"
               title="Back to map"
             >
               <ArrowLeft className="w-5 h-5" />
@@ -599,7 +599,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
             <button
               type="button"
               onClick={handleSwapEndpoints}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors flex items-center justify-center"
+              className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors flex items-center justify-center"
               title="Swap start and destination"
             >
               <ArrowUpDown className="w-4 h-4" />
@@ -656,7 +656,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
                 className="w-full text-left p-3 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-2xl flex items-start gap-3 transition-colors"
               >
                 <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                  className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${
                     activeField === 'origin'
                       ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-400'
                       : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-400'
@@ -708,7 +708,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
                     onClick={() => selectDestination(place)}
                     className="w-full text-left p-3 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded-2xl flex items-start gap-3 transition-colors"
                   >
-                    <div className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center text-indigo-400 shrink-0">
+                    <div className="w-9 h-9 rounded-full bg-slate-800 flex items-center justify-center text-indigo-400 shrink-0">
                       <Clock className="w-4 h-4" />
                     </div>
                     <div className="flex-1 min-w-0">
@@ -720,7 +720,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
               </div>
             ) : (
               <div className="p-10 text-center space-y-2">
-                <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mx-auto text-cyan-400">
+                <div className="w-12 h-12 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center mx-auto text-cyan-400">
                   <Navigation className="w-5 h-5" />
                 </div>
                 <p className="text-sm font-bold text-slate-200">Where do you want to go?</p>
@@ -775,7 +775,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
         <div className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-5 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+              <div className="w-11 h-11 rounded-full bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
                 <LocateFixed className="w-5 h-5" />
               </div>
               <div className="space-y-1">

@@ -205,7 +205,7 @@ export const LocationSearchField: React.FC<LocationSearchFieldProps> = ({
         <button
           type="button"
           onClick={handleToggleVoice}
-          className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+          className={`p-1.5 rounded-full transition-colors shrink-0 ${
             isListeningVoice
               ? 'bg-rose-600 text-white animate-pulse'
               : 'text-indigo-300 hover:bg-slate-700 hover:text-white'
@@ -220,7 +220,7 @@ export const LocationSearchField: React.FC<LocationSearchFieldProps> = ({
             setIsOpen(false);
             onOpenMapPicker();
           }}
-          className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
+          className={`p-1.5 rounded-full border transition-colors shrink-0 ${
             hasPinnedCoords
               ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
               : 'bg-slate-700/70 hover:bg-indigo-600 border-slate-600 text-indigo-300 hover:text-white'

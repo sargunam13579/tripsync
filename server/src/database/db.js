@@ -299,6 +299,11 @@ initSchema();
 try { db.exec('ALTER TABLE users ADD COLUMN age INTEGER'); } catch {}
 try { db.exec("ALTER TABLE users ADD COLUMN gender TEXT DEFAULT ''"); } catch {}
 try { db.exec("ALTER TABLE place_reviews ADD COLUMN user_name TEXT DEFAULT 'Traveler'"); } catch {}
+try { db.exec('ALTER TABLE messages ADD COLUMN edited_at TEXT'); } catch {}
+try { db.exec('ALTER TABLE messages ADD COLUMN is_deleted INTEGER DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE messages ADD COLUMN reply_to_json TEXT'); } catch {}
+try { db.exec('ALTER TABLE messages ADD COLUMN is_pinned INTEGER DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE messages ADD COLUMN pinned_by TEXT'); } catch {}
 
 db.ensureGuestUser = function ensureGuestUser(userId, userName, userAvatar, userAge, userGender) {
   if (!userId) return;

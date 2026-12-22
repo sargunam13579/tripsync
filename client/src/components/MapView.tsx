@@ -2519,7 +2519,7 @@ export const MapView: React.FC<MapViewProps> = ({
             <button
               type="button"
               onClick={handleToggleVoiceSearch}
-              className={`p-2 rounded-xl border text-xs font-semibold flex items-center transition-all shrink-0 ${
+              className={`w-9 h-9 rounded-full border text-xs font-semibold flex items-center justify-center transition-all shrink-0 ${
                 isListeningVoice
                   ? 'bg-rose-600 border-rose-400 text-white animate-pulse'
                   : 'bg-slate-800 border-slate-700 text-indigo-300 hover:text-white'
@@ -2542,7 +2542,7 @@ export const MapView: React.FC<MapViewProps> = ({
                   e.stopPropagation();
                   setShowMapLayerMenu((v) => !v);
                 }}
-                className={`p-2 rounded-xl border text-xs font-semibold flex items-center transition-all ${
+                className={`w-9 h-9 rounded-full border text-xs font-semibold flex items-center justify-center transition-all ${
                   showMapLayerMenu || mapLayer !== 'default'
                     ? 'bg-indigo-600 border-indigo-400 text-white'
                     : 'bg-slate-800 border-slate-700 text-slate-300'
@@ -2597,7 +2597,7 @@ export const MapView: React.FC<MapViewProps> = ({
                           }`}
                         >
                           <span
-                            className="w-8 h-8 rounded-lg border border-white/20 shrink-0 flex items-center justify-center shadow-inner"
+                            className="w-8 h-8 rounded-full border border-white/20 shrink-0 flex items-center justify-center shadow-inner"
                             style={{ background: opt.swatch }}
                           >
                             {active ? (
@@ -2761,7 +2761,7 @@ export const MapView: React.FC<MapViewProps> = ({
           {!isDirectionsMode && (
             <button
               onClick={() => setShowDirectionModal(true)}
-              className="w-12 h-12 bg-gradient-to-tr from-cyan-600 via-teal-500 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-2xl shadow-2xl shadow-cyan-500/30 flex items-center justify-center transition-all duration-200 active:scale-90 group border border-cyan-300/40"
+              className="w-12 h-12 bg-gradient-to-tr from-cyan-600 via-teal-500 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white rounded-full shadow-2xl shadow-cyan-500/30 flex items-center justify-center transition-all duration-200 active:scale-90 group border border-cyan-300/40"
               title="Get Directions"
             >
               <CornerUpRight className="w-5 h-5 group-hover:scale-110 transition-transform" />

@@ -212,15 +212,24 @@ function setupSockets(io) {
 
     // Handle real-time chat message
     socket.on('send-message', (data) => {
-      const { tripId, senderId, senderName, text, attachmentType, attachmentData } = data;
+      const { tripId, senderId, senderName, text, attachmentType, attachmentData, replyTo } = data;
       if (!tripId || !text) return;
 
       const messageId = 'msg-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4);
       try {
         db.prepare(`
-          INSERT INTO messages (id, trip_id, sender_id, sender_name, text, attachment_type, attachment_data)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(messageId, tripId, senderId, senderName, text, attachmentType || null, attachmentData ? JSON.stringify(attachmentData) : null);
+          INSERT INTO messages (id, trip_id, sender_id, sender_name, text, attachment_type, attachment_data, reply_to_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          messageId,
+          tripId,
+          senderId,
+          senderName,
+          text,
+          attachmentType || null,
+          attachmentData ? JSON.stringify(attachmentData) : null,
+          replyTo ? JSON.stringify(replyTo) : null
+        );
 
         const savedMsg = {
           id: messageId,
@@ -230,12 +239,82 @@ function setupSockets(io) {
           text,
           attachment_type: attachmentType,
           attachment_data: attachmentData,
+          reply_to: replyTo || null,
+          edited_at: null,
+          is_deleted: 0,
+          is_pinned: 0,
+          pinned_by: null,
           created_at: new Date()
         };
 
         io.to(`trip-${tripId}`).emit('new-message', savedMsg);
       } catch (err) {
         console.error('Chat error:', err);
+      }
+    });
+
+    // Edit own message
+    socket.on('edit-message', ({ tripId, messageId, senderId, newText }) => {
+      if (!tripId || !messageId || !senderId) return;
+      const cleanText = String(newText || '').trim();
+      if (!cleanText) return;
+      try {
+        const row = db.prepare('SELECT id, sender_id, is_deleted FROM messages WHERE id = ? AND trip_id = ?').get(messageId, tripId);
+        if (!row || row.sender_id !== senderId || row.is_deleted) return;
+        const editedAt = new Date().toISOString();
+        db.prepare('UPDATE messages SET text = ?, edited_at = ? WHERE id = ? AND trip_id = ?')
+          .run(cleanText, editedAt, messageId, tripId);
+        io.to(`trip-${tripId}`).emit('message-edited', { messageId, text: cleanText, edited_at: editedAt });
+      } catch (err) {
+        console.error('Edit message error:', err);
+      }
+    });
+
+    // Delete message for everyone (sender or trip admin)
+    socket.on('delete-message-everyone', ({ tripId, messageId, senderId }) => {
+      if (!tripId || !messageId || !senderId) return;
+      try {
+        const row = db.prepare('SELECT id, sender_id FROM messages WHERE id = ? AND trip_id = ?').get(messageId, tripId);
+        if (!row) return;
+        let allowed = row.sender_id === senderId;
+        if (!allowed) {
+          const member = db.prepare('SELECT role FROM trip_members WHERE trip_id = ? AND user_id = ?').get(tripId, senderId);
+          allowed = Boolean(member && member.role === 'admin');
+        }
+        if (!allowed) return;
+        db.prepare(
+          "UPDATE messages SET text = 'This message was deleted', is_deleted = 1, attachment_type = NULL, attachment_data = NULL, is_pinned = 0, pinned_by = NULL WHERE id = ? AND trip_id = ?"
+        ).run(messageId, tripId);
+        io.to(`trip-${tripId}`).emit('message-deleted', { messageId });
+      } catch (err) {
+        console.error('Delete message error:', err);
+      }
+    });
+
+    // Pin or unpin a message for everyone in the trip
+    socket.on('pin-message', ({ tripId, messageId, userName, pinned }) => {
+      if (!tripId || !messageId) return;
+      try {
+        if (pinned) {
+          db.prepare('UPDATE messages SET is_pinned = 0, pinned_by = NULL WHERE trip_id = ?').run(tripId);
+          db.prepare('UPDATE messages SET is_pinned = 1, pinned_by = ? WHERE id = ? AND trip_id = ?')
+            .run(userName || 'Member', messageId, tripId);
+          io.to(`trip-${tripId}`).emit('message-pinned', {
+            messageId,
+            is_pinned: 1,
+            pinned_by: userName || 'Member'
+          });
+        } else {
+          db.prepare('UPDATE messages SET is_pinned = 0, pinned_by = NULL WHERE id = ? AND trip_id = ?')
+            .run(messageId, tripId);
+          io.to(`trip-${tripId}`).emit('message-pinned', {
+            messageId,
+            is_pinned: 0,
+            pinned_by: null
+          });
+        }
+      } catch (err) {
+        console.error('Pin message error:', err);
       }
     });
 

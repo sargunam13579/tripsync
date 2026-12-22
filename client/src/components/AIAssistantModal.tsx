@@ -181,7 +181,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
       {/* Header */}
       <div className="shrink-0 bg-gradient-to-r from-indigo-900/80 via-purple-900/80 to-slate-900 border border-purple-500/30 p-3.5 rounded-2xl shadow-xl flex items-center justify-between gap-2">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-purple-500 to-indigo-500 flex items-center justify-center shadow-lg shadow-purple-500/40 shrink-0">
+          <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-purple-500 to-indigo-500 flex items-center justify-center shadow-lg shadow-purple-500/40 shrink-0">
             <Bot className="w-5 h-5 text-white" />
           </div>
           <div className="min-w-0">
@@ -199,7 +199,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
           <button
             type="button"
             onClick={() => setVoiceEnabled((v) => !v)}
-            className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+            className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center justify-center"
             title={voiceEnabled ? 'Mute Voice Reply' : 'Enable Voice Reply'}
           >
             {voiceEnabled ? <Volume2 className="w-4 h-4 text-indigo-300" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
@@ -207,7 +207,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
           <button
             type="button"
             onClick={toggleListening}
-            className={`p-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg ${
+            className={`w-9 h-9 rounded-full font-bold text-xs flex items-center justify-center transition-all shadow-lg ${
               isListening
                 ? 'bg-rose-600 text-white animate-pulse'
                 : 'bg-purple-600 hover:bg-purple-500 text-white'
@@ -227,7 +227,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             className={`flex items-start gap-2.5 ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
           >
             {msg.sender === 'ai' && (
-              <div className="w-7 h-7 rounded-xl bg-purple-600 flex items-center justify-center shrink-0 mt-0.5">
+              <div className="w-7 h-7 rounded-full bg-purple-600 flex items-center justify-center shrink-0 mt-0.5">
                 <Bot className="w-4 h-4 text-white" />
               </div>
             )}
@@ -281,7 +281,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             </div>
 
             {msg.sender === 'user' && (
-              <div className="w-7 h-7 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0 font-bold text-[10px] text-white mt-0.5">
+              <div className="w-7 h-7 rounded-full bg-indigo-600 flex items-center justify-center shrink-0 font-bold text-[10px] text-white mt-0.5">
                 You
               </div>
             )}
@@ -313,7 +313,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
         <button
           type="submit"
           disabled={!inputQuery.trim() || isLoading}
-          className="p-3 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white rounded-xl shadow-lg transition-all"
+          className="w-10 h-10 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white rounded-full shadow-lg flex items-center justify-center transition-all shrink-0"
         >
           <Send className="w-4 h-4" />
         </button>

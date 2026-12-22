@@ -253,7 +253,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
             <button
               type="button"
               onClick={handleToggleVoice}
-              className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+              className={`p-1.5 rounded-full transition-colors shrink-0 ${
                 isListeningVoice
                   ? 'bg-rose-600 text-white animate-pulse'
                   : 'text-indigo-300 hover:bg-slate-700 hover:text-white'
@@ -323,7 +323,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 
         {/* Selected Location Preview */}
         <div className="flex items-start gap-2.5 bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
-          <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-indigo-300 shrink-0">
+          <div className="w-8 h-8 rounded-full bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-indigo-300 shrink-0">
             {isResolving ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className="w-4 h-4" />}
           </div>
           <div className="min-w-0 flex-1">

@@ -50,7 +50,7 @@ export const StreetViewModal: React.FC<StreetViewModalProps> = ({ target, onClos
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+            className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
           >
             <X className="w-4 h-4" />
           </button>

@@ -40,7 +40,7 @@ export const NavigationTabs: React.FC<NavigationTabsProps> = ({
                 <span className="absolute top-0 w-8 h-0.5 rounded-full bg-indigo-400" />
               )}
               <div
-                className={`relative p-1.5 rounded-xl transition-colors ${
+                className={`relative p-1.5 rounded-full transition-colors ${
                   isActive
                     ? tab.highlight
                       ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30'

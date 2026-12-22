@@ -654,6 +654,57 @@ export function App() {
       });
     };
 
+    const onMessageEdited = ({ messageId, text, edited_at }: { messageId: string; text: string; edited_at: string }) => {
+      setMessages((prev) => {
+        const next = prev.map((m) => (m.id === messageId ? { ...m, text, edited_at } : m));
+        updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, messages: next }));
+        return next;
+      });
+    };
+
+    const onMessageDeleted = ({ messageId }: { messageId: string }) => {
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                text: 'This message was deleted',
+                is_deleted: 1,
+                attachment_type: undefined,
+                attachment_data: null,
+                is_pinned: 0,
+                pinned_by: null
+              }
+            : m
+        );
+        updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, messages: next }));
+        return next;
+      });
+    };
+
+    const onMessagePinned = ({
+      messageId,
+      is_pinned,
+      pinned_by
+    }: {
+      messageId: string;
+      is_pinned: number;
+      pinned_by: string | null;
+    }) => {
+      setMessages((prev) => {
+        const next = prev.map((m) => {
+          if (is_pinned) {
+            return m.id === messageId
+              ? { ...m, is_pinned: 1, pinned_by }
+              : { ...m, is_pinned: 0, pinned_by: null };
+          }
+          return m.id === messageId ? { ...m, is_pinned: 0, pinned_by: null } : m;
+        });
+        updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, messages: next }));
+        return next;
+      });
+    };
+
     const onPollCreated = (poll: Poll) => {
       setPolls((prev) => (prev.some((p) => p.id === poll.id) ? prev : [poll, ...prev]));
     };
@@ -712,6 +763,9 @@ export function App() {
     socket.on('connect', onConnect);
     socket.on('location-broadcast', onLocationBroadcast);
     socket.on('new-message', onNewMessage);
+    socket.on('message-edited', onMessageEdited);
+    socket.on('message-deleted', onMessageDeleted);
+    socket.on('message-pinned', onMessagePinned);
     socket.on('poll-created', onPollCreated);
     socket.on('poll-updated', onPollUpdated);
     socket.on('sos-alert-received', onSOSReceived);
@@ -757,6 +811,9 @@ export function App() {
       socket.off('connect', onConnect);
       socket.off('location-broadcast', onLocationBroadcast);
       socket.off('new-message', onNewMessage);
+      socket.off('message-edited', onMessageEdited);
+      socket.off('message-deleted', onMessageDeleted);
+      socket.off('message-pinned', onMessagePinned);
       socket.off('poll-created', onPollCreated);
       socket.off('poll-updated', onPollUpdated);
       socket.off('sos-alert-received', onSOSReceived);
@@ -1653,7 +1710,11 @@ export function App() {
     }
   };
 
-  const handleSendMessage = (text: string, attachment?: { type: string; data: any }) => {
+  const handleSendMessage = (
+    text: string,
+    attachment?: { type: string; data: any },
+    replyTo?: { id: string; sender_name: string; text: string; attachment_type?: string } | null
+  ) => {
     if (!activeTrip) {
       alert('Please create or join a group trip first to use group chat.');
       return;
@@ -1667,6 +1728,7 @@ export function App() {
       text,
       attachment_type: attachment?.type,
       attachment_data: attachment?.data,
+      reply_to: replyTo || null,
       created_at: new Date().toISOString()
     };
     const socket = getSocket();
@@ -1677,7 +1739,8 @@ export function App() {
         senderName: user.name,
         text,
         attachmentType: attachment?.type,
-        attachmentData: attachment?.data
+        attachmentData: attachment?.data,
+        replyTo: replyTo || null
       });
     } else {
       setMessages((prev) => {
@@ -1686,6 +1749,81 @@ export function App() {
         return next;
       });
     }
+  };
+
+  const handleEditMessage = (messageId: string, newText: string) => {
+    if (!activeTrip || !newText.trim()) return;
+    const cleanText = newText.trim();
+    const socket = getSocket();
+    if (socket.connected) {
+      socket.emit('edit-message', {
+        tripId: activeTrip.id,
+        messageId,
+        senderId: user.id,
+        newText: cleanText
+      });
+    }
+    setMessages((prev) => {
+      const next = prev.map((m) =>
+        m.id === messageId ? { ...m, text: cleanText, edited_at: new Date().toISOString() } : m
+      );
+      updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, messages: next }));
+      return next;
+    });
+  };
+
+  const handleDeleteMessageForEveryone = (messageId: string) => {
+    if (!activeTrip) return;
+    const socket = getSocket();
+    if (socket.connected) {
+      socket.emit('delete-message-everyone', {
+        tripId: activeTrip.id,
+        messageId,
+        senderId: user.id
+      });
+    }
+    setMessages((prev) => {
+      const next = prev.map((m) =>
+        m.id === messageId
+          ? {
+              ...m,
+              text: 'This message was deleted',
+              is_deleted: 1,
+              attachment_type: undefined,
+              attachment_data: null,
+              is_pinned: 0,
+              pinned_by: null
+            }
+          : m
+      );
+      updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, messages: next }));
+      return next;
+    });
+  };
+
+  const handleTogglePinMessage = (messageId: string, pinned: boolean) => {
+    if (!activeTrip) return;
+    const socket = getSocket();
+    if (socket.connected) {
+      socket.emit('pin-message', {
+        tripId: activeTrip.id,
+        messageId,
+        userName: user.name,
+        pinned
+      });
+    }
+    setMessages((prev) => {
+      const next = prev.map((m) => {
+        if (pinned) {
+          return m.id === messageId
+            ? { ...m, is_pinned: 1, pinned_by: user.name }
+            : { ...m, is_pinned: 0, pinned_by: null };
+        }
+        return m.id === messageId ? { ...m, is_pinned: 0, pinned_by: null } : m;
+      });
+      updateLocalTripBundle(activeTrip.id, (b) => ({ ...b, messages: next }));
+      return next;
+    });
   };
 
   const handleCreatePoll = async (question: string, options: string[]) => {
@@ -2019,7 +2157,11 @@ export function App() {
 
       {/* Dynamic Main View Switcher */}
       <main
-        className={`flex-1 min-h-0 relative ${activeTab === 'map' ? 'overflow-hidden' : 'overflow-y-auto'}`}
+        className={`flex-1 min-h-0 relative ${
+          (activeTab === 'map' || activeTab === 'chat') && !showAnalyticsModal
+            ? 'overflow-hidden flex flex-col'
+            : 'overflow-y-auto'
+        }`}
         style={{ flex: '1 1 0%', minHeight: 0, position: 'relative' }}
       >
         <div
@@ -2030,7 +2172,7 @@ export function App() {
             right: 0,
             bottom: 0,
             left: 0,
-            display: activeTab === 'map' ? 'block' : 'none'
+            display: activeTab === 'map' && !showAnalyticsModal ? 'block' : 'none'
           }}
         >
           <MapView
@@ -2066,7 +2208,11 @@ export function App() {
           />
         </div>
 
-        {activeTab === 'group' && (
+        {showAnalyticsModal && (
+          <TripAnalyticsModal activeTrip={activeTrip} onClose={() => setShowAnalyticsModal(false)} />
+        )}
+
+        {!showAnalyticsModal && activeTab === 'group' && (
           <GroupDashboard
             activeTrip={activeTrip}
             userTrips={userTrips}
@@ -2108,7 +2254,7 @@ export function App() {
           />
         )}
 
-        {activeTab === 'ai' && (
+        {!showAnalyticsModal && activeTab === 'ai' && (
           <AIAssistantModal
             assistantName={preferences.voice_name || 'Nexus'}
             activeTrip={activeTrip}
@@ -2119,7 +2265,7 @@ export function App() {
           />
         )}
 
-        {activeTab === 'expenses' && (
+        {!showAnalyticsModal && activeTab === 'expenses' && (
           <ExpenseManager
             expenses={expenses}
             settlements={settlements}
@@ -2131,7 +2277,7 @@ export function App() {
           />
         )}
 
-        {activeTab === 'chat' && (
+        {!showAnalyticsModal && activeTab === 'chat' && (
           <GroupChat
             activeTrip={activeTrip}
             members={groupMembers}
@@ -2139,6 +2285,9 @@ export function App() {
             polls={polls}
             currentUser={user}
             onSendMessage={handleSendMessage}
+            onEditMessage={handleEditMessage}
+            onDeleteMessageForEveryone={handleDeleteMessageForEveryone}
+            onTogglePinMessage={handleTogglePinMessage}
             onCreatePoll={handleCreatePoll}
             onVotePoll={handleVotePoll}
             onCallMember={handleStartCall}
@@ -2149,7 +2298,7 @@ export function App() {
           />
         )}
 
-        {activeTab === 'sos' && (
+        {!showAnalyticsModal && activeTab === 'sos' && (
           <SOSModule
             userLocation={userLocation}
             emergencyContacts={emergencyContacts}
@@ -2163,7 +2312,7 @@ export function App() {
           />
         )}
 
-        {activeTab === 'profile' && (
+        {!showAnalyticsModal && activeTab === 'profile' && (
           <ProfilePage
             user={user}
             preferences={preferences}
@@ -2197,10 +2346,6 @@ export function App() {
         onAccept={handleAcceptCall}
         onRejectOrEnd={handleRejectOrEndCall}
       />
-
-      {showAnalyticsModal && (
-        <TripAnalyticsModal activeTrip={activeTrip} onClose={() => setShowAnalyticsModal(false)} />
-      )}
 
       {/* Accept Group Trip Invite Modal (Deep Link / QR Scan) */}
       {pendingInvite && (

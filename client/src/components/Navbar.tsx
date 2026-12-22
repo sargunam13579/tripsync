@@ -42,7 +42,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     <header className="shrink-0 z-40 h-14 bg-slate-900/95 backdrop-blur-md border-b border-slate-800/90 px-3 sm:px-4 flex items-center justify-between gap-2 select-none">
       {/* Brand logo & active trip badge */}
       <div className="flex items-center gap-2.5 min-w-0">
-        <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-purple-500 flex items-center justify-center shadow-md shadow-indigo-500/25 shrink-0">
+        <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-indigo-600 via-indigo-500 to-purple-500 flex items-center justify-center shadow-md shadow-indigo-500/25 shrink-0">
           <Compass className="w-5 h-5 text-white" />
         </div>
         <div className="min-w-0">
@@ -97,7 +97,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onMarkNotificationsRead?.();
               }
             }}
-            className="relative p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700/80 transition-colors active:scale-95 shrink-0"
+            className="relative w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700/80 flex items-center justify-center transition-colors active:scale-95 shrink-0"
             title="Group Notifications"
           >
             <Bell className="w-4 h-4" />

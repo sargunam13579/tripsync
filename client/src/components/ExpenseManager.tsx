@@ -165,7 +165,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                   className="bg-slate-800/80 border border-slate-700/80 p-4 rounded-xl flex items-center justify-between"
                 >
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-slate-700 flex items-center justify-center text-lg">
+                    <div className="w-10 h-10 rounded-full bg-slate-700 flex items-center justify-center text-lg">
                       {categoryIcons[exp.category] || '💳'}
                     </div>
                     <div>
