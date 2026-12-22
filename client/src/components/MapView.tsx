@@ -2381,10 +2381,12 @@ export const MapView: React.FC<MapViewProps> = ({
       {/* Modals: Direction Planner, Street Photos, Offline Maps, Place Details */}
       <DirectionModal
         isOpen={showDirectionModal}
+        isActive={isVisible}
         onClose={() => setShowDirectionModal(false)}
         travelMode={travelMode}
         onTravelModeChange={setTravelMode}
         userLocation={userLocation}
+        onUpdateUserLocation={onUpdateUserLocation}
         searchHistory={searchHistory}
         onClearHistory={() => {
           setSearchHistory([]);

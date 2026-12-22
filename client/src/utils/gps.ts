@@ -1,5 +1,12 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
+
+interface DeviceLocationPlugin {
+  isLocationEnabled(): Promise<{ enabled: boolean }>;
+  promptEnableLocation(): Promise<{ enabled: boolean }>;
+}
+
+const DeviceLocation = registerPlugin<DeviceLocationPlugin>('DeviceLocation');
 
 export interface GeoFix {
   lat: number;
@@ -34,6 +41,92 @@ async function ensureNativePermission(): Promise<boolean> {
   }
   const req = await Geolocation.requestPermissions();
   return req.location === 'granted' || req.coarseLocation === 'granted';
+}
+
+export async function checkDeviceLocationReady(): Promise<{
+  enabled: boolean;
+  permissionGranted: boolean;
+  servicesEnabled: boolean;
+}> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const [status, svc] = await Promise.all([
+        Geolocation.checkPermissions(),
+        DeviceLocation.isLocationEnabled().catch(() => ({ enabled: true }))
+      ]);
+      const permissionGranted =
+        status.location === 'granted' || status.coarseLocation === 'granted';
+      const servicesEnabled = Boolean(svc?.enabled);
+      return {
+        enabled: permissionGranted && servicesEnabled,
+        permissionGranted,
+        servicesEnabled
+      };
+    } catch {
+      return { enabled: false, permissionGranted: false, servicesEnabled: false };
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+    try {
+      const res = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+      const permissionGranted = res.state === 'granted';
+      return { enabled: permissionGranted, permissionGranted, servicesEnabled: true };
+    } catch {
+      return { enabled: false, permissionGranted: false, servicesEnabled: true };
+    }
+  }
+
+  return { enabled: false, permissionGranted: false, servicesEnabled: true };
+}
+
+export async function requestEnableDeviceLocation(): Promise<{
+  enabled: boolean;
+  fix?: GeoFix;
+  error?: string;
+}> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const granted = await ensureNativePermission();
+      if (!granted) {
+        return {
+          enabled: false,
+          error: 'Location permission denied. Please allow Location access.'
+        };
+      }
+      const svc = await DeviceLocation.isLocationEnabled().catch(() => ({ enabled: true }));
+      if (!svc.enabled) {
+        const prompted = await DeviceLocation.promptEnableLocation().catch(() => ({ enabled: false }));
+        if (!prompted.enabled) {
+          return {
+            enabled: false,
+            error: 'Location is still turned off. Please turn on Location/GPS.'
+          };
+        }
+      }
+      try {
+        const fix = await getAccurateCurrentLocation();
+        return { enabled: true, fix };
+      } catch {
+        return { enabled: true };
+      }
+    } catch (err: any) {
+      return {
+        enabled: false,
+        error: err?.message || 'Unable to enable Location/GPS.'
+      };
+    }
+  }
+
+  try {
+    const fix = await getAccurateCurrentLocation();
+    return { enabled: true, fix };
+  } catch (err: any) {
+    return {
+      enabled: false,
+      error: err?.message || 'Please allow Location access.'
+    };
+  }
 }
 
 export async function getAccurateCurrentLocation(): Promise<GeoFix> {
