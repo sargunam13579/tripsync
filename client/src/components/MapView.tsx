@@ -299,10 +299,9 @@ function MapTapInspector({
   return null;
 }
 
-/** Enables Google-Maps-style 2-finger gesture-locked pinch-zoom (60fps GPU preview) vs 360° rotate + rotated-space 1-finger panning. */
+/** Enables Google-Maps-style 2-finger gesture-locked pinch-zoom (Leaflet native zero-flash pipeline) vs 360° rotate + rotated-space 1-finger panning. */
 function RotatedMapGestureController({
   shellRef,
-  wrapperRef,
   visualAngleDeg,
   currentBearing,
   isRotated,
@@ -314,7 +313,6 @@ function RotatedMapGestureController({
   onUserInteract
 }: {
   shellRef: React.RefObject<HTMLDivElement | null>;
-  wrapperRef: React.RefObject<HTMLDivElement | null>;
   visualAngleDeg: number;
   currentBearing: number;
   isRotated: boolean;
@@ -381,30 +379,14 @@ function RotatedMapGestureController({
 
     let zoomBaseDist = 0;
     let zoomBaseLevel = 0;
-    let zoomPivotX = 0;
-    let zoomPivotY = 0;
-    let lastZoomLevel = 0;
-    let lastCurLocalX = 0;
-    let lastCurLocalY = 0;
-    let hasZoomMoved = false;
+    let pinchMoved = false;
+    let pinchRafId: number | null = null;
+    let pinchLatestCenter: L.LatLng | null = null;
+    let pinchLatestZoom = 0;
     let anchorLatLng: L.LatLng | null = null;
 
     let rotateBaseAngle = 0;
     let rotateBaseBearing = 0;
-
-    const resetWrapperTransform = (angleDeg: number, clearTransitionNextFrame = false) => {
-      const wrapperEl = wrapperRef.current;
-      if (!wrapperEl) return;
-      wrapperEl.style.transition = 'none';
-      wrapperEl.style.transform = `translate(-50%, -50%) rotate(${angleDeg}deg)`;
-      if (clearTransitionNextFrame) {
-        requestAnimationFrame(() => {
-          if (wrapperRef.current) {
-            wrapperRef.current.style.transition = '';
-          }
-        });
-      }
-    };
 
     let panActive = false;
     let panLastX = 0;
@@ -489,16 +471,20 @@ function RotatedMapGestureController({
           const logRatio = Math.abs(Math.log2(Math.max(0.15, curDist / Math.max(24, startDist))));
 
           if (distDeltaPx >= 14 && logRatio * 85 >= absDeg) {
+            const lMap = map as any;
+            if (lMap._animatingZoom && typeof lMap._onZoomTransitionEnd === 'function') {
+              lMap._onZoomTransitionEnd();
+            }
+            if (typeof lMap._stop === 'function') {
+              lMap._stop();
+            }
             gestureMode = 'zoom';
             zoomBaseDist = curDist;
             zoomBaseLevel = map.getZoom();
+            pinchMoved = false;
+            pinchLatestCenter = null;
+            pinchLatestZoom = zoomBaseLevel;
             const { localX, localY } = screenOffsetToLocal(curMidX, curMidY);
-            zoomPivotX = localX;
-            zoomPivotY = localY;
-            lastZoomLevel = zoomBaseLevel;
-            lastCurLocalX = localX;
-            lastCurLocalY = localY;
-            hasZoomMoved = false;
             const mapSize = map.getSize();
             anchorLatLng = map.containerPointToLatLng(L.point(mapSize.x / 2 + localX, mapSize.y / 2 + localY));
             stateRef.current.onUserInteract();
@@ -515,21 +501,28 @@ function RotatedMapGestureController({
         }
 
         if (gestureMode === 'zoom' && anchorLatLng) {
-          const zoomDelta = Math.log2(Math.max(0.15, curDist / Math.max(20, zoomBaseDist)));
-          const nextZoom = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), zoomBaseLevel + zoomDelta));
-          const visualScale = Math.pow(2, nextZoom - zoomBaseLevel);
+          const lMap = map as any;
+          const scale = Math.max(0.15, curDist / Math.max(20, zoomBaseDist));
+          const rawZoom = map.getScaleZoom(scale, zoomBaseLevel);
+          const nextZoom = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), rawZoom));
           const { localX, localY } = screenOffsetToLocal(curMidX, curMidY);
-          const tx = localX - zoomPivotX * visualScale;
-          const ty = localY - zoomPivotY * visualScale;
-          const wrapperEl = wrapperRef.current;
-          if (wrapperEl) {
-            wrapperEl.style.transition = 'none';
-            wrapperEl.style.transform = `translate(-50%, -50%) rotate(${stateRef.current.visualAngleDeg}deg) translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${visualScale.toFixed(4)})`;
+          const nextCenter = map.unproject(
+            map.project(anchorLatLng, nextZoom).subtract(L.point(localX, localY)),
+            nextZoom
+          );
+          pinchLatestCenter = nextCenter;
+          pinchLatestZoom = nextZoom;
+
+          if (!pinchMoved) {
+            lMap._moveStart?.(true, false);
+            pinchMoved = true;
           }
-          lastZoomLevel = nextZoom;
-          lastCurLocalX = localX;
-          lastCurLocalY = localY;
-          hasZoomMoved = true;
+
+          if (pinchRafId !== null) cancelAnimationFrame(pinchRafId);
+          pinchRafId = requestAnimationFrame(() => {
+            pinchRafId = null;
+            lMap._move?.(nextCenter, nextZoom, { pinch: true, round: false });
+          });
           return;
         }
 
@@ -563,7 +556,6 @@ function RotatedMapGestureController({
     const onTouchEnd = (e: TouchEvent) => {
       if (e.touches.length < 2 && gestureMode !== 'none') {
         const prevMode = gestureMode;
-        const savedAnchor = anchorLatLng;
         gestureMode = 'none';
         anchorLatLng = null;
         if (prevMode === 'rotate') {
@@ -572,13 +564,22 @@ function RotatedMapGestureController({
           const snapped = mod <= 5 || mod >= 355 ? 0 : mod;
           stateRef.current.onEndTwist(snapped);
         } else if (prevMode === 'zoom') {
-          resetWrapperTransform(stateRef.current.visualAngleDeg, true);
-          if (savedAnchor && hasZoomMoved) {
-            const anchorPx = map.project(savedAnchor, lastZoomLevel);
-            const nextCenter = map.unproject(anchorPx.subtract(L.point(lastCurLocalX, lastCurLocalY)), lastZoomLevel);
-            map.setView(nextCenter, lastZoomLevel, { animate: false });
+          if (pinchRafId !== null) {
+            cancelAnimationFrame(pinchRafId);
+            pinchRafId = null;
           }
-          hasZoomMoved = false;
+          const lMap = map as any;
+          if (pinchMoved && pinchLatestCenter) {
+            const finalZoom =
+              typeof lMap._limitZoom === 'function' ? lMap._limitZoom(pinchLatestZoom) : pinchLatestZoom;
+            if (map.options.zoomAnimation && typeof lMap._animateZoom === 'function') {
+              lMap._animateZoom(pinchLatestCenter, finalZoom, true, map.options.zoomSnap);
+            } else {
+              map.setView(pinchLatestCenter, finalZoom, { animate: false });
+            }
+          }
+          pinchMoved = false;
+          pinchLatestCenter = null;
           justTwistedAtRef.current = Date.now();
         }
       }
@@ -631,8 +632,9 @@ function RotatedMapGestureController({
     window.addEventListener('mouseup', onMouseUp);
 
     return () => {
-      if (gestureMode === 'zoom') {
-        resetWrapperTransform(stateRef.current.visualAngleDeg, true);
+      if (pinchRafId !== null) {
+        cancelAnimationFrame(pinchRafId);
+        pinchRafId = null;
       }
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
@@ -642,7 +644,7 @@ function RotatedMapGestureController({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [map, shellRef, wrapperRef, justTwistedAtRef]);
+  }, [map, shellRef, justTwistedAtRef]);
 
   return null;
 }
@@ -1211,7 +1213,6 @@ export const MapView: React.FC<MapViewProps> = ({
   const justTwistedAtRef = useRef(0);
   const [deviceCompass, setDeviceCompass] = useState<number | null>(null);
   const mapShellRef = useRef<HTMLDivElement | null>(null);
-  const mapWrapperRef = useRef<HTMLDivElement | null>(null);
   const [shellSize, setShellSize] = useState<{ w: number; h: number }>(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth || 400 : 400,
     h: typeof window !== 'undefined' ? window.innerHeight || 700 : 700
@@ -2856,13 +2857,13 @@ export const MapView: React.FC<MapViewProps> = ({
             bottom: 0,
             left: 0,
             zIndex: 0,
+            touchAction: 'none',
             '--map-counter-rot': `${-visualAngleDeg}deg`,
             '--map-counter-trans': isTwistingMap ? 'none' : 'transform 260ms ease-out'
           } as React.CSSProperties
         }
       >
         <div
-          ref={mapWrapperRef}
           style={{
             position: 'absolute',
             left: '50%',
@@ -2906,7 +2907,6 @@ export const MapView: React.FC<MapViewProps> = ({
           />
           <RotatedMapGestureController
             shellRef={mapShellRef}
-            wrapperRef={mapWrapperRef}
             visualAngleDeg={visualAngleDeg}
             currentBearing={rawBearing}
             isRotated={isMapRotated}
