@@ -148,7 +148,11 @@ export async function downloadRegionTiles(params: {
 }
 
 /** Creates a Leaflet TileLayer backed by Browser CacheStorage so cached tiles work offline. */
-export function createCachedOsmTileLayer(tileUrlTemplate: string, attribution: string): L.TileLayer {
+export function createCachedOsmTileLayer(
+  tileUrlTemplate: string,
+  attribution: string,
+  extraOptions: L.TileLayerOptions = {}
+): L.TileLayer {
   const CachedLayer = L.TileLayer.extend({
     createTile(coords: L.Coords, done: L.DoneCallback) {
       const tile = document.createElement('img');
@@ -212,5 +216,10 @@ export function createCachedOsmTileLayer(tileUrlTemplate: string, attribution: s
     }
   });
 
-  return new (CachedLayer as any)(tileUrlTemplate, { attribution, maxNativeZoom: 19, maxZoom: 20 });
+  return new (CachedLayer as any)(tileUrlTemplate, {
+    attribution,
+    maxNativeZoom: 19,
+    maxZoom: 20,
+    ...extraOptions
+  });
 }
