@@ -43,6 +43,27 @@ async function ensureNativePermission(): Promise<boolean> {
   return req.location === 'granted' || req.coarseLocation === 'granted';
 }
 
+async function ensureDeviceLocationServicesEnabled(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) {
+    return true;
+  }
+  try {
+    const svc = await DeviceLocation.isLocationEnabled();
+    if (svc?.enabled) {
+      return true;
+    }
+    const prompted = await DeviceLocation.promptEnableLocation();
+    if (prompted?.enabled) {
+      // Allow Android LocationManager / FusedLocationProvider a brief moment to settle
+      await new Promise((r) => setTimeout(r, 350));
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function checkDeviceLocationReady(): Promise<{
   enabled: boolean;
   permissionGranted: boolean;
@@ -50,17 +71,18 @@ export async function checkDeviceLocationReady(): Promise<{
 }> {
   if (Capacitor.isNativePlatform()) {
     try {
-      const [status, svc] = await Promise.all([
-        Geolocation.checkPermissions(),
-        DeviceLocation.isLocationEnabled().catch(() => ({ enabled: true }))
-      ]);
+      // Check Android system GPS state FIRST (Geolocation.checkPermissions rejects if GPS is OFF)
+      const svc = await DeviceLocation.isLocationEnabled();
+      if (!svc?.enabled) {
+        return { enabled: false, permissionGranted: false, servicesEnabled: false };
+      }
+      const status = await Geolocation.checkPermissions();
       const permissionGranted =
         status.location === 'granted' || status.coarseLocation === 'granted';
-      const servicesEnabled = Boolean(svc?.enabled);
       return {
-        enabled: permissionGranted && servicesEnabled,
+        enabled: permissionGranted,
         permissionGranted,
-        servicesEnabled
+        servicesEnabled: true
       };
     } catch {
       return { enabled: false, permissionGranted: false, servicesEnabled: false };
@@ -87,6 +109,15 @@ export async function requestEnableDeviceLocation(): Promise<{
 }> {
   if (Capacitor.isNativePlatform()) {
     try {
+      // 1. FIRST turn on Android system GPS/Location services
+      const servicesOn = await ensureDeviceLocationServicesEnabled();
+      if (!servicesOn) {
+        return {
+          enabled: false,
+          error: 'Location is still turned off. Please turn on Location/GPS.'
+        };
+      }
+      // 2. SECOND request app runtime permission (safe now that GPS is ON)
       const granted = await ensureNativePermission();
       if (!granted) {
         return {
@@ -94,16 +125,7 @@ export async function requestEnableDeviceLocation(): Promise<{
           error: 'Location permission denied. Please allow Location access.'
         };
       }
-      const svc = await DeviceLocation.isLocationEnabled().catch(() => ({ enabled: true }));
-      if (!svc.enabled) {
-        const prompted = await DeviceLocation.promptEnableLocation().catch(() => ({ enabled: false }));
-        if (!prompted.enabled) {
-          return {
-            enabled: false,
-            error: 'Location is still turned off. Please turn on Location/GPS.'
-          };
-        }
-      }
+      // 3. THIRD fetch live GPS fix (still return enabled:true if satellite lock takes extra time)
       try {
         const fix = await getAccurateCurrentLocation();
         return { enabled: true, fix };
@@ -131,6 +153,10 @@ export async function requestEnableDeviceLocation(): Promise<{
 
 export async function getAccurateCurrentLocation(): Promise<GeoFix> {
   if (Capacitor.isNativePlatform()) {
+    const servicesOn = await ensureDeviceLocationServicesEnabled();
+    if (!servicesOn) {
+      throw new Error('Location is turned off. Please turn on Location/GPS.');
+    }
     const granted = await ensureNativePermission();
     if (!granted) {
       throw new Error('Location permission denied. Please allow Location access in App Settings.');

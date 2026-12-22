@@ -86,14 +86,21 @@ public class DeviceLocationPlugin extends Plugin {
         LocationServices.getSettingsClient(activity)
             .checkLocationSettings(settingsReq)
             .addOnSuccessListener(response -> {
-                JSObject ret = new JSObject();
-                ret.put("enabled", true);
-                call.resolve(ret);
+                if (isSystemLocationEnabled()) {
+                    JSObject ret = new JSObject();
+                    ret.put("enabled", true);
+                    call.resolve(ret);
+                } else {
+                    openLocationSettingsFallback(activity, call);
+                }
             })
-            .addOnFailureListener(e -> {
+            .addOnFailureListener(e -> activity.runOnUiThread(() -> {
                 if (e instanceof ResolvableApiException && intentSenderLauncher != null) {
                     try {
                         pendingLocationCall = call;
+                        if (getBridge() != null) {
+                            getBridge().saveCall(call);
+                        }
                         IntentSenderRequest senderReq = new IntentSenderRequest.Builder(
                             ((ResolvableApiException) e).getResolution()
                         ).build();
@@ -103,9 +110,21 @@ public class DeviceLocationPlugin extends Plugin {
                         pendingLocationCall = null;
                     }
                 }
+                openLocationSettingsFallback(activity, call);
+            }));
+    }
+
+    private void openLocationSettingsFallback(Activity activity, PluginCall call) {
+        activity.runOnUiThread(() -> {
+            try {
                 Intent intent = new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS);
                 startActivityForResult(call, intent, "onSettingsReturned");
-            });
+            } catch (Exception ignored) {
+                JSObject ret = new JSObject();
+                ret.put("enabled", isSystemLocationEnabled());
+                call.resolve(ret);
+            }
+        });
     }
 
     @ActivityCallback
