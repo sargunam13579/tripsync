@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Compass, Battery, Wifi, WifiOff, Users, BarChart3, User as UserIcon, Bell, CheckCheck } from 'lucide-react';
+import { Compass, Battery, Wifi, WifiOff, Users, User as UserIcon, Bell, CheckCheck } from 'lucide-react';
 import { User, Trip, GroupNotification } from '../types';
 import { useBackHandler } from '../utils/backNavigation';
 
@@ -12,7 +12,6 @@ interface NavbarProps {
   onClearNotifications?: () => void;
   onMarkNotificationsRead?: () => void;
   onOpenPreferences: () => void;
-  onOpenAnalytics: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -23,8 +22,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   notifications = [],
   onClearNotifications,
   onMarkNotificationsRead,
-  onOpenPreferences,
-  onOpenAnalytics
+  onOpenPreferences
 }) => {
   const [showNotifPanel, setShowNotifPanel] = useState(false);
   useBackHandler(showNotifPanel, () => setShowNotifPanel(false), 92);
@@ -88,17 +86,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className="font-mono">{batteryLevel}%</span>
           </div>
         </div>
-
-        {/* Trip Analytics */}
-        {activeTrip && (
-          <button
-            onClick={onOpenAnalytics}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700/80 transition-colors active:scale-95 shrink-0"
-            title="Trip Analytics"
-          >
-            <BarChart3 className="w-4 h-4" />
-          </button>
-        )}
 
         {/* Group Notifications Bell */}
         <div className="relative">

@@ -1880,7 +1880,6 @@ export function App() {
             if (activeTab !== 'profile') setPreviousTab(activeTab);
             setActiveTab('profile');
           }}
-          onOpenAnalytics={() => setShowAnalyticsModal(true)}
         />
       )}
 
