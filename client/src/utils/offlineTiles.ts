@@ -3,6 +3,15 @@ import L from 'leaflet';
 export const OFFLINE_TILE_CACHE_NAME = 'tripsync-offline-tiles-v1';
 const OFFLINE_REGIONS_KEY = 'tripsync_offline_regions';
 
+let tileCachePromise: Promise<Cache> | null = null;
+function getTileCache(): Promise<Cache> | null {
+  if (typeof window === 'undefined' || !('caches' in window)) return null;
+  if (!tileCachePromise) {
+    tileCachePromise = caches.open(OFFLINE_TILE_CACHE_NAME);
+  }
+  return tileCachePromise;
+}
+
 export interface OfflineMapRegion {
   id: string;
   name: string;
@@ -46,6 +55,7 @@ export function removeOfflineRegionRecord(id: string) {
 export async function clearOfflineTilesAndRegions() {
   if ('caches' in window) {
     try {
+      tileCachePromise = null;
       await caches.delete(OFFLINE_TILE_CACHE_NAME);
     } catch {}
   }
@@ -161,17 +171,19 @@ export function createCachedOsmTileLayer(
       tile.crossOrigin = 'anonymous';
       const url = this.getTileUrl(coords);
 
+      const cachePromise = getTileCache();
+
       const loadOnlineAndCache = () => {
         fetch(url, { mode: 'cors' })
           .then(async (resp) => {
             if (!resp.ok) throw new Error('Tile fetch error');
-            const blob = await resp.clone().blob();
-            if ('caches' in window) {
-              try {
-                const c = await caches.open(OFFLINE_TILE_CACHE_NAME);
-                await c.put(url, resp);
-              } catch {}
+            const respForCache = resp.clone();
+            if (cachePromise) {
+              cachePromise
+                .then((c) => c.put(url, respForCache))
+                .catch(() => {});
             }
+            const blob = await resp.blob();
             const objUrl = URL.createObjectURL(blob);
             tile.onload = () => {
               URL.revokeObjectURL(objUrl);
@@ -187,9 +199,8 @@ export function createCachedOsmTileLayer(
           });
       };
 
-      if ('caches' in window) {
-        caches
-          .open(OFFLINE_TILE_CACHE_NAME)
+      if (cachePromise) {
+        cachePromise
           .then((cache) => cache.match(url))
           .then(async (cached) => {
             if (cached) {
@@ -220,6 +231,8 @@ export function createCachedOsmTileLayer(
     attribution,
     maxNativeZoom: 19,
     maxZoom: 20,
+    updateWhenZooming: false,
+    keepBuffer: 2,
     ...extraOptions
   });
 }
