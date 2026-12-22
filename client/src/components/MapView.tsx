@@ -517,7 +517,7 @@ function RotatedMapGestureController({
   return null;
 }
 
-export type MapLayerType = 'standard' | 'satellite' | 'hybrid' | 'terrain' | 'dark';
+export type MapLayerType = 'default' | 'satellite' | 'terrain';
 
 const MAP_TYPE_OPTIONS: {
   id: MapLayerType;
@@ -527,8 +527,8 @@ const MAP_TYPE_OPTIONS: {
   dot: string;
 }[] = [
   {
-    id: 'standard',
-    label: 'Standard',
+    id: 'default',
+    label: 'Default',
     subtitle: 'Streets & roads',
     swatch: 'linear-gradient(135deg, #f8fafc 0%, #e2e8f0 45%, #bae6fd 100%)',
     dot: '#2563eb'
@@ -536,13 +536,6 @@ const MAP_TYPE_OPTIONS: {
   {
     id: 'satellite',
     label: 'Satellite',
-    subtitle: 'Aerial imagery',
-    swatch: 'linear-gradient(135deg, #14532d 0%, #1e3a5f 55%, #0f172a 100%)',
-    dot: '#22c55e'
-  },
-  {
-    id: 'hybrid',
-    label: 'Hybrid',
     subtitle: 'Satellite + labels',
     swatch: 'linear-gradient(135deg, #166534 0%, #1e293b 50%, #334155 100%)',
     dot: '#38bdf8'
@@ -553,81 +546,89 @@ const MAP_TYPE_OPTIONS: {
     subtitle: 'Hills & topology',
     swatch: 'linear-gradient(135deg, #fef3c7 0%, #bbf7d0 50%, #86efac 100%)',
     dot: '#d97706'
-  },
-  {
-    id: 'dark',
-    label: 'Dark',
-    subtitle: 'Night driving',
-    swatch: 'linear-gradient(135deg, #020617 0%, #1e293b 60%, #334155 100%)',
-    dot: '#a855f7'
   }
 ];
 
-const VALID_MAP_LAYERS = new Set<MapLayerType>(['standard', 'satellite', 'hybrid', 'terrain', 'dark']);
+function normalizeSavedMapLayer(raw: string | null): MapLayerType {
+  if (raw === 'satellite' || raw === 'hybrid') return 'satellite';
+  if (raw === 'terrain') return 'terrain';
+  return 'default';
+}
 
-/** Leaflet TileLayer powered by CacheStorage for instant offline tile serving (5 free map styles). */
+/** Leaflet TileLayer powered by CacheStorage; swaps layers atomically without moving or zooming map. */
 function CachedMapTileLayer({ mapLayer }: { mapLayer: MapLayerType }) {
   const map = useMap();
-  useEffect(() => {
-    const layers: L.TileLayer[] = [];
+  const prevLayersRef = useRef<L.TileLayer[]>([]);
 
-    if (mapLayer === 'standard') {
-      layers.push(
+  useEffect(() => {
+    const savedCenter = map.getCenter();
+    const savedZoom = map.getZoom();
+    const nextLayers: L.TileLayer[] = [];
+
+    if (mapLayer === 'default') {
+      nextLayers.push(
         createCachedOsmTileLayer(
           'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
           '&copy; OpenStreetMap contributors'
         )
       );
     } else if (mapLayer === 'satellite') {
-      layers.push(
+      nextLayers.push(
         createCachedOsmTileLayer(
           'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
           'Tiles &copy; Esri'
         )
       );
-    } else if (mapLayer === 'hybrid') {
-      layers.push(
-        createCachedOsmTileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-          'Tiles &copy; Esri'
-        )
-      );
-      layers.push(
+      nextLayers.push(
         createCachedOsmTileLayer(
           'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
           '',
           { zIndex: 201 }
         )
       );
-      layers.push(
+      nextLayers.push(
         createCachedOsmTileLayer(
           'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
           '',
           { zIndex: 202 }
         )
       );
-    } else if (mapLayer === 'terrain') {
-      layers.push(
+    } else {
+      nextLayers.push(
         createCachedOsmTileLayer(
           'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
           'Tiles &copy; Esri'
         )
       );
-    } else {
-      layers.push(
-        createCachedOsmTileLayer(
-          'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
-          '&copy; OpenStreetMap &copy; CARTO',
-          { subdomains: 'abcd', maxNativeZoom: 19 }
-        )
-      );
     }
 
-    layers.forEach((l) => l.addTo(map));
-    return () => {
-      layers.forEach((l) => map.removeLayer(l));
-    };
+    // Add new layers FIRST so Leaflet never hits an empty layer state or clamps zoom
+    nextLayers.forEach((l) => l.addTo(map));
+
+    const oldLayers = prevLayersRef.current;
+    prevLayersRef.current = nextLayers;
+    oldLayers.forEach((l) => {
+      if (map.hasLayer(l)) map.removeLayer(l);
+    });
+
+    // Guarantee exact same center & zoom after swap
+    if (
+      Math.abs(map.getZoom() - savedZoom) > 0.001 ||
+      map.getCenter().distanceTo(savedCenter) > 0.5
+    ) {
+      map.setView(savedCenter, savedZoom, { animate: false });
+    }
   }, [map, mapLayer]);
+
+  useEffect(() => {
+    return () => {
+      prevLayersRef.current.forEach((l) => {
+        if (map.hasLayer(l)) map.removeLayer(l);
+      });
+      prevLayersRef.current = [];
+    };
+  }, [map]);
+
   return null;
 }
 
@@ -646,7 +647,7 @@ const createSettlementLabelIcon = (
           ? '#6366f1'
           : '#10b981';
 
-  const isDarkBasemap = mapLayer === 'satellite' || mapLayer === 'hybrid' || mapLayer === 'dark';
+  const isDarkBasemap = mapLayer === 'satellite';
   const stylePill = isDarkBasemap
     ? `background: rgba(15,23,42,0.62); border: 1px solid rgba(255,255,255,0.32); color: #ffffff; text-shadow: 0 1px 3px rgba(0,0,0,0.95); box-shadow: 0 2px 8px rgba(0,0,0,0.45);`
     : `background: rgba(255,255,255,0.95); border: 1px solid rgba(15,23,42,0.2); color: #0f172a; box-shadow: 0 2px 6px rgba(0,0,0,0.18);`;
@@ -991,10 +992,9 @@ export const MapView: React.FC<MapViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [mapLayer, setMapLayer] = useState<MapLayerType>(() => {
     try {
-      const saved = localStorage.getItem('tripsync_map_layer') as MapLayerType | null;
-      return saved && VALID_MAP_LAYERS.has(saved) ? saved : 'standard';
+      return normalizeSavedMapLayer(localStorage.getItem('tripsync_map_layer'));
     } catch {
-      return 'standard';
+      return 'default';
     }
   });
   const [showMapLayerMenu, setShowMapLayerMenu] = useState(false);
@@ -2281,12 +2281,22 @@ export const MapView: React.FC<MapViewProps> = ({
             >
               {isListeningVoice ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
             </button>
-            <div ref={layerMenuRef} className="relative shrink-0">
+            <div
+              ref={layerMenuRef}
+              className="relative shrink-0"
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
               <button
                 type="button"
-                onClick={() => setShowMapLayerMenu((v) => !v)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowMapLayerMenu((v) => !v);
+                }}
                 className={`p-2 rounded-xl border text-xs font-semibold flex items-center transition-all ${
-                  showMapLayerMenu || mapLayer !== 'standard'
+                  showMapLayerMenu || mapLayer !== 'default'
                     ? 'bg-indigo-600 border-indigo-400 text-white'
                     : 'bg-slate-800 border-slate-700 text-slate-300'
                 }`}
@@ -2298,8 +2308,12 @@ export const MapView: React.FC<MapViewProps> = ({
 
               {showMapLayerMenu && (
                 <div
-                  className="absolute right-0 top-11 w-64 bg-slate-900 border border-slate-700 rounded-2xl p-2.5 shadow-2xl z-30 space-y-2"
+                  className="absolute right-0 top-11 w-52 bg-slate-900 border border-slate-700 rounded-2xl p-2.5 shadow-2xl z-30 space-y-2"
                   style={{ backgroundColor: '#0f172a' }}
+                  onClick={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-center justify-between px-1">
                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
@@ -2307,27 +2321,29 @@ export const MapView: React.FC<MapViewProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setShowMapLayerMenu(false)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowMapLayerMenu(false);
+                      }}
                       className="p-0.5 text-slate-400 hover:text-white"
                       aria-label="Close map type menu"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex flex-col gap-1.5">
                     {MAP_TYPE_OPTIONS.map((opt) => {
                       const active = mapLayer === opt.id;
                       return (
                         <button
                           key={opt.id}
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setMapLayer(opt.id);
                             setShowMapLayerMenu(false);
                           }}
-                          className={`text-left p-2 rounded-xl border transition-all flex items-center gap-2 ${
-                            opt.id === 'dark' ? 'col-span-2' : ''
-                          } ${
+                          className={`w-full text-left p-2 rounded-xl border transition-all flex items-center gap-2.5 ${
                             active
                               ? 'bg-indigo-600/25 border-indigo-400 text-white'
                               : 'bg-slate-800/80 border-slate-700/80 text-slate-200 hover:bg-slate-800'
