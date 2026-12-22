@@ -983,12 +983,262 @@ function buildRegionPlace({
   };
 }
 
-// Inspect any clicked/long-pressed map coordinate with Zoom-Aware City/Town/POI detection + real Wikipedia & OSM data
+// Real Indian States/UTs, all 38 Tamil Nadu Districts & major Indian Cities for instant 0ms zoom-adaptive map labels
+const INDIA_CORE_LABELS = [
+  // States & UTs
+  { id: 'st-tn', name: 'Tamil Nadu', placeType: 'State', lat: 11.1271, lng: 78.6569 },
+  { id: 'st-kl', name: 'Kerala', placeType: 'State', lat: 10.8505, lng: 76.2711 },
+  { id: 'st-ka', name: 'Karnataka', placeType: 'State', lat: 15.3173, lng: 75.7139 },
+  { id: 'st-ap', name: 'Andhra Pradesh', placeType: 'State', lat: 15.9129, lng: 79.74 },
+  { id: 'st-ts', name: 'Telangana', placeType: 'State', lat: 18.1124, lng: 79.0193 },
+  { id: 'st-py', name: 'Puducherry', placeType: 'State', lat: 11.9416, lng: 79.8083 },
+  { id: 'st-mh', name: 'Maharashtra', placeType: 'State', lat: 19.7515, lng: 75.7139 },
+  { id: 'st-ga', name: 'Goa', placeType: 'State', lat: 15.2993, lng: 74.124 },
+  { id: 'st-gj', name: 'Gujarat', placeType: 'State', lat: 22.2587, lng: 71.1924 },
+  { id: 'st-rj', name: 'Rajasthan', placeType: 'State', lat: 27.0238, lng: 74.2179 },
+  { id: 'st-mp', name: 'Madhya Pradesh', placeType: 'State', lat: 22.9734, lng: 78.6569 },
+  { id: 'st-up', name: 'Uttar Pradesh', placeType: 'State', lat: 26.8467, lng: 80.9462 },
+  { id: 'st-dl', name: 'Delhi', placeType: 'State', lat: 28.7041, lng: 77.1025 },
+  { id: 'st-wb', name: 'West Bengal', placeType: 'State', lat: 22.9868, lng: 87.855 },
+  { id: 'st-od', name: 'Odisha', placeType: 'State', lat: 20.9517, lng: 85.0985 },
+  { id: 'st-br', name: 'Bihar', placeType: 'State', lat: 25.0961, lng: 85.3131 },
+  { id: 'st-jh', name: 'Jharkhand', placeType: 'State', lat: 23.6102, lng: 85.2799 },
+  { id: 'st-cg', name: 'Chhattisgarh', placeType: 'State', lat: 21.2787, lng: 81.8661 },
+  { id: 'st-pb', name: 'Punjab', placeType: 'State', lat: 31.1471, lng: 75.3412 },
+  { id: 'st-hr', name: 'Haryana', placeType: 'State', lat: 29.0588, lng: 76.0856 },
+  { id: 'st-uk', name: 'Uttarakhand', placeType: 'State', lat: 30.0668, lng: 79.0193 },
+  { id: 'st-hp', name: 'Himachal Pradesh', placeType: 'State', lat: 31.1048, lng: 77.1734 },
+  { id: 'st-jk', name: 'Jammu and Kashmir', placeType: 'State', lat: 33.7782, lng: 76.5762 },
+  { id: 'st-la', name: 'Ladakh', placeType: 'State', lat: 34.1526, lng: 77.5771 },
+  { id: 'st-as', name: 'Assam', placeType: 'State', lat: 26.2006, lng: 92.9376 },
+  { id: 'st-ar', name: 'Arunachal Pradesh', placeType: 'State', lat: 28.218, lng: 94.7278 },
+  { id: 'st-ml', name: 'Meghalaya', placeType: 'State', lat: 25.467, lng: 91.3662 },
+  { id: 'st-mn', name: 'Manipur', placeType: 'State', lat: 24.6637, lng: 93.9063 },
+  { id: 'st-mz', name: 'Mizoram', placeType: 'State', lat: 23.1645, lng: 92.9376 },
+  { id: 'st-nl', name: 'Nagaland', placeType: 'State', lat: 26.1584, lng: 94.5624 },
+  { id: 'st-tr', name: 'Tripura', placeType: 'State', lat: 23.9408, lng: 91.9882 },
+  { id: 'st-sk', name: 'Sikkim', placeType: 'State', lat: 27.533, lng: 88.5122 },
+
+  // Major Indian Cities
+  { id: 'ct-chennai', name: 'Chennai', placeType: 'City', lat: 13.0827, lng: 80.2707 },
+  { id: 'ct-madurai', name: 'Madurai', placeType: 'City', lat: 9.9252, lng: 78.1198 },
+  { id: 'ct-cbe', name: 'Coimbatore', placeType: 'City', lat: 11.0168, lng: 76.9558 },
+  { id: 'ct-trichy', name: 'Tiruchirappalli', placeType: 'City', lat: 10.7905, lng: 78.7047 },
+  { id: 'ct-salem', name: 'Salem', placeType: 'City', lat: 11.6643, lng: 78.146 },
+  { id: 'ct-tirunelveli', name: 'Tirunelveli', placeType: 'City', lat: 8.7139, lng: 77.7567 },
+  { id: 'ct-tiruppur', name: 'Tiruppur', placeType: 'City', lat: 11.1085, lng: 77.3411 },
+  { id: 'ct-erode', name: 'Erode', placeType: 'City', lat: 11.341, lng: 77.7172 },
+  { id: 'ct-vellore', name: 'Vellore', placeType: 'City', lat: 12.9165, lng: 79.1325 },
+  { id: 'ct-thoothukudi', name: 'Thoothukudi', placeType: 'City', lat: 8.7642, lng: 78.1348 },
+  { id: 'ct-thanjavur', name: 'Thanjavur', placeType: 'City', lat: 10.787, lng: 79.1378 },
+  { id: 'ct-dindigul', name: 'Dindigul', placeType: 'City', lat: 10.3624, lng: 77.9695 },
+  { id: 'ct-hosur', name: 'Hosur', placeType: 'City', lat: 12.7409, lng: 77.8253 },
+  { id: 'ct-ooty', name: 'Ooty', placeType: 'City', lat: 11.4102, lng: 76.695 },
+  { id: 'ct-nagercoil', name: 'Nagercoil', placeType: 'City', lat: 8.1833, lng: 77.4119 },
+  { id: 'ct-blr', name: 'Bengaluru', placeType: 'City', lat: 12.9716, lng: 77.5946 },
+  { id: 'ct-mysuru', name: 'Mysuru', placeType: 'City', lat: 12.2958, lng: 76.6394 },
+  { id: 'ct-kochi', name: 'Kochi', placeType: 'City', lat: 9.9312, lng: 76.2673 },
+  { id: 'ct-tvm', name: 'Thiruvananthapuram', placeType: 'City', lat: 8.5241, lng: 76.9366 },
+  { id: 'ct-kozhikode', name: 'Kozhikode', placeType: 'City', lat: 11.2588, lng: 75.7804 },
+  { id: 'ct-hyd', name: 'Hyderabad', placeType: 'City', lat: 17.385, lng: 78.4867 },
+  { id: 'ct-vizag', name: 'Visakhapatnam', placeType: 'City', lat: 17.6868, lng: 83.2185 },
+  { id: 'ct-vijayawada', name: 'Vijayawada', placeType: 'City', lat: 16.5062, lng: 80.648 },
+  { id: 'ct-mumbai', name: 'Mumbai', placeType: 'City', lat: 19.076, lng: 72.8777 },
+  { id: 'ct-pune', name: 'Pune', placeType: 'City', lat: 18.5204, lng: 73.8567 },
+  { id: 'ct-kolkata', name: 'Kolkata', placeType: 'City', lat: 22.5726, lng: 88.3639 },
+  { id: 'ct-delhi', name: 'New Delhi', placeType: 'City', lat: 28.6139, lng: 77.209 },
+  { id: 'ct-ahmedabad', name: 'Ahmedabad', placeType: 'City', lat: 23.0225, lng: 72.5714 },
+  { id: 'ct-jaipur', name: 'Jaipur', placeType: 'City', lat: 26.9124, lng: 75.7873 },
+
+  // All 38 Tamil Nadu Districts
+  { id: 'dt-ariyalur', name: 'Ariyalur', placeType: 'District', lat: 11.14, lng: 79.0786 },
+  { id: 'dt-chengalpattu', name: 'Chengalpattu', placeType: 'District', lat: 12.6819, lng: 79.9888 },
+  { id: 'dt-chennai', name: 'Chennai', placeType: 'District', lat: 13.0827, lng: 80.2707 },
+  { id: 'dt-coimbatore', name: 'Coimbatore', placeType: 'District', lat: 11.0168, lng: 76.9558 },
+  { id: 'dt-cuddalore', name: 'Cuddalore', placeType: 'District', lat: 11.748, lng: 79.7714 },
+  { id: 'dt-dharmapuri', name: 'Dharmapuri', placeType: 'District', lat: 12.1211, lng: 78.1582 },
+  { id: 'dt-dindigul', name: 'Dindigul', placeType: 'District', lat: 10.3624, lng: 77.9695 },
+  { id: 'dt-erode', name: 'Erode', placeType: 'District', lat: 11.341, lng: 77.7172 },
+  { id: 'dt-kallakurichi', name: 'Kallakurichi', placeType: 'District', lat: 11.7383, lng: 78.9571 },
+  { id: 'dt-kanchipuram', name: 'Kanchipuram', placeType: 'District', lat: 12.8342, lng: 79.7036 },
+  { id: 'dt-kanniyakumari', name: 'Kanniyakumari', placeType: 'District', lat: 8.0883, lng: 77.5385 },
+  { id: 'dt-karur', name: 'Karur', placeType: 'District', lat: 10.9601, lng: 78.0766 },
+  { id: 'dt-krishnagiri', name: 'Krishnagiri', placeType: 'District', lat: 12.5186, lng: 78.2137 },
+  { id: 'dt-madurai', name: 'Madurai', placeType: 'District', lat: 9.9252, lng: 78.1198 },
+  { id: 'dt-mayiladuthurai', name: 'Mayiladuthurai', placeType: 'District', lat: 11.1018, lng: 79.6522 },
+  { id: 'dt-nagapattinam', name: 'Nagapattinam', placeType: 'District', lat: 10.7672, lng: 79.8449 },
+  { id: 'dt-namakkal', name: 'Namakkal', placeType: 'District', lat: 11.2189, lng: 78.1674 },
+  { id: 'dt-nilgiris', name: 'Nilgiris', placeType: 'District', lat: 11.4916, lng: 76.7337 },
+  { id: 'dt-perambalur', name: 'Perambalur', placeType: 'District', lat: 11.2342, lng: 78.8807 },
+  { id: 'dt-pudukkottai', name: 'Pudukkottai', placeType: 'District', lat: 10.3833, lng: 78.8001 },
+  { id: 'dt-ramanathapuram', name: 'Ramanathapuram', placeType: 'District', lat: 9.3639, lng: 78.8395 },
+  { id: 'dt-ranipet', name: 'Ranipet', placeType: 'District', lat: 12.927, lng: 79.333 },
+  { id: 'dt-salem', name: 'Salem', placeType: 'District', lat: 11.6643, lng: 78.146 },
+  { id: 'dt-sivaganga', name: 'Sivaganga', placeType: 'District', lat: 9.8433, lng: 78.4809 },
+  { id: 'dt-tenkasi', name: 'Tenkasi', placeType: 'District', lat: 8.9594, lng: 77.3161 },
+  { id: 'dt-thanjavur', name: 'Thanjavur', placeType: 'District', lat: 10.787, lng: 79.1378 },
+  { id: 'dt-theni', name: 'Theni', placeType: 'District', lat: 10.0104, lng: 77.4768 },
+  { id: 'dt-thoothukudi', name: 'Thoothukudi', placeType: 'District', lat: 8.7642, lng: 78.1348 },
+  { id: 'dt-trichy', name: 'Tiruchirappalli', placeType: 'District', lat: 10.7905, lng: 78.7047 },
+  { id: 'dt-tirunelveli', name: 'Tirunelveli', placeType: 'District', lat: 8.7139, lng: 77.7567 },
+  { id: 'dt-tirupattur', name: 'Tirupattur', placeType: 'District', lat: 12.495, lng: 78.5678 },
+  { id: 'dt-tiruppur', name: 'Tiruppur', placeType: 'District', lat: 11.1085, lng: 77.3411 },
+  { id: 'dt-tiruvallur', name: 'Tiruvallur', placeType: 'District', lat: 13.1438, lng: 79.9089 },
+  { id: 'dt-tiruvannamalai', name: 'Tiruvannamalai', placeType: 'District', lat: 12.2253, lng: 79.0747 },
+  { id: 'dt-tiruvarur', name: 'Tiruvarur', placeType: 'District', lat: 10.7727, lng: 79.6368 },
+  { id: 'dt-vellore', name: 'Vellore', placeType: 'District', lat: 12.9165, lng: 79.1325 },
+  { id: 'dt-villupuram', name: 'Viluppuram', placeType: 'District', lat: 11.9401, lng: 79.4861 },
+  { id: 'dt-virudhunagar', name: 'Virudhunagar', placeType: 'District', lat: 9.568, lng: 77.9624 }
+];
+
+const LABEL_PRIORITY = { State: 6, Country: 6, City: 5, District: 4, Town: 3, Locality: 2, Village: 1, Neighborhood: 1 };
+const viewportLabelCache = new Map();
+const VIEWPORT_LABEL_TTL_MS = 15 * 60 * 1000;
+
+function setViewportLabelCache(key, data) {
+  if (viewportLabelCache.has(key)) viewportLabelCache.delete(key);
+  viewportLabelCache.set(key, { ts: Date.now(), data });
+  if (viewportLabelCache.size > 100) {
+    const oldest = viewportLabelCache.keys().next().value;
+    if (oldest !== undefined) viewportLabelCache.delete(oldest);
+  }
+}
+
+function declutterLabels(candidates, south, north, maxCount = 18) {
+  const seenNames = new Set();
+  const sorted = [...candidates].sort(
+    (a, b) => (LABEL_PRIORITY[b.placeType] || 0) - (LABEL_PRIORITY[a.placeType] || 0)
+  );
+  const minDeg = Math.max(0.008, (north - south) * 0.13);
+  const kept = [];
+
+  for (const item of sorted) {
+    const nameKey = String(item.name || '').trim().toLowerCase();
+    if (!nameKey || seenNames.has(nameKey)) continue;
+    const tooClose = kept.some(
+      (k) => Math.hypot(k.lat - item.lat, k.lng - item.lng) < minDeg
+    );
+    if (tooClose) continue;
+    seenNames.add(nameKey);
+    kept.push(item);
+    if (kept.length >= maxCount) break;
+  }
+  return kept;
+}
+
+// Viewport zoom-adaptive clickable settlement labels (State / District / City / Town / Locality / Village)
+router.get('/viewport-labels', async (req, res) => {
+  try {
+    const south = parseFloat(req.query.south);
+    const west = parseFloat(req.query.west);
+    const north = parseFloat(req.query.north);
+    const east = parseFloat(req.query.east);
+    const zoom = parseFloat(req.query.zoom);
+
+    if (
+      !Number.isFinite(south) ||
+      !Number.isFinite(west) ||
+      !Number.isFinite(north) ||
+      !Number.isFinite(east) ||
+      !Number.isFinite(zoom)
+    ) {
+      return res.status(400).json({ error: 'Valid south, west, north, east, and zoom are required.', labels: [] });
+    }
+
+    if (zoom > 15.5) {
+      return res.json({ labels: [] });
+    }
+
+    const latPad = (north - south) * 0.05;
+    const lngPad = (east - west) * 0.05;
+    const s = south - latPad;
+    const w = west - lngPad;
+    const n = north + latPad;
+    const e = east + lngPad;
+
+    const tier = zoom <= 6.5 ? 'state' : zoom <= 9.5 ? 'district' : zoom <= 12.2 ? 'city' : 'local';
+    const cacheKey = `${tier}|${s.toFixed(2)},${w.toFixed(2)},${n.toFixed(2)},${e.toFixed(2)}`;
+    const cached = viewportLabelCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < VIEWPORT_LABEL_TTL_MS) {
+      return res.json({ labels: cached.data });
+    }
+
+    const inBox = (pt) => pt.lat >= s && pt.lat <= n && pt.lng >= w && pt.lng <= e;
+    const mapOsmPlace = (el) => {
+      const tags = el.tags || {};
+      const name = tags['name:en'] || tags.name;
+      if (!name || !Number.isFinite(el.lat) || !Number.isFinite(el.lon)) return null;
+      const p = String(tags.place || '').toLowerCase();
+      const placeType =
+        p === 'state'
+          ? 'State'
+          : p === 'city'
+            ? 'City'
+            : p === 'town'
+              ? 'Town'
+              : p === 'suburb'
+                ? 'Locality'
+                : 'Village';
+      return { id: `lbl-osm-${el.id}`, name: String(name).trim(), placeType, lat: el.lat, lng: el.lon };
+    };
+
+    let candidates = [];
+
+    if (tier === 'state') {
+      candidates = INDIA_CORE_LABELS.filter((l) => l.placeType === 'State' && inBox(l));
+      if (candidates.length < 2) {
+        const ql = `[out:json][timeout:6];node["place"="state"]["name"](${s},${w},${n},${e});out 25;`;
+        const els = await queryOverpass(ql);
+        if (Array.isArray(els)) {
+          candidates = [...candidates, ...els.map(mapOsmPlace).filter(Boolean)];
+        }
+      }
+    } else if (tier === 'district') {
+      candidates = INDIA_CORE_LABELS.filter(
+        (l) => (l.placeType === 'District' || l.placeType === 'City') && inBox(l)
+      );
+      if (candidates.length < 3) {
+        const ql = `[out:json][timeout:6];node["place"="city"]["name"](${s},${w},${n},${e});out 30;`;
+        const els = await queryOverpass(ql);
+        if (Array.isArray(els)) {
+          candidates = [...candidates, ...els.map(mapOsmPlace).filter(Boolean)];
+        }
+      }
+    } else if (tier === 'city') {
+      candidates = INDIA_CORE_LABELS.filter(
+        (l) => (l.placeType === 'City' || l.placeType === 'District') && inBox(l)
+      );
+      const ql = `[out:json][timeout:6];node["place"~"^(city|town)$"]["name"](${s},${w},${n},${e});out 55;`;
+      const els = await queryOverpass(ql);
+      if (Array.isArray(els)) {
+        candidates = [...candidates, ...els.map(mapOsmPlace).filter(Boolean)];
+      }
+    } else {
+      const ql = `[out:json][timeout:6];node["place"~"^(city|town|village|suburb)$"]["name"](${s},${w},${n},${e});out 70;`;
+      const els = await queryOverpass(ql);
+      if (Array.isArray(els)) {
+        candidates = els.map(mapOsmPlace).filter(Boolean);
+      }
+      if (candidates.length === 0) {
+        candidates = INDIA_CORE_LABELS.filter((l) => l.placeType !== 'State' && inBox(l));
+      }
+    }
+
+    const labels = declutterLabels(candidates, s, n, 18);
+    setViewportLabelCache(cacheKey, labels);
+    res.json({ labels });
+  } catch (err) {
+    res.status(500).json({ error: err.message, labels: [] });
+  }
+});
+
+// Inspect any clicked/long-pressed map coordinate or exact settlement label (real OSM + Wikipedia + GeoJSON Boundary)
 router.get('/inspect-point', async (req, res) => {
   try {
     const lat = parseFloat(req.query.lat);
     const lng = parseFloat(req.query.lng);
     const hintName = req.query.name ? String(req.query.name).trim() : '';
+    const requestedPlaceType = req.query.placeType ? String(req.query.placeType).trim() : '';
     const userId = req.query.userId ? String(req.query.userId).trim() : '';
     const rawZoom = req.query.zoom !== undefined ? parseFloat(req.query.zoom) : NaN;
     const hasZoom = Number.isFinite(rawZoom);
@@ -1017,56 +1267,141 @@ router.get('/inspect-point', async (req, res) => {
       }
     };
 
-    let place;
-
-    // TIER 1: Zoomed Out (State / District / City / Town View with Real Boundary Polygon)
-    if (hasZoom && rawZoom <= 11.5) {
-      const tierLevel = rawZoom <= 6.5 ? 'state' : rawZoom <= 9.0 ? 'district' : 'city';
-      const nomZoom = tierLevel === 'state' ? 5 : tierLevel === 'district' ? 8 : 10;
+    const inspectExactSettlement = async (targetName, targetType, snapLat, snapLng) => {
+      const pType = targetType || 'City';
+      const nomZoom =
+        pType === 'State' || pType === 'Country'
+          ? 5
+          : pType === 'District'
+            ? 8
+            : pType === 'City' || pType === 'Town'
+              ? 10
+              : 14;
       const revData = await fetchNominatimReverse(nomZoom, true);
-      const { place: regionPlace, wikiContextHint, osmWikipediaTag } = buildRegionPlace({
-        lat,
-        lng,
-        revData,
-        hintName,
-        nomZoom,
-        preferLocalArea: false,
-        tierLevel
-      });
-      const [wiki] = await Promise.all([
-        fetchWikipediaSummary(regionPlace.name, wikiContextHint, osmWikipediaTag),
-        attachRegionBoundary(regionPlace, revData, revData?.address || {}, lat, lng)
-      ]);
+      const addr = revData?.address || {};
+      const revExtra = revData?.extratags || {};
+      const nameLow = targetName.toLowerCase();
+
+      const subPartsRaw =
+        pType === 'State'
+          ? [addr.country || 'India']
+          : pType === 'District'
+            ? [addr.state, addr.country || 'India']
+            : [addr.state_district, addr.state, addr.country || 'India'];
+      const subParts = [];
+      const seen = new Set([nameLow]);
+      for (const part of subPartsRaw) {
+        if (!part) continue;
+        const low = String(part).trim().toLowerCase();
+        if (!low || seen.has(low)) continue;
+        seen.add(low);
+        subParts.push(String(part).trim());
+      }
+      const subtitle = subParts.length > 0 ? `${pType} in ${subParts.join(', ')}` : pType;
+
+      const revName = String(revData?.name || revData?.namedetails?.['name:en'] || '').trim().toLowerCase();
+      const revMatchesTarget =
+        Boolean(revName) && (revName === nameLow || revName.includes(nameLow) || nameLow.includes(revName));
+
+      const aboutTags = extractRealAboutTags(revMatchesTarget ? revExtra : {});
+      if (addr.state_district && addr.state_district.toLowerCase() !== nameLow && !aboutTags.some((t) => t.key === 'District')) {
+        aboutTags.push({ key: 'District', value: addr.state_district });
+      }
+      if (addr.state && addr.state.toLowerCase() !== nameLow && !aboutTags.some((t) => t.key === 'State')) {
+        aboutTags.push({ key: 'State', value: addr.state });
+      }
+
+      const id =
+        revMatchesTarget && revData?.osm_type && revData?.osm_id
+          ? `osm-${revData.osm_type}-${revData.osm_id}`
+          : `region-${pType.toLowerCase()}-${nameLow.replace(/[^a-z0-9]+/g, '-')}`;
+
+      const regionPlace = {
+        id,
+        name: targetName,
+        category: pType.toLowerCase(),
+        subcategory: pType.toLowerCase(),
+        placeType: pType,
+        subtitle,
+        lat: snapLat,
+        lng: snapLng,
+        address: subParts.length > 0 ? `${targetName}, ${subParts.join(', ')}` : targetName,
+        rating: null,
+        reviewCount: 0,
+        price_level: null,
+        amenities: [],
+        aboutTags,
+        isRegion: true,
+        isDroppedPin: false
+      };
+
+      const ctxParts = [addr.state_district, addr.state, addr.country || 'India'].filter(Boolean);
+      const wikiHint = pType === 'State' ? 'India' : addr.state || addr.country || 'India';
+      const wikiTag = revMatchesTarget ? revExtra.wikipedia || '' : '';
+
+      const boundaryPromise = (async () => {
+        if (revMatchesTarget) {
+          const direct = extractBoundaryPolygonsFromGeoJson(revData?.geojson);
+          if (direct) {
+            regionPlace.boundaryPolygons = direct.polygons;
+            regionPlace.boundaryBounds = direct.bounds;
+            return;
+          }
+        }
+        const fallback = await fetchBoundaryPolygonFallback(targetName, ctxParts, pType, snapLat, snapLng);
+        if (fallback) {
+          regionPlace.boundaryPolygons = fallback.polygons;
+          regionPlace.boundaryBounds = fallback.bounds;
+        }
+      })();
+
+      const [wiki] = await Promise.all([fetchWikipediaSummary(targetName, wikiHint, wikiTag), boundaryPromise]);
       if (wiki) {
         regionPlace.wikiSummary = wiki.extract;
         regionPlace.wikiDescription = wiki.description;
         regionPlace.wikiUrl = wiki.articleUrl;
         regionPlace.heroPhotoUrl = wiki.originalImageUrl || wiki.thumbnailUrl;
       }
-      place = attachRealDbState(regionPlace, userId);
-      return res.json({ place });
+
+      return attachRealDbState(regionPlace, userId);
+    };
+
+    // PATH A: Exact Clicked Map Label or Search Settlement (100% accurate name, type & boundary)
+    if (requestedPlaceType && hintName) {
+      const exactPlace = await inspectExactSettlement(hintName, requestedPlaceType, lat, lng);
+      return res.json({ place: exactPlace });
     }
 
-    // TIER 2: Medium Zoom (Oor / Village / Town / Suburb / Locality View + Notable Landmarks + Boundary Polygon)
-    if (hasZoom && rawZoom > 11.5 && rawZoom < 15) {
-      const notableQl = `[out:json][timeout:5];(nwr["tourism"]["name"](around:90,${lat},${lng});nwr["historic"]["name"](around:90,${lat},${lng});nwr["railway"="station"]["name"](around:90,${lat},${lng});nwr["amenity"~"^(hospital|university|college|bus_station|place_of_worship|marketplace)$"]["name"](around:90,${lat},${lng}););out center 4;`;
-      const [osmElements, revData] = await Promise.all([
-        queryOverpass(notableQl),
-        fetchNominatimReverse(14, true)
+    let place;
+
+    // PATH B1: Raw Map Tap when Zoomed Out / Medium Zoom — Proximity Hit-Testing (never blindly guess a region on empty ground)
+    if (hasZoom && rawZoom < 15) {
+      const radiusM = rawZoom <= 9 ? 14000 : rawZoom <= 12 ? 3500 : 750;
+      const settlementQl = `[out:json][timeout:5];node["place"~"^(city|town|village|suburb)$"]["name"](around:${radiusM},${lat},${lng});out 6;`;
+      const notableQl =
+        rawZoom >= 12
+          ? `[out:json][timeout:5];(nwr["tourism"]["name"](around:90,${lat},${lng});nwr["historic"]["name"](around:90,${lat},${lng});nwr["railway"="station"]["name"](around:90,${lat},${lng});nwr["amenity"~"^(hospital|university|college|bus_station|place_of_worship|marketplace)$"]["name"](around:90,${lat},${lng}););out center 4;`
+          : null;
+
+      const [notableEls, settlementEls, revData] = await Promise.all([
+        notableQl ? queryOverpass(notableQl) : Promise.resolve(null),
+        queryOverpass(settlementQl),
+        fetchNominatimReverse(18, false)
       ]);
 
+      // Check notable landmark first if medium zoom
       let closestPoi = null;
-      let closestTags = null;
-      let closestDist = Infinity;
-      if (Array.isArray(osmElements)) {
-        for (const el of osmElements) {
+      let closestPoiTags = null;
+      let closestPoiDist = Infinity;
+      if (Array.isArray(notableEls)) {
+        for (const el of notableEls) {
           const mapped = mapOsmTagsToPlace(el, lat, lng, 'place');
           if (!mapped) continue;
           const d = getDistanceKm(lat, lng, mapped.lat, mapped.lng);
-          if (d < closestDist) {
-            closestDist = d;
+          if (d < closestPoiDist) {
+            closestPoiDist = d;
             closestPoi = mapped;
-            closestTags = el.tags || {};
+            closestPoiTags = el.tags || {};
           }
         }
       }
@@ -1082,9 +1417,9 @@ router.get('/inspect-point', async (req, res) => {
           isDroppedPin: false,
           isRegion: false
         };
-        if (closestTags?.wikipedia || closestTags?.tourism || closestTags?.historic) {
+        if (closestPoiTags?.wikipedia || closestPoiTags?.tourism || closestPoiTags?.historic) {
           const contextHint = revData?.address?.city || revData?.address?.state || '';
-          const wiki = await fetchWikipediaSummary(place.name, contextHint, closestTags?.wikipedia || '');
+          const wiki = await fetchWikipediaSummary(place.name, contextHint, closestPoiTags?.wikipedia || '');
           if (wiki) {
             place.wikiSummary = wiki.extract;
             place.wikiDescription = wiki.description;
@@ -1092,34 +1427,76 @@ router.get('/inspect-point', async (req, res) => {
             place.heroPhotoUrl = wiki.originalImageUrl || wiki.thumbnailUrl;
           }
         }
-      } else {
-        const { place: areaPlace, wikiContextHint, osmWikipediaTag } = buildRegionPlace({
-          lat,
-          lng,
-          revData,
-          hintName,
-          nomZoom: 14,
-          preferLocalArea: true,
-          tierLevel: 'local'
-        });
-        const [wiki] = await Promise.all([
-          fetchWikipediaSummary(areaPlace.name, wikiContextHint, osmWikipediaTag),
-          attachRegionBoundary(areaPlace, revData, revData?.address || {}, lat, lng)
-        ]);
-        if (wiki) {
-          areaPlace.wikiSummary = wiki.extract;
-          areaPlace.wikiDescription = wiki.description;
-          areaPlace.wikiUrl = wiki.articleUrl;
-          areaPlace.heroPhotoUrl = wiki.originalImageUrl || wiki.thumbnailUrl;
-        }
-        place = areaPlace;
+        place = attachRealDbState(place, userId);
+        return res.json({ place });
       }
 
-      place = attachRealDbState(place, userId);
+      // Check if user tapped close to an actual named settlement node
+      let nearestSettlement = null;
+      let nearestSettlementDistKm = Infinity;
+      if (Array.isArray(settlementEls)) {
+        for (const el of settlementEls) {
+          const tags = el.tags || {};
+          const sName = tags['name:en'] || tags.name;
+          if (!sName || !Number.isFinite(el.lat) || !Number.isFinite(el.lon)) continue;
+          const d = getDistanceKm(lat, lng, el.lat, el.lon);
+          if (d < nearestSettlementDistKm) {
+            nearestSettlementDistKm = d;
+            const p = String(tags.place || '').toLowerCase();
+            nearestSettlement = {
+              name: String(sName).trim(),
+              placeType: p === 'city' ? 'City' : p === 'town' ? 'Town' : p === 'suburb' ? 'Locality' : 'Village',
+              lat: el.lat,
+              lng: el.lon
+            };
+          }
+        }
+      }
+
+      if (nearestSettlement && nearestSettlementDistKm <= radiusM / 1000) {
+        const hitPlace = await inspectExactSettlement(
+          nearestSettlement.name,
+          nearestSettlement.placeType,
+          nearestSettlement.lat,
+          nearestSettlement.lng
+        );
+        return res.json({ place: hitPlace });
+      }
+
+      // Otherwise user tapped empty ground/road -> honest Dropped Pin (no fake region takeover)
+      const revExtra = revData?.extratags || {};
+      const revShortName =
+        revData?.address?.road ||
+        revData?.address?.neighbourhood ||
+        revData?.address?.suburb ||
+        revData?.address?.village ||
+        revData?.address?.town ||
+        revData?.address?.city ||
+        hintName ||
+        `Dropped Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      place = attachRealDbState(
+        {
+          id: `pin-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+          name: hintName || revShortName,
+          category: 'place',
+          subcategory: 'dropped_pin',
+          lat,
+          lng,
+          address: revData?.display_name || '',
+          rating: null,
+          reviewCount: 0,
+          price_level: null,
+          amenities: [],
+          aboutTags: extractRealAboutTags(revExtra),
+          isDroppedPin: true,
+          isRegion: false
+        },
+        userId
+      );
       return res.json({ place });
     }
 
-    // TIER 3: Close-up Zoom (Street / Building / Exact POI View) or No Zoom Passed
+    // PATH B2: Close-up Zoom (Street / Building / Exact POI View) or No Zoom Passed
     const ql = `[out:json][timeout:6];nwr["name"](around:65,${lat},${lng});out center 5;`;
     const [osmElements, revData] = await Promise.all([queryOverpass(ql), fetchNominatimReverse(18, true)]);
 

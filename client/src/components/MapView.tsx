@@ -289,20 +289,76 @@ function CachedMapTileLayer({ mapLayer }: { mapLayer: 'standard' | 'satellite' }
   return null;
 }
 
-/** Tracks viewport center cleanly and detects manual drag/zoom so GPS never hijacks user view. */
+const createSettlementLabelIcon = (
+  name: string,
+  placeType: string,
+  mapLayer: 'standard' | 'satellite'
+) => {
+  const safeName = name.replace(/[<>&"']/g, '').slice(0, 26);
+  const dotColor =
+    placeType === 'State'
+      ? '#a855f7'
+      : placeType === 'District'
+        ? '#f59e0b'
+        : placeType === 'City'
+          ? '#6366f1'
+          : '#10b981';
+
+  const isSat = mapLayer === 'satellite';
+  const stylePill = isSat
+    ? `background: rgba(15,23,42,0.62); border: 1px solid rgba(255,255,255,0.32); color: #ffffff; text-shadow: 0 1px 3px rgba(0,0,0,0.95); box-shadow: 0 2px 8px rgba(0,0,0,0.45);`
+    : `background: rgba(255,255,255,0.95); border: 1px solid rgba(15,23,42,0.2); color: #0f172a; box-shadow: 0 2px 6px rgba(0,0,0,0.18);`;
+  const fontSize =
+    placeType === 'State' ? '12px' : placeType === 'City' || placeType === 'District' ? '11px' : '10.5px';
+
+  return L.divIcon({
+    className: 'settlement-label-marker',
+    html: `
+      <div style="transform: translate(-50%, -50%); width: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: ${fontSize}; font-weight: 800; letter-spacing: 0.01em; white-space: nowrap; cursor: pointer; pointer-events: auto; ${stylePill}">
+        <span style="width: 6px; height: 6px; border-radius: 999px; background: ${dotColor}; flex-shrink: 0;"></span>
+        <span>${safeName}</span>
+      </div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0]
+  });
+};
+
+/** Tracks viewport center & bbox cleanly and detects manual drag/zoom so GPS never hijacks user view. */
 function ViewportObserver({
   onCenterChange,
   onUserDrag,
   onUserInteract
 }: {
-  onCenterChange: (center: { lat: number; lng: number; zoom: number }) => void;
+  onCenterChange: (center: {
+    lat: number;
+    lng: number;
+    zoom: number;
+    south: number;
+    west: number;
+    north: number;
+    east: number;
+  }) => void;
   onUserDrag?: () => void;
   onUserInteract?: () => void;
 }) {
+  const emitBounds = (m: L.Map) => {
+    const c = m.getCenter();
+    const b = m.getBounds();
+    onCenterChange({
+      lat: c.lat,
+      lng: c.lng,
+      zoom: m.getZoom(),
+      south: b.getSouth(),
+      west: b.getWest(),
+      north: b.getNorth(),
+      east: b.getEast()
+    });
+  };
+
   const map = useMapEvents({
     moveend() {
-      const c = map.getCenter();
-      onCenterChange({ lat: c.lat, lng: c.lng, zoom: map.getZoom() });
+      emitBounds(map);
     },
     dragstart() {
       onUserInteract?.();
@@ -312,6 +368,12 @@ function ViewportObserver({
       onUserInteract?.();
     }
   });
+
+  useEffect(() => {
+    const t = setTimeout(() => emitBounds(map), 180);
+    return () => clearTimeout(t);
+  }, [map]);
+
   return null;
 }
 
@@ -655,15 +717,25 @@ export const MapView: React.FC<MapViewProps> = ({
     );
   };
 
-  const handleInspectPoint = async (lat: number, lng: number, hintName?: string, zoomLevel?: number) => {
+  const handleInspectPoint = async (
+    lat: number,
+    lng: number,
+    hintName?: string,
+    zoomLevel?: number,
+    exactPlaceType?: string
+  ) => {
     const reqId = ++inspectReqIdRef.current;
     const fallbackId = `pin-${lat.toFixed(4)}-${lng.toFixed(4)}`;
-    const isRegionZoom = zoomLevel != null && zoomLevel < 15;
-    setDroppedPin({ lat, lng });
+    const isRegionTarget = Boolean(exactPlaceType);
+    if (isRegionTarget) {
+      setDroppedPin(null);
+    } else {
+      setDroppedPin({ lat, lng });
+    }
     setSelectedPlaceDetail({
       id: fallbackId,
-      name: hintName || (isRegionZoom ? 'Loading area details...' : 'Inspecting location...'),
-      category: 'place',
+      name: hintName || (isRegionTarget ? 'Loading area details...' : 'Inspecting location...'),
+      category: exactPlaceType ? exactPlaceType.toLowerCase() : 'place',
       lat,
       lng,
       address: '',
@@ -671,8 +743,9 @@ export const MapView: React.FC<MapViewProps> = ({
       price_level: null,
       amenities: [],
       isLoading: true,
-      isDroppedPin: !isRegionZoom,
-      isRegion: isRegionZoom
+      isDroppedPin: !isRegionTarget,
+      isRegion: isRegionTarget,
+      placeType: exactPlaceType
     });
 
     try {
@@ -682,9 +755,10 @@ export const MapView: React.FC<MapViewProps> = ({
           lng,
           name: hintName || undefined,
           zoom: zoomLevel != null ? Math.round(zoomLevel * 10) / 10 : undefined,
+          placeType: exactPlaceType || undefined,
           userId: currentUser?.id || undefined
         },
-        timeout: 9000
+        timeout: 9500
       });
       if (reqId !== inspectReqIdRef.current) return;
       if (res.data?.place) {
@@ -703,14 +777,22 @@ export const MapView: React.FC<MapViewProps> = ({
     } catch {}
 
     // Offline / cold-start fallback using real Nominatim reverse geocode (zero fake ratings/hours)
-    const nomZoom = zoomLevel != null ? (zoomLevel <= 11.5 ? 10 : zoomLevel < 15 ? 14 : 18) : undefined;
+    const nomZoom = exactPlaceType
+      ? exactPlaceType === 'State'
+        ? 5
+        : exactPlaceType === 'District'
+          ? 8
+          : exactPlaceType === 'City' || exactPlaceType === 'Town'
+            ? 10
+            : 14
+      : 18;
     const revAddr = await reverseGeocode(lat, lng, nomZoom);
     if (reqId !== inspectReqIdRef.current) return;
     const existingPin = userPins.find((p) => p.placeId === fallbackId);
     setSelectedPlaceDetail({
       id: fallbackId,
       name: hintName || revAddr.split(',')[0] || `Dropped Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-      category: 'place',
+      category: exactPlaceType ? exactPlaceType.toLowerCase() : 'place',
       lat,
       lng,
       address: revAddr,
@@ -720,16 +802,28 @@ export const MapView: React.FC<MapViewProps> = ({
       amenities: [],
       aboutTags: [],
       isLoading: false,
-      isDroppedPin: !isRegionZoom,
-      isRegion: isRegionZoom,
-      placeType: isRegionZoom ? (zoomLevel! <= 11.5 ? 'City' : 'Area') : undefined,
+      isDroppedPin: !isRegionTarget,
+      isRegion: isRegionTarget,
+      placeType: exactPlaceType,
       isSaved: existingPin?.isSaved || false,
       customLabel: existingPin?.customLabel || ''
     });
   };
 
-  // Viewport tracking for 3D buildings / Nearby / Offline downloads
-  const [viewportCenter, setViewportCenter] = useState<{ lat: number; lng: number; zoom: number } | null>(null);
+  // Viewport tracking for zoom-adaptive clickable settlement labels / 3D buildings / Nearby / Offline downloads
+  const [viewportCenter, setViewportCenter] = useState<{
+    lat: number;
+    lng: number;
+    zoom: number;
+    south: number;
+    west: number;
+    north: number;
+    east: number;
+  } | null>(null);
+  const [viewportLabels, setViewportLabels] = useState<
+    { id: string; name: string; placeType: string; lat: number; lng: number }[]
+  >([]);
+  const labelsReqIdRef = useRef(0);
 
   // Real Geocoding Search States
   const [isSearching, setIsSearching] = useState(false);
@@ -812,6 +906,50 @@ export const MapView: React.FC<MapViewProps> = ({
   const [routeStops, setRouteStops] = useState<RoutePoint[]>([]);
   const [modeEtas, setModeEtas] = useState<Partial<Record<MapTravelMode, number>>>({});
   const [routeDestination, setRouteDestination] = useState<{ lat: number; lng: number; name: string } | null>(null);
+
+  useEffect(() => {
+    if (!isVisible || isDirectionsMode || isNavigating || !viewportCenter) {
+      return;
+    }
+    if (viewportCenter.zoom > 15.5) {
+      setViewportLabels([]);
+      return;
+    }
+
+    const reqId = ++labelsReqIdRef.current;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.get('/places/viewport-labels', {
+          params: {
+            south: viewportCenter.south,
+            west: viewportCenter.west,
+            north: viewportCenter.north,
+            east: viewportCenter.east,
+            zoom: Math.round(viewportCenter.zoom * 10) / 10
+          },
+          timeout: 6500
+        });
+        if (reqId !== labelsReqIdRef.current) return;
+        if (Array.isArray(res.data?.labels)) {
+          setViewportLabels(res.data.labels);
+        }
+      } catch {
+        // Keep last valid labels if request times out transiently
+      }
+    }, 320);
+
+    return () => clearTimeout(timer);
+  }, [
+    isVisible,
+    isDirectionsMode,
+    isNavigating,
+    viewportCenter?.south,
+    viewportCenter?.west,
+    viewportCenter?.north,
+    viewportCenter?.east,
+    viewportCenter?.zoom
+  ]);
+
   const activeDestination = routeDestination || destination;
   const activeDestinationName = activeDestination?.name;
   const effectiveOrigin: RoutePoint | null =
@@ -1630,16 +1768,30 @@ export const MapView: React.FC<MapViewProps> = ({
     onSelectPlaceToNavigate?.(loc);
     setSearchResults([]);
     const cat = (item.category || '').toLowerCase();
-    const searchZoom = ['state', 'country'].includes(cat)
-      ? 6
+    const exactType = ['state', 'country'].includes(cat)
+      ? 'State'
       : ['district', 'county', 'state_district'].includes(cat)
-        ? 8
-        : ['city', 'town', 'municipality', 'administrative'].includes(cat)
-          ? 10
-          : ['village', 'hamlet', 'suburb', 'locality', 'neighbourhood'].includes(cat)
-            ? 13
-            : undefined;
-    handleInspectPoint(loc.lat, loc.lng, item.display_name.split(',')[0], searchZoom);
+        ? 'District'
+        : ['city', 'municipality', 'administrative'].includes(cat)
+          ? 'City'
+          : cat === 'town'
+            ? 'Town'
+            : ['village', 'hamlet'].includes(cat)
+              ? 'Village'
+              : ['suburb', 'locality', 'neighbourhood'].includes(cat)
+                ? 'Locality'
+                : undefined;
+    const searchZoom =
+      exactType === 'State'
+        ? 6
+        : exactType === 'District'
+          ? 8
+          : exactType === 'City' || exactType === 'Town'
+            ? 10
+            : exactType === 'Village' || exactType === 'Locality'
+              ? 13
+              : undefined;
+    handleInspectPoint(loc.lat, loc.lng, item.display_name.split(',')[0], searchZoom, exactType);
   };
 
   const currentNavStep = activeRoute?.steps?.[currentStepIdx] || activeRoute?.steps?.[0];
@@ -2389,6 +2541,24 @@ export const MapView: React.FC<MapViewProps> = ({
                 ))}
               </>
             )}
+
+          {/* Zoom-Adaptive Clickable Settlement Labels (Oor / Town / City / District / State) */}
+          {!isDirectionsMode &&
+            !isNavigating &&
+            viewportLabels.map((lbl) => (
+              <Marker
+                key={lbl.id}
+                position={[lbl.lat, lbl.lng]}
+                icon={createSettlementLabelIcon(lbl.name, lbl.placeType, mapLayer)}
+                zIndexOffset={lbl.placeType === 'State' ? 300 : lbl.placeType === 'City' ? 250 : 200}
+                eventHandlers={{
+                  click: (e) => {
+                    L.DomEvent.stopPropagation(e);
+                    handleInspectPoint(lbl.lat, lbl.lng, lbl.name, viewportCenter?.zoom, lbl.placeType);
+                  }
+                }}
+              />
+            ))}
 
           {/* Dropped Inspection Pin */}
           {droppedPin && (
