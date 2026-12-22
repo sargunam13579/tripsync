@@ -641,25 +641,33 @@ const createSettlementLabelIcon = (
 ) => {
   const safeName = name.replace(/[<>&"']/g, '').slice(0, 26);
   const dotColor =
-    placeType === 'State'
-      ? '#a855f7'
-      : placeType === 'District'
-        ? '#f59e0b'
-        : placeType === 'City'
-          ? '#6366f1'
-          : '#10b981';
+    placeType === 'Country'
+      ? '#f43f5e'
+      : placeType === 'State'
+        ? '#a855f7'
+        : placeType === 'District'
+          ? '#f59e0b'
+          : placeType === 'City'
+            ? '#6366f1'
+            : '#10b981';
 
   const isDarkBasemap = mapLayer === 'satellite';
   const stylePill = isDarkBasemap
     ? `background: rgba(15,23,42,0.62); border: 1px solid rgba(255,255,255,0.32); color: #ffffff; text-shadow: 0 1px 3px rgba(0,0,0,0.95); box-shadow: 0 2px 8px rgba(0,0,0,0.45);`
     : `background: rgba(255,255,255,0.95); border: 1px solid rgba(15,23,42,0.2); color: #0f172a; box-shadow: 0 2px 6px rgba(0,0,0,0.18);`;
   const fontSize =
-    placeType === 'State' ? '12px' : placeType === 'City' || placeType === 'District' ? '11px' : '10.5px';
+    placeType === 'Country'
+      ? '12.5px'
+      : placeType === 'State'
+        ? '12px'
+        : placeType === 'City' || placeType === 'District'
+          ? '11px'
+          : '10.5px';
 
   return L.divIcon({
     className: 'settlement-label-marker',
     html: `
-      <div style="transform: translate(-50%, -50%) rotate(var(--map-counter-rot, 0deg)); width: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: ${fontSize}; font-weight: 800; letter-spacing: 0.01em; white-space: nowrap; cursor: pointer; pointer-events: auto; ${stylePill}">
+      <div style="transform: translate(-50%, -50%) rotate(var(--map-counter-rot, 0deg)) scale(var(--map-counter-scale, 1)); transition: var(--map-counter-trans, none); will-change: transform; width: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: ${fontSize}; font-weight: 800; letter-spacing: 0.01em; white-space: nowrap; cursor: pointer; pointer-events: auto; ${stylePill}">
         <span style="width: 6px; height: 6px; border-radius: 999px; background: ${dotColor}; flex-shrink: 0;"></span>
         <span>${safeName}</span>
       </div>
@@ -2152,29 +2160,34 @@ export const MapView: React.FC<MapViewProps> = ({
     onSelectPlaceToNavigate?.(loc);
     setSearchResults([]);
     const cat = (item.category || '').toLowerCase();
-    const exactType = ['state', 'country'].includes(cat)
-      ? 'State'
-      : ['district', 'county', 'state_district'].includes(cat)
-        ? 'District'
-        : ['city', 'municipality', 'administrative'].includes(cat)
-          ? 'City'
-          : cat === 'town'
-            ? 'Town'
-            : ['village', 'hamlet'].includes(cat)
-              ? 'Village'
-              : ['suburb', 'locality', 'neighbourhood'].includes(cat)
-                ? 'Locality'
-                : undefined;
+    const exactType =
+      cat === 'country'
+        ? 'Country'
+        : cat === 'state'
+          ? 'State'
+          : ['district', 'county', 'state_district'].includes(cat)
+            ? 'District'
+            : ['city', 'municipality', 'administrative'].includes(cat)
+              ? 'City'
+              : cat === 'town'
+                ? 'Town'
+                : ['village', 'hamlet'].includes(cat)
+                  ? 'Village'
+                  : ['suburb', 'locality', 'neighbourhood'].includes(cat)
+                    ? 'Locality'
+                    : undefined;
     const searchZoom =
-      exactType === 'State'
-        ? 6
-        : exactType === 'District'
-          ? 8
-          : exactType === 'City' || exactType === 'Town'
-            ? 10
-            : exactType === 'Village' || exactType === 'Locality'
-              ? 13
-              : undefined;
+      exactType === 'Country'
+        ? 4
+        : exactType === 'State'
+          ? 6
+          : exactType === 'District'
+            ? 8
+            : exactType === 'City' || exactType === 'Town'
+              ? 10
+              : exactType === 'Village' || exactType === 'Locality'
+                ? 13
+                : undefined;
     handleInspectPoint(loc.lat, loc.lng, item.display_name.split(',')[0], searchZoom, exactType);
   };
 
@@ -2613,7 +2626,9 @@ export const MapView: React.FC<MapViewProps> = ({
             bottom: 0,
             left: 0,
             zIndex: 0,
-            '--map-counter-rot': `${-visualAngleDeg}deg`
+            '--map-counter-rot': `${-visualAngleDeg}deg`,
+            '--map-counter-scale': String(rotationScale > 0 ? Number((1 / rotationScale).toFixed(4)) : 1),
+            '--map-counter-trans': isTwistingMap ? 'none' : 'transform 260ms ease-out'
           } as React.CSSProperties
         }
       >
@@ -2639,7 +2654,7 @@ export const MapView: React.FC<MapViewProps> = ({
           zoomSnap={0}
           zoomDelta={0.5}
           bounceAtZoomLimits={false}
-          minZoom={3}
+          minZoom={2}
           maxZoom={20}
           inertia={true}
           zoomControl={false}
@@ -3062,7 +3077,15 @@ export const MapView: React.FC<MapViewProps> = ({
                 key={lbl.id}
                 position={[lbl.lat, lbl.lng]}
                 icon={createSettlementLabelIcon(lbl.name, lbl.placeType, mapLayer)}
-                zIndexOffset={lbl.placeType === 'State' ? 300 : lbl.placeType === 'City' ? 250 : 200}
+                zIndexOffset={
+                  lbl.placeType === 'Country'
+                    ? 350
+                    : lbl.placeType === 'State'
+                      ? 300
+                      : lbl.placeType === 'City'
+                        ? 250
+                        : 200
+                }
                 eventHandlers={{
                   click: (e) => {
                     L.DomEvent.stopPropagation(e);

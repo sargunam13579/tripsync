@@ -773,17 +773,22 @@ async function fetchBoundaryPolygonFallback(regionName, contextParts = [], place
 
   const query = [cleanName, ...uniqueCtx].join(', ');
   const maxDistKm =
-    placeType === 'State' || placeType === 'Country'
-      ? 550
-      : placeType === 'District' || placeType === 'City'
-        ? 85
-        : 25;
+    placeType === 'Country'
+      ? 2800
+      : placeType === 'State'
+        ? 950
+        : placeType === 'District' || placeType === 'City'
+          ? 120
+          : 30;
+  const polyThreshold =
+    placeType === 'Country' ? 0.01 : placeType === 'State' ? 0.003 : 0.0005;
+  const timeoutMs = placeType === 'Country' || placeType === 'State' ? 6000 : 4500;
 
   let result = null;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 4000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&polygon_geojson=1&polygon_threshold=0.0005&limit=4&accept-language=en`;
+    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&polygon_geojson=1&polygon_threshold=${polyThreshold}&limit=4&accept-language=en`;
     const resp = await fetch(url, {
       headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
       signal: ctrl.signal
@@ -983,9 +988,205 @@ function buildRegionPlace({
   };
 }
 
-// Real Indian States/UTs, all 38 Tamil Nadu Districts & major Indian Cities for instant 0ms zoom-adaptive map labels
-const INDIA_CORE_LABELS = [
-  // States & UTs
+// Global Countries, major States/Provinces, World Cities, Indian States/UTs & all 38 Tamil Nadu Districts for instant 0ms zoom-adaptive map labels
+const WORLD_CORE_LABELS = [
+  // Major Countries Worldwide (Zoom <= 4.8)
+  { id: 'co-in', name: 'India', placeType: 'Country', lat: 22.5937, lng: 78.9629 },
+  { id: 'co-cn', name: 'China', placeType: 'Country', lat: 35.8617, lng: 104.1954 },
+  { id: 'co-jp', name: 'Japan', placeType: 'Country', lat: 36.2048, lng: 138.2529 },
+  { id: 'co-kr', name: 'South Korea', placeType: 'Country', lat: 35.9078, lng: 127.7669 },
+  { id: 'co-th', name: 'Thailand', placeType: 'Country', lat: 15.87, lng: 100.9925 },
+  { id: 'co-vn', name: 'Vietnam', placeType: 'Country', lat: 14.0583, lng: 108.2772 },
+  { id: 'co-id', name: 'Indonesia', placeType: 'Country', lat: -0.7893, lng: 113.9213 },
+  { id: 'co-my', name: 'Malaysia', placeType: 'Country', lat: 4.2105, lng: 101.9758 },
+  { id: 'co-sg', name: 'Singapore', placeType: 'Country', lat: 1.3521, lng: 103.8198 },
+  { id: 'co-ph', name: 'Philippines', placeType: 'Country', lat: 12.8797, lng: 121.774 },
+  { id: 'co-lk', name: 'Sri Lanka', placeType: 'Country', lat: 7.8731, lng: 80.7718 },
+  { id: 'co-np', name: 'Nepal', placeType: 'Country', lat: 28.3949, lng: 84.124 },
+  { id: 'co-bd', name: 'Bangladesh', placeType: 'Country', lat: 23.685, lng: 90.3563 },
+  { id: 'co-pk', name: 'Pakistan', placeType: 'Country', lat: 30.3753, lng: 69.3451 },
+  { id: 'co-mm', name: 'Myanmar', placeType: 'Country', lat: 21.9162, lng: 95.956 },
+  { id: 'co-kh', name: 'Cambodia', placeType: 'Country', lat: 12.5657, lng: 104.991 },
+  { id: 'co-kz', name: 'Kazakhstan', placeType: 'Country', lat: 48.0196, lng: 66.9237 },
+  { id: 'co-mn', name: 'Mongolia', placeType: 'Country', lat: 46.8625, lng: 103.8467 },
+  { id: 'co-tw', name: 'Taiwan', placeType: 'Country', lat: 23.6978, lng: 120.9605 },
+  { id: 'co-af', name: 'Afghanistan', placeType: 'Country', lat: 33.9391, lng: 67.71 },
+  { id: 'co-uz', name: 'Uzbekistan', placeType: 'Country', lat: 41.3775, lng: 64.5853 },
+  { id: 'co-ae', name: 'United Arab Emirates', placeType: 'Country', lat: 23.4241, lng: 53.8478 },
+  { id: 'co-sa', name: 'Saudi Arabia', placeType: 'Country', lat: 23.8859, lng: 45.0792 },
+  { id: 'co-qa', name: 'Qatar', placeType: 'Country', lat: 25.3548, lng: 51.1839 },
+  { id: 'co-om', name: 'Oman', placeType: 'Country', lat: 21.4735, lng: 55.9754 },
+  { id: 'co-tr', name: 'Turkey', placeType: 'Country', lat: 38.9637, lng: 35.2433 },
+  { id: 'co-il', name: 'Israel', placeType: 'Country', lat: 31.0461, lng: 34.8516 },
+  { id: 'co-jo', name: 'Jordan', placeType: 'Country', lat: 30.5852, lng: 36.2384 },
+  { id: 'co-ir', name: 'Iran', placeType: 'Country', lat: 32.4279, lng: 53.688 },
+  { id: 'co-iq', name: 'Iraq', placeType: 'Country', lat: 33.2232, lng: 43.6793 },
+  { id: 'co-gb', name: 'United Kingdom', placeType: 'Country', lat: 55.3781, lng: -3.436 },
+  { id: 'co-fr', name: 'France', placeType: 'Country', lat: 46.2276, lng: 2.2137 },
+  { id: 'co-de', name: 'Germany', placeType: 'Country', lat: 51.1657, lng: 10.4515 },
+  { id: 'co-it', name: 'Italy', placeType: 'Country', lat: 41.8719, lng: 12.5674 },
+  { id: 'co-es', name: 'Spain', placeType: 'Country', lat: 40.4637, lng: -3.7492 },
+  { id: 'co-pt', name: 'Portugal', placeType: 'Country', lat: 39.3999, lng: -8.2245 },
+  { id: 'co-nl', name: 'Netherlands', placeType: 'Country', lat: 52.1326, lng: 5.2913 },
+  { id: 'co-be', name: 'Belgium', placeType: 'Country', lat: 50.5039, lng: 4.4699 },
+  { id: 'co-ch', name: 'Switzerland', placeType: 'Country', lat: 46.8182, lng: 8.2275 },
+  { id: 'co-at', name: 'Austria', placeType: 'Country', lat: 47.5162, lng: 14.5501 },
+  { id: 'co-pl', name: 'Poland', placeType: 'Country', lat: 51.9194, lng: 19.1451 },
+  { id: 'co-se', name: 'Sweden', placeType: 'Country', lat: 60.1282, lng: 18.6435 },
+  { id: 'co-no', name: 'Norway', placeType: 'Country', lat: 60.472, lng: 8.4689 },
+  { id: 'co-fi', name: 'Finland', placeType: 'Country', lat: 61.9241, lng: 25.7482 },
+  { id: 'co-dk', name: 'Denmark', placeType: 'Country', lat: 56.2639, lng: 9.5018 },
+  { id: 'co-ie', name: 'Ireland', placeType: 'Country', lat: 53.1424, lng: -7.6921 },
+  { id: 'co-gr', name: 'Greece', placeType: 'Country', lat: 39.0742, lng: 21.8243 },
+  { id: 'co-cz', name: 'Czech Republic', placeType: 'Country', lat: 49.8175, lng: 15.473 },
+  { id: 'co-hu', name: 'Hungary', placeType: 'Country', lat: 47.1625, lng: 19.5033 },
+  { id: 'co-ro', name: 'Romania', placeType: 'Country', lat: 45.9432, lng: 24.9668 },
+  { id: 'co-ua', name: 'Ukraine', placeType: 'Country', lat: 48.3794, lng: 31.1656 },
+  { id: 'co-ru', name: 'Russia', placeType: 'Country', lat: 61.524, lng: 105.3188 },
+  { id: 'co-is', name: 'Iceland', placeType: 'Country', lat: 64.9631, lng: -19.0208 },
+  { id: 'co-us', name: 'United States', placeType: 'Country', lat: 39.8283, lng: -98.5795 },
+  { id: 'co-ca', name: 'Canada', placeType: 'Country', lat: 56.1304, lng: -106.3468 },
+  { id: 'co-mx', name: 'Mexico', placeType: 'Country', lat: 23.6345, lng: -102.5528 },
+  { id: 'co-br', name: 'Brazil', placeType: 'Country', lat: -14.235, lng: -51.9253 },
+  { id: 'co-ar', name: 'Argentina', placeType: 'Country', lat: -38.4161, lng: -63.6167 },
+  { id: 'co-cl', name: 'Chile', placeType: 'Country', lat: -35.6751, lng: -71.543 },
+  { id: 'co-co', name: 'Colombia', placeType: 'Country', lat: 4.5709, lng: -74.2973 },
+  { id: 'co-pe', name: 'Peru', placeType: 'Country', lat: -9.19, lng: -75.0152 },
+  { id: 'co-ve', name: 'Venezuela', placeType: 'Country', lat: 6.4238, lng: -66.5897 },
+  { id: 'co-ec', name: 'Ecuador', placeType: 'Country', lat: -1.8312, lng: -78.1834 },
+  { id: 'co-bo', name: 'Bolivia', placeType: 'Country', lat: -16.2902, lng: -63.5887 },
+  { id: 'co-eg', name: 'Egypt', placeType: 'Country', lat: 26.8206, lng: 30.8025 },
+  { id: 'co-za', name: 'South Africa', placeType: 'Country', lat: -30.5595, lng: 22.9375 },
+  { id: 'co-ng', name: 'Nigeria', placeType: 'Country', lat: 9.082, lng: 8.6753 },
+  { id: 'co-ke', name: 'Kenya', placeType: 'Country', lat: -0.0236, lng: 37.9062 },
+  { id: 'co-ma', name: 'Morocco', placeType: 'Country', lat: 31.7917, lng: -7.0926 },
+  { id: 'co-dz', name: 'Algeria', placeType: 'Country', lat: 28.0339, lng: 1.6596 },
+  { id: 'co-et', name: 'Ethiopia', placeType: 'Country', lat: 9.145, lng: 40.4897 },
+  { id: 'co-tz', name: 'Tanzania', placeType: 'Country', lat: -6.369, lng: 34.8888 },
+  { id: 'co-gh', name: 'Ghana', placeType: 'Country', lat: 7.9465, lng: -1.0232 },
+  { id: 'co-cd', name: 'Democratic Republic of the Congo', placeType: 'Country', lat: -4.0383, lng: 21.7587 },
+  { id: 'co-au', name: 'Australia', placeType: 'Country', lat: -25.2744, lng: 133.7751 },
+  { id: 'co-nz', name: 'New Zealand', placeType: 'Country', lat: -40.9006, lng: 174.886 },
+
+  // Major Global States / Provinces / Regions
+  { id: 'wst-ca', name: 'California', placeType: 'State', lat: 36.7783, lng: -119.4179 },
+  { id: 'wst-tx', name: 'Texas', placeType: 'State', lat: 31.9686, lng: -99.9018 },
+  { id: 'wst-ny', name: 'New York', placeType: 'State', lat: 43.2994, lng: -74.2179 },
+  { id: 'wst-fl', name: 'Florida', placeType: 'State', lat: 27.6648, lng: -81.5158 },
+  { id: 'wst-il', name: 'Illinois', placeType: 'State', lat: 40.6331, lng: -89.3985 },
+  { id: 'wst-wa', name: 'Washington', placeType: 'State', lat: 47.7511, lng: -120.7401 },
+  { id: 'wst-ak', name: 'Alaska', placeType: 'State', lat: 64.2008, lng: -149.4937 },
+  { id: 'wst-co', name: 'Colorado', placeType: 'State', lat: 39.5501, lng: -105.7821 },
+  { id: 'wst-az', name: 'Arizona', placeType: 'State', lat: 34.0489, lng: -111.0937 },
+  { id: 'wst-on', name: 'Ontario', placeType: 'State', lat: 51.2538, lng: -85.3232 },
+  { id: 'wst-qc', name: 'Quebec', placeType: 'State', lat: 52.9399, lng: -73.5491 },
+  { id: 'wst-bc', name: 'British Columbia', placeType: 'State', lat: 53.7267, lng: -127.6476 },
+  { id: 'wst-ab', name: 'Alberta', placeType: 'State', lat: 53.9333, lng: -116.5765 },
+  { id: 'wst-nsw', name: 'New South Wales', placeType: 'State', lat: -31.2532, lng: 146.9211 },
+  { id: 'wst-vic', name: 'Victoria', placeType: 'State', lat: -36.5986, lng: 144.678 },
+  { id: 'wst-qld', name: 'Queensland', placeType: 'State', lat: -20.9176, lng: 142.7028 },
+  { id: 'wst-wau', name: 'Western Australia', placeType: 'State', lat: -27.6728, lng: 121.6283 },
+  { id: 'wst-sau', name: 'South Australia', placeType: 'State', lat: -30.0002, lng: 136.2092 },
+  { id: 'wst-sct', name: 'Scotland', placeType: 'State', lat: 56.4907, lng: -4.2026 },
+  { id: 'wst-wls', name: 'Wales', placeType: 'State', lat: 52.1307, lng: -3.7837 },
+  { id: 'wst-eng', name: 'England', placeType: 'State', lat: 52.3555, lng: -1.1743 },
+  { id: 'wst-by', name: 'Bavaria', placeType: 'State', lat: 48.7904, lng: 11.4979 },
+  { id: 'wst-nrw', name: 'North Rhine-Westphalia', placeType: 'State', lat: 51.4332, lng: 7.6616 },
+  { id: 'wst-idf', name: 'Île-de-France', placeType: 'State', lat: 48.8499, lng: 2.637 },
+  { id: 'wst-cat', name: 'Catalonia', placeType: 'State', lat: 41.5912, lng: 1.5209 },
+  { id: 'wst-and', name: 'Andalusia', placeType: 'State', lat: 37.5443, lng: -4.7278 },
+  { id: 'wst-lom', name: 'Lombardy', placeType: 'State', lat: 45.4791, lng: 9.8452 },
+  { id: 'wst-hdk', name: 'Hokkaido', placeType: 'State', lat: 43.2203, lng: 142.8635 },
+  { id: 'wst-gd', name: 'Guangdong', placeType: 'State', lat: 23.379, lng: 113.7633 },
+  { id: 'wst-sc', name: 'Sichuan', placeType: 'State', lat: 30.2638, lng: 102.8055 },
+  { id: 'wst-zj', name: 'Zhejiang', placeType: 'State', lat: 29.1416, lng: 119.7889 },
+  { id: 'wst-sp', name: 'São Paulo', placeType: 'State', lat: -22.2633, lng: -48.7336 },
+  { id: 'wst-rj', name: 'Rio de Janeiro', placeType: 'State', lat: -22.9068, lng: -43.1729 },
+  { id: 'wst-mg', name: 'Minas Gerais', placeType: 'State', lat: -18.5122, lng: -44.555 },
+  { id: 'wst-ba', name: 'Buenos Aires Province', placeType: 'State', lat: -36.6769, lng: -60.5588 },
+
+  // Major Global Cities & Capitals
+  { id: 'wct-london', name: 'London', placeType: 'City', lat: 51.5074, lng: -0.1278 },
+  { id: 'wct-paris', name: 'Paris', placeType: 'City', lat: 48.8566, lng: 2.3522 },
+  { id: 'wct-nyc', name: 'New York', placeType: 'City', lat: 40.7128, lng: -74.006 },
+  { id: 'wct-la', name: 'Los Angeles', placeType: 'City', lat: 34.0522, lng: -118.2437 },
+  { id: 'wct-chicago', name: 'Chicago', placeType: 'City', lat: 41.8781, lng: -87.6298 },
+  { id: 'wct-sf', name: 'San Francisco', placeType: 'City', lat: 37.7749, lng: -122.4194 },
+  { id: 'wct-houston', name: 'Houston', placeType: 'City', lat: 29.7604, lng: -95.3698 },
+  { id: 'wct-miami', name: 'Miami', placeType: 'City', lat: 25.7617, lng: -80.1918 },
+  { id: 'wct-seattle', name: 'Seattle', placeType: 'City', lat: 47.6062, lng: -122.3321 },
+  { id: 'wct-dc', name: 'Washington, D.C.', placeType: 'City', lat: 38.9072, lng: -77.0369 },
+  { id: 'wct-boston', name: 'Boston', placeType: 'City', lat: 42.3601, lng: -71.0589 },
+  { id: 'wct-dallas', name: 'Dallas', placeType: 'City', lat: 32.7767, lng: -96.797 },
+  { id: 'wct-toronto', name: 'Toronto', placeType: 'City', lat: 43.6532, lng: -79.3832 },
+  { id: 'wct-vancouver', name: 'Vancouver', placeType: 'City', lat: 49.2827, lng: -123.1207 },
+  { id: 'wct-montreal', name: 'Montreal', placeType: 'City', lat: 45.5017, lng: -73.5673 },
+  { id: 'wct-mex', name: 'Mexico City', placeType: 'City', lat: 19.4326, lng: -99.1332 },
+  { id: 'wct-sp', name: 'São Paulo', placeType: 'City', lat: -23.5505, lng: -46.6333 },
+  { id: 'wct-rio', name: 'Rio de Janeiro', placeType: 'City', lat: -22.9068, lng: -43.1729 },
+  { id: 'wct-ba', name: 'Buenos Aires', placeType: 'City', lat: -34.6037, lng: -58.3816 },
+  { id: 'wct-santiago', name: 'Santiago', placeType: 'City', lat: -33.4489, lng: -70.6693 },
+  { id: 'wct-lima', name: 'Lima', placeType: 'City', lat: -12.0464, lng: -77.0428 },
+  { id: 'wct-bogota', name: 'Bogotá', placeType: 'City', lat: 4.711, lng: -74.0721 },
+  { id: 'wct-madrid', name: 'Madrid', placeType: 'City', lat: 40.4168, lng: -3.7038 },
+  { id: 'wct-barcelona', name: 'Barcelona', placeType: 'City', lat: 41.3874, lng: 2.1686 },
+  { id: 'wct-rome', name: 'Rome', placeType: 'City', lat: 41.9028, lng: 12.4964 },
+  { id: 'wct-milan', name: 'Milan', placeType: 'City', lat: 45.4642, lng: 9.19 },
+  { id: 'wct-berlin', name: 'Berlin', placeType: 'City', lat: 52.52, lng: 13.405 },
+  { id: 'wct-munich', name: 'Munich', placeType: 'City', lat: 48.1351, lng: 11.582 },
+  { id: 'wct-amsterdam', name: 'Amsterdam', placeType: 'City', lat: 52.3676, lng: 4.9041 },
+  { id: 'wct-brussels', name: 'Brussels', placeType: 'City', lat: 50.8503, lng: 4.3517 },
+  { id: 'wct-zurich', name: 'Zurich', placeType: 'City', lat: 47.3769, lng: 8.5417 },
+  { id: 'wct-vienna', name: 'Vienna', placeType: 'City', lat: 48.2082, lng: 16.3738 },
+  { id: 'wct-prague', name: 'Prague', placeType: 'City', lat: 50.0755, lng: 14.4378 },
+  { id: 'wct-warsaw', name: 'Warsaw', placeType: 'City', lat: 52.2297, lng: 21.0122 },
+  { id: 'wct-stockholm', name: 'Stockholm', placeType: 'City', lat: 59.3293, lng: 18.0686 },
+  { id: 'wct-oslo', name: 'Oslo', placeType: 'City', lat: 59.9139, lng: 10.7522 },
+  { id: 'wct-cph', name: 'Copenhagen', placeType: 'City', lat: 55.6761, lng: 12.5683 },
+  { id: 'wct-helsinki', name: 'Helsinki', placeType: 'City', lat: 60.1699, lng: 24.9384 },
+  { id: 'wct-athens', name: 'Athens', placeType: 'City', lat: 37.9838, lng: 23.7275 },
+  { id: 'wct-lisbon', name: 'Lisbon', placeType: 'City', lat: 38.7223, lng: -9.1393 },
+  { id: 'wct-dublin', name: 'Dublin', placeType: 'City', lat: 53.3498, lng: -6.2603 },
+  { id: 'wct-istanbul', name: 'Istanbul', placeType: 'City', lat: 41.0082, lng: 28.9784 },
+  { id: 'wct-moscow', name: 'Moscow', placeType: 'City', lat: 55.7558, lng: 37.6173 },
+  { id: 'wct-dubai', name: 'Dubai', placeType: 'City', lat: 25.2048, lng: 55.2708 },
+  { id: 'wct-ad', name: 'Abu Dhabi', placeType: 'City', lat: 24.4539, lng: 54.3773 },
+  { id: 'wct-doha', name: 'Doha', placeType: 'City', lat: 25.2854, lng: 51.531 },
+  { id: 'wct-riyadh', name: 'Riyadh', placeType: 'City', lat: 24.7136, lng: 46.6753 },
+  { id: 'wct-cairo', name: 'Cairo', placeType: 'City', lat: 30.0444, lng: 31.2357 },
+  { id: 'wct-casablanca', name: 'Casablanca', placeType: 'City', lat: 33.5731, lng: -7.5898 },
+  { id: 'wct-lagos', name: 'Lagos', placeType: 'City', lat: 6.5244, lng: 3.3792 },
+  { id: 'wct-nairobi', name: 'Nairobi', placeType: 'City', lat: -1.2921, lng: 36.8219 },
+  { id: 'wct-capetown', name: 'Cape Town', placeType: 'City', lat: -33.9249, lng: 18.4241 },
+  { id: 'wct-joburg', name: 'Johannesburg', placeType: 'City', lat: -26.2041, lng: 28.0473 },
+  { id: 'wct-karachi', name: 'Karachi', placeType: 'City', lat: 24.8607, lng: 67.0011 },
+  { id: 'wct-lahore', name: 'Lahore', placeType: 'City', lat: 31.5204, lng: 74.3587 },
+  { id: 'wct-dhaka', name: 'Dhaka', placeType: 'City', lat: 23.8103, lng: 90.4125 },
+  { id: 'wct-colombo', name: 'Colombo', placeType: 'City', lat: 6.9271, lng: 79.8612 },
+  { id: 'wct-kathmandu', name: 'Kathmandu', placeType: 'City', lat: 27.7172, lng: 85.324 },
+  { id: 'wct-bangkok', name: 'Bangkok', placeType: 'City', lat: 13.7563, lng: 100.5018 },
+  { id: 'wct-singapore', name: 'Singapore', placeType: 'City', lat: 1.3521, lng: 103.8198 },
+  { id: 'wct-kl', name: 'Kuala Lumpur', placeType: 'City', lat: 3.139, lng: 101.6869 },
+  { id: 'wct-jakarta', name: 'Jakarta', placeType: 'City', lat: -6.2088, lng: 106.8456 },
+  { id: 'wct-manila', name: 'Manila', placeType: 'City', lat: 14.5995, lng: 120.9842 },
+  { id: 'wct-hcmc', name: 'Ho Chi Minh City', placeType: 'City', lat: 10.8231, lng: 106.6297 },
+  { id: 'wct-hanoi', name: 'Hanoi', placeType: 'City', lat: 21.0278, lng: 105.8342 },
+  { id: 'wct-hk', name: 'Hong Kong', placeType: 'City', lat: 22.3193, lng: 114.1694 },
+  { id: 'wct-taipei', name: 'Taipei', placeType: 'City', lat: 25.033, lng: 121.5654 },
+  { id: 'wct-beijing', name: 'Beijing', placeType: 'City', lat: 39.9042, lng: 116.4074 },
+  { id: 'wct-shanghai', name: 'Shanghai', placeType: 'City', lat: 31.2304, lng: 121.4737 },
+  { id: 'wct-shenzhen', name: 'Shenzhen', placeType: 'City', lat: 22.5431, lng: 114.0579 },
+  { id: 'wct-seoul', name: 'Seoul', placeType: 'City', lat: 37.5665, lng: 126.978 },
+  { id: 'wct-tokyo', name: 'Tokyo', placeType: 'City', lat: 35.6762, lng: 139.6503 },
+  { id: 'wct-osaka', name: 'Osaka', placeType: 'City', lat: 34.6937, lng: 135.5023 },
+  { id: 'wct-kyoto', name: 'Kyoto', placeType: 'City', lat: 35.0116, lng: 135.7681 },
+  { id: 'wct-sydney', name: 'Sydney', placeType: 'City', lat: -33.8688, lng: 151.2093 },
+  { id: 'wct-melbourne', name: 'Melbourne', placeType: 'City', lat: -37.8136, lng: 144.9631 },
+  { id: 'wct-brisbane', name: 'Brisbane', placeType: 'City', lat: -27.4705, lng: 153.026 },
+  { id: 'wct-perth', name: 'Perth', placeType: 'City', lat: -31.9505, lng: 115.8605 },
+  { id: 'wct-auckland', name: 'Auckland', placeType: 'City', lat: -36.8485, lng: 174.7633 },
+
+  // Indian States & UTs
   { id: 'st-tn', name: 'Tamil Nadu', placeType: 'State', lat: 11.1271, lng: 78.6569 },
   { id: 'st-kl', name: 'Kerala', placeType: 'State', lat: 10.8505, lng: 76.2711 },
   { id: 'st-ka', name: 'Karnataka', placeType: 'State', lat: 15.3173, lng: 75.7139 },
@@ -1091,7 +1292,7 @@ const INDIA_CORE_LABELS = [
   { id: 'dt-virudhunagar', name: 'Virudhunagar', placeType: 'District', lat: 9.568, lng: 77.9624 }
 ];
 
-const LABEL_PRIORITY = { State: 6, Country: 6, City: 5, District: 4, Town: 3, Locality: 2, Village: 1, Neighborhood: 1 };
+const LABEL_PRIORITY = { Country: 7, State: 6, City: 5, District: 4, Town: 3, Locality: 2, Village: 1, Neighborhood: 1 };
 const viewportLabelCache = new Map();
 const VIEWPORT_LABEL_TTL_MS = 15 * 60 * 1000;
 
@@ -1115,8 +1316,9 @@ function declutterLabels(candidates, south, north, maxCount = 18) {
   for (const item of sorted) {
     const nameKey = String(item.name || '').trim().toLowerCase();
     if (!nameKey || seenNames.has(nameKey)) continue;
+    const cosLat = Math.max(0.35, Math.cos((item.lat * Math.PI) / 180));
     const tooClose = kept.some(
-      (k) => Math.hypot(k.lat - item.lat, k.lng - item.lng) < minDeg
+      (k) => Math.hypot(k.lat - item.lat, (k.lng - item.lng) * cosLat) < minDeg
     );
     if (tooClose) continue;
     seenNames.add(nameKey);
@@ -1126,7 +1328,7 @@ function declutterLabels(candidates, south, north, maxCount = 18) {
   return kept;
 }
 
-// Viewport zoom-adaptive clickable settlement labels (State / District / City / Town / Locality / Village)
+// Worldwide 5-level zoom-adaptive clickable settlement labels (Country / State / District / City / Town / Locality / Village)
 router.get('/viewport-labels', async (req, res) => {
   try {
     const south = parseFloat(req.query.south);
@@ -1149,14 +1351,24 @@ router.get('/viewport-labels', async (req, res) => {
       return res.json({ labels: [] });
     }
 
-    const latPad = (north - south) * 0.05;
-    const lngPad = (east - west) * 0.05;
-    const s = south - latPad;
-    const w = west - lngPad;
-    const n = north + latPad;
-    const e = east + lngPad;
+    const latPad = Math.max(0.01, (north - south) * 0.05);
+    const lngPad = Math.max(0.01, (east - west) * 0.05);
+    const s = Math.max(-85, south - latPad);
+    const n = Math.min(85, north + latPad);
+    const fullWorldLng = east - west >= 355;
+    const w = fullWorldLng ? -180 : Math.max(-180, west - lngPad);
+    const e = fullWorldLng ? 180 : Math.min(180, east + lngPad);
 
-    const tier = zoom <= 6.5 ? 'state' : zoom <= 9.5 ? 'district' : zoom <= 12.2 ? 'city' : 'local';
+    const tier =
+      zoom <= 4.8
+        ? 'country'
+        : zoom <= 6.8
+          ? 'state'
+          : zoom <= 9.5
+            ? 'district'
+            : zoom <= 12.2
+              ? 'city'
+              : 'local';
     const cacheKey = `${tier}|${s.toFixed(2)},${w.toFixed(2)},${n.toFixed(2)},${e.toFixed(2)}`;
     const cached = viewportLabelCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < VIEWPORT_LABEL_TTL_MS) {
@@ -1170,42 +1382,63 @@ router.get('/viewport-labels', async (req, res) => {
       if (!name || !Number.isFinite(el.lat) || !Number.isFinite(el.lon)) return null;
       const p = String(tags.place || '').toLowerCase();
       const placeType =
-        p === 'state'
-          ? 'State'
-          : p === 'city'
-            ? 'City'
-            : p === 'town'
-              ? 'Town'
-              : p === 'suburb'
-                ? 'Locality'
-                : 'Village';
+        p === 'country'
+          ? 'Country'
+          : p === 'state' || p === 'province' || p === 'region'
+            ? 'State'
+            : p === 'county' || p === 'district'
+              ? 'District'
+              : p === 'city'
+                ? 'City'
+                : p === 'town'
+                  ? 'Town'
+                  : p === 'suburb' || p === 'quarter' || p === 'neighbourhood'
+                    ? 'Locality'
+                    : 'Village';
       return { id: `lbl-osm-${el.id}`, name: String(name).trim(), placeType, lat: el.lat, lng: el.lon };
     };
 
+    const latSpan = n - s;
+    const lngSpan = e - w;
     let candidates = [];
 
-    if (tier === 'state') {
-      candidates = INDIA_CORE_LABELS.filter((l) => l.placeType === 'State' && inBox(l));
-      if (candidates.length < 2) {
-        const ql = `[out:json][timeout:6];node["place"="state"]["name"](${s},${w},${n},${e});out 25;`;
+    if (tier === 'country') {
+      candidates = WORLD_CORE_LABELS.filter((l) => l.placeType === 'Country' && inBox(l));
+      if (candidates.length < 5 && latSpan <= 80 && lngSpan <= 140) {
+        const ql = `[out:json][timeout:6];node["place"="country"]["name"](${s},${w},${n},${e});out 30;`;
+        const els = await queryOverpass(ql);
+        if (Array.isArray(els)) {
+          candidates = [...candidates, ...els.map(mapOsmPlace).filter(Boolean)];
+        }
+      }
+    } else if (tier === 'state') {
+      candidates = WORLD_CORE_LABELS.filter((l) => l.placeType === 'State' && inBox(l));
+      if (candidates.length < 6) {
+        candidates = [
+          ...candidates,
+          ...WORLD_CORE_LABELS.filter((l) => (l.placeType === 'Country' || l.placeType === 'City') && inBox(l))
+        ];
+      }
+      if (latSpan <= 38 && lngSpan <= 55) {
+        const ql = `[out:json][timeout:6];node["place"~"^(state|province|region)$"]["name"](${s},${w},${n},${e});out 30;`;
         const els = await queryOverpass(ql);
         if (Array.isArray(els)) {
           candidates = [...candidates, ...els.map(mapOsmPlace).filter(Boolean)];
         }
       }
     } else if (tier === 'district') {
-      candidates = INDIA_CORE_LABELS.filter(
+      candidates = WORLD_CORE_LABELS.filter(
         (l) => (l.placeType === 'District' || l.placeType === 'City') && inBox(l)
       );
-      if (candidates.length < 3) {
-        const ql = `[out:json][timeout:6];node["place"="city"]["name"](${s},${w},${n},${e});out 30;`;
+      if (candidates.length < 8 && latSpan <= 16 && lngSpan <= 24) {
+        const ql = `[out:json][timeout:6];node["place"~"^(city|county|district)$"]["name"](${s},${w},${n},${e});out 40;`;
         const els = await queryOverpass(ql);
         if (Array.isArray(els)) {
           candidates = [...candidates, ...els.map(mapOsmPlace).filter(Boolean)];
         }
       }
     } else if (tier === 'city') {
-      candidates = INDIA_CORE_LABELS.filter(
+      candidates = WORLD_CORE_LABELS.filter(
         (l) => (l.placeType === 'City' || l.placeType === 'District') && inBox(l)
       );
       const ql = `[out:json][timeout:6];node["place"~"^(city|town)$"]["name"](${s},${w},${n},${e});out 55;`;
@@ -1214,13 +1447,15 @@ router.get('/viewport-labels', async (req, res) => {
         candidates = [...candidates, ...els.map(mapOsmPlace).filter(Boolean)];
       }
     } else {
-      const ql = `[out:json][timeout:6];node["place"~"^(city|town|village|suburb)$"]["name"](${s},${w},${n},${e});out 70;`;
+      const ql = `[out:json][timeout:6];node["place"~"^(city|town|village|suburb|quarter)$"]["name"](${s},${w},${n},${e});out 70;`;
       const els = await queryOverpass(ql);
       if (Array.isArray(els)) {
         candidates = els.map(mapOsmPlace).filter(Boolean);
       }
       if (candidates.length === 0) {
-        candidates = INDIA_CORE_LABELS.filter((l) => l.placeType !== 'State' && inBox(l));
+        candidates = WORLD_CORE_LABELS.filter(
+          (l) => l.placeType !== 'Country' && l.placeType !== 'State' && inBox(l)
+        );
       }
     }
 
@@ -1249,10 +1484,12 @@ router.get('/inspect-point', async (req, res) => {
 
     const fetchNominatimReverse = async (nomZoom, includePolygon = false) => {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
+      const timeoutMs = includePolygon && nomZoom && nomZoom <= 5 ? 6000 : 5000;
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const zoomParam = nomZoom ? `&zoom=${nomZoom}` : '';
-        const polyParam = includePolygon ? '&polygon_geojson=1&polygon_threshold=0.0005' : '';
+        const polyThreshold = nomZoom && nomZoom <= 3 ? 0.01 : nomZoom && nomZoom <= 5 ? 0.003 : 0.0005;
+        const polyParam = includePolygon ? `&polygon_geojson=1&polygon_threshold=${polyThreshold}` : '';
         const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}${zoomParam}${polyParam}&accept-language=en&addressdetails=1&extratags=1&namedetails=1`;
         const resp = await fetch(url, {
           headers: { 'User-Agent': WIKI_UA },
@@ -1270,24 +1507,32 @@ router.get('/inspect-point', async (req, res) => {
     const inspectExactSettlement = async (targetName, targetType, snapLat, snapLng) => {
       const pType = targetType || 'City';
       const nomZoom =
-        pType === 'State' || pType === 'Country'
-          ? 5
-          : pType === 'District'
-            ? 8
-            : pType === 'City' || pType === 'Town'
-              ? 10
-              : 14;
+        pType === 'Country'
+          ? 3
+          : pType === 'State'
+            ? 5
+            : pType === 'District'
+              ? 8
+              : pType === 'City' || pType === 'Town'
+                ? 10
+                : 14;
       const revData = await fetchNominatimReverse(nomZoom, true);
       const addr = revData?.address || {};
       const revExtra = revData?.extratags || {};
       const nameLow = targetName.toLowerCase();
 
+      const regionAdmin = addr.state || addr.region || addr.province || '';
+      const districtAdmin = addr.state_district || addr.county || '';
+      const countryAdmin = addr.country || '';
+
       const subPartsRaw =
-        pType === 'State'
-          ? [addr.country || 'India']
-          : pType === 'District'
-            ? [addr.state, addr.country || 'India']
-            : [addr.state_district, addr.state, addr.country || 'India'];
+        pType === 'Country'
+          ? []
+          : pType === 'State'
+            ? [countryAdmin]
+            : pType === 'District'
+              ? [regionAdmin, countryAdmin]
+              : [districtAdmin, regionAdmin, countryAdmin];
       const subParts = [];
       const seen = new Set([nameLow]);
       for (const part of subPartsRaw) {
@@ -1304,11 +1549,14 @@ router.get('/inspect-point', async (req, res) => {
         Boolean(revName) && (revName === nameLow || revName.includes(nameLow) || nameLow.includes(revName));
 
       const aboutTags = extractRealAboutTags(revMatchesTarget ? revExtra : {});
-      if (addr.state_district && addr.state_district.toLowerCase() !== nameLow && !aboutTags.some((t) => t.key === 'District')) {
-        aboutTags.push({ key: 'District', value: addr.state_district });
+      if (districtAdmin && districtAdmin.toLowerCase() !== nameLow && !aboutTags.some((t) => t.key === 'District')) {
+        aboutTags.push({ key: 'District', value: districtAdmin });
       }
-      if (addr.state && addr.state.toLowerCase() !== nameLow && !aboutTags.some((t) => t.key === 'State')) {
-        aboutTags.push({ key: 'State', value: addr.state });
+      if (regionAdmin && regionAdmin.toLowerCase() !== nameLow && !aboutTags.some((t) => t.key === 'State')) {
+        aboutTags.push({ key: 'State', value: regionAdmin });
+      }
+      if (countryAdmin && countryAdmin.toLowerCase() !== nameLow && !aboutTags.some((t) => t.key === 'Country')) {
+        aboutTags.push({ key: 'Country', value: countryAdmin });
       }
 
       const id =
@@ -1335,8 +1583,13 @@ router.get('/inspect-point', async (req, res) => {
         isDroppedPin: false
       };
 
-      const ctxParts = [addr.state_district, addr.state, addr.country || 'India'].filter(Boolean);
-      const wikiHint = pType === 'State' ? 'India' : addr.state || addr.country || 'India';
+      const ctxParts =
+        pType === 'Country'
+          ? []
+          : pType === 'State'
+            ? [countryAdmin].filter(Boolean)
+            : [districtAdmin, regionAdmin, countryAdmin].filter(Boolean);
+      const wikiHint = pType === 'Country' ? '' : pType === 'State' ? countryAdmin : regionAdmin || countryAdmin;
       const wikiTag = revMatchesTarget ? revExtra.wikipedia || '' : '';
 
       const boundaryPromise = (async () => {
@@ -1376,8 +1629,36 @@ router.get('/inspect-point', async (req, res) => {
 
     // PATH B1: Raw Map Tap when Zoomed Out / Medium Zoom — Proximity Hit-Testing (never blindly guess a region on empty ground)
     if (hasZoom && rawZoom < 15) {
-      const radiusM = rawZoom <= 9 ? 14000 : rawZoom <= 12 ? 3500 : 750;
-      const settlementQl = `[out:json][timeout:5];node["place"~"^(city|town|village|suburb)$"]["name"](around:${radiusM},${lat},${lng});out 6;`;
+      if (rawZoom <= 6.8) {
+        const coreMaxKm = rawZoom <= 4.8 ? 220 : 85;
+        let closestCore = null;
+        let closestCoreDist = Infinity;
+        for (const item of WORLD_CORE_LABELS) {
+          if (rawZoom <= 4.8 && item.placeType !== 'Country') continue;
+          if (rawZoom > 4.8 && !['Country', 'State', 'City'].includes(item.placeType)) continue;
+          const d = getDistanceKm(lat, lng, item.lat, item.lng);
+          if (d <= coreMaxKm && d < closestCoreDist) {
+            closestCoreDist = d;
+            closestCore = item;
+          }
+        }
+        if (closestCore) {
+          const hitPlace = await inspectExactSettlement(
+            closestCore.name,
+            closestCore.placeType,
+            closestCore.lat,
+            closestCore.lng
+          );
+          return res.json({ place: hitPlace });
+        }
+      }
+
+      const radiusM = rawZoom <= 6.8 ? 85000 : rawZoom <= 9 ? 14000 : rawZoom <= 12 ? 3500 : 750;
+      const placeRegex =
+        rawZoom <= 6.8
+          ? '^(country|state|province|region|city)$'
+          : '^(city|town|village|suburb|quarter)$';
+      const settlementQl = `[out:json][timeout:5];node["place"~"${placeRegex}"]["name"](around:${radiusM},${lat},${lng});out 6;`;
       const notableQl =
         rawZoom >= 12
           ? `[out:json][timeout:5];(nwr["tourism"]["name"](around:90,${lat},${lng});nwr["historic"]["name"](around:90,${lat},${lng});nwr["railway"="station"]["name"](around:90,${lat},${lng});nwr["amenity"~"^(hospital|university|college|bus_station|place_of_worship|marketplace)$"]["name"](around:90,${lat},${lng}););out center 4;`
@@ -1445,7 +1726,20 @@ router.get('/inspect-point', async (req, res) => {
             const p = String(tags.place || '').toLowerCase();
             nearestSettlement = {
               name: String(sName).trim(),
-              placeType: p === 'city' ? 'City' : p === 'town' ? 'Town' : p === 'suburb' ? 'Locality' : 'Village',
+              placeType:
+                p === 'country'
+                  ? 'Country'
+                  : p === 'state' || p === 'province' || p === 'region'
+                    ? 'State'
+                    : p === 'county' || p === 'district'
+                      ? 'District'
+                      : p === 'city'
+                        ? 'City'
+                        : p === 'town'
+                          ? 'Town'
+                          : p === 'suburb' || p === 'quarter'
+                            ? 'Locality'
+                            : 'Village',
               lat: el.lat,
               lng: el.lon
             };
