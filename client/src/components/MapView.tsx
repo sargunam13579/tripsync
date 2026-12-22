@@ -246,25 +246,274 @@ const createSavedPinIcon = (label?: string) => {
   });
 };
 
-/** Opens Place Details Bottom Sheet on any map click or mobile long-press (contextmenu). */
+/** Opens Place Details Bottom Sheet on any map click or mobile long-press (exact even when rotated 0-360°). */
 function MapTapInspector({
   disabled,
+  shellRef,
+  visualAngleDeg,
+  rotationScale,
+  justTwistedAtRef,
   onInspect
 }: {
   disabled: boolean;
+  shellRef: React.RefObject<HTMLDivElement | null>;
+  visualAngleDeg: number;
+  rotationScale: number;
+  justTwistedAtRef: React.MutableRefObject<number>;
   onInspect: (lat: number, lng: number, zoom: number) => void;
 }) {
   const map = useMap();
+  const resolveTapLatLng = (e: L.LeafletMouseEvent) => {
+    if (Math.abs(visualAngleDeg) > 0.5 && shellRef.current && e.originalEvent) {
+      const rect = shellRef.current.getBoundingClientRect();
+      const ox = e.originalEvent.clientX - (rect.left + rect.width / 2);
+      const oy = e.originalEvent.clientY - (rect.top + rect.height / 2);
+      const rad = (-visualAngleDeg * Math.PI) / 180;
+      const safeScale = rotationScale > 0 ? rotationScale : 1;
+      const localX = (ox * Math.cos(rad) - oy * Math.sin(rad)) / safeScale;
+      const localY = (ox * Math.sin(rad) + oy * Math.cos(rad)) / safeScale;
+      const pt = L.point(rect.width / 2 + localX, rect.height / 2 + localY);
+      return map.containerPointToLatLng(pt);
+    }
+    return e.latlng;
+  };
+
   useMapEvents({
     click(e) {
-      if (disabled) return;
-      onInspect(e.latlng.lat, e.latlng.lng, map.getZoom());
+      if (disabled || Date.now() - justTwistedAtRef.current < 260) return;
+      const ll = resolveTapLatLng(e);
+      onInspect(ll.lat, ll.lng, map.getZoom());
     },
     contextmenu(e) {
-      if (disabled) return;
-      onInspect(e.latlng.lat, e.latlng.lng, map.getZoom());
+      if (disabled || Date.now() - justTwistedAtRef.current < 260) return;
+      const ll = resolveTapLatLng(e);
+      onInspect(ll.lat, ll.lng, map.getZoom());
     }
   });
+  return null;
+}
+
+/** Enables Google-Maps-style 2-finger free 360° map rotation + rotated-space 1-finger panning. */
+function RotatedMapGestureController({
+  shellRef,
+  visualAngleDeg,
+  rotationScale,
+  currentBearing,
+  isRotated,
+  justTwistedAtRef,
+  onStartTwist,
+  onTwistBearing,
+  onEndTwist,
+  onUserDrag,
+  onUserInteract
+}: {
+  shellRef: React.RefObject<HTMLDivElement | null>;
+  visualAngleDeg: number;
+  rotationScale: number;
+  currentBearing: number;
+  isRotated: boolean;
+  justTwistedAtRef: React.MutableRefObject<number>;
+  onStartTwist: () => void;
+  onTwistBearing: (bearing: number) => void;
+  onEndTwist: (finalBearing: number) => void;
+  onUserDrag: () => void;
+  onUserInteract: () => void;
+}) {
+  const map = useMap();
+  const stateRef = useRef({
+    visualAngleDeg,
+    rotationScale,
+    currentBearing,
+    isRotated,
+    onStartTwist,
+    onTwistBearing,
+    onEndTwist,
+    onUserDrag,
+    onUserInteract
+  });
+  stateRef.current = {
+    visualAngleDeg,
+    rotationScale,
+    currentBearing,
+    isRotated,
+    onStartTwist,
+    onTwistBearing,
+    onEndTwist,
+    onUserDrag,
+    onUserInteract
+  };
+
+  // Disable Leaflet's unrotated dragging when rotated so our rotated-space panner handles 1-finger dragging accurately
+  useEffect(() => {
+    if (isRotated) {
+      map.dragging.disable();
+    } else {
+      map.dragging.enable();
+    }
+    return () => {
+      map.dragging.enable();
+    };
+  }, [map, isRotated]);
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+
+    let twistStartAngle: number | null = null;
+    let twistStartBearing = 0;
+    let twistActive = false;
+    let latestTwistBearing = 0;
+
+    let panActive = false;
+    let panLastX = 0;
+    let panLastY = 0;
+    let panStartX = 0;
+    let panStartY = 0;
+    let panMoved = false;
+
+    const getTouchAngle = (t1: Touch, t2: Touch) =>
+      (Math.atan2(t2.clientY - t1.clientY, t2.clientX - t1.clientX) * 180) / Math.PI;
+
+    const normalizeDelta = (d: number) => {
+      let out = d;
+      while (out > 180) out -= 360;
+      while (out < -180) out += 360;
+      return out;
+    };
+
+    const panInRotatedSpace = (dx: number, dy: number) => {
+      const { visualAngleDeg: angle, rotationScale: scale } = stateRef.current;
+      const rad = (-angle * Math.PI) / 180;
+      const safeScale = scale > 0 ? scale : 1;
+      const localDx = (dx * Math.cos(rad) - dy * Math.sin(rad)) / safeScale;
+      const localDy = (dx * Math.sin(rad) + dy * Math.cos(rad)) / safeScale;
+      map.panBy([-localDx, -localDy], { animate: false });
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        panActive = false;
+        twistStartAngle = getTouchAngle(e.touches[0], e.touches[1]);
+        twistStartBearing = stateRef.current.currentBearing;
+        latestTwistBearing = twistStartBearing;
+        twistActive = false;
+        return;
+      }
+
+      if (e.touches.length === 1 && stateRef.current.isRotated) {
+        const target = e.target as HTMLElement | null;
+        if (target && target.closest('button, a, input, form')) return;
+        panActive = true;
+        panMoved = false;
+        panStartX = e.touches[0].clientX;
+        panStartY = e.touches[0].clientY;
+        panLastX = panStartX;
+        panLastY = panStartY;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && twistStartAngle !== null) {
+        const curAngle = getTouchAngle(e.touches[0], e.touches[1]);
+        const deltaDeg = normalizeDelta(curAngle - twistStartAngle);
+
+        if (!twistActive) {
+          if (Math.abs(deltaDeg) < 6) return;
+          twistActive = true;
+          stateRef.current.onUserInteract();
+          stateRef.current.onStartTwist();
+        }
+
+        const nextBearing = ((twistStartBearing - deltaDeg) % 360 + 360) % 360;
+        latestTwistBearing = nextBearing;
+        stateRef.current.onTwistBearing(nextBearing);
+        return;
+      }
+
+      if (panActive && e.touches.length === 1 && stateRef.current.isRotated) {
+        const x = e.touches[0].clientX;
+        const y = e.touches[0].clientY;
+        const dx = x - panLastX;
+        const dy = y - panLastY;
+        panLastX = x;
+        panLastY = y;
+
+        if (!panMoved && Math.hypot(x - panStartX, y - panStartY) > 3) {
+          panMoved = true;
+          stateRef.current.onUserInteract();
+          stateRef.current.onUserDrag();
+        }
+        panInRotatedSpace(dx, dy);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2 && twistStartAngle !== null) {
+        const wasTwisting = twistActive;
+        twistStartAngle = null;
+        twistActive = false;
+        if (wasTwisting) {
+          justTwistedAtRef.current = Date.now();
+          const mod = ((latestTwistBearing % 360) + 360) % 360;
+          const snapped = mod <= 5 || mod >= 355 ? 0 : mod;
+          stateRef.current.onEndTwist(snapped);
+        }
+      }
+      if (e.touches.length === 0) {
+        panActive = false;
+      }
+    };
+
+    let mousePanActive = false;
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || !stateRef.current.isRotated) return;
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('button, a, input, form')) return;
+      mousePanActive = true;
+      panMoved = false;
+      panStartX = e.clientX;
+      panStartY = e.clientY;
+      panLastX = e.clientX;
+      panLastY = e.clientY;
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!mousePanActive || !stateRef.current.isRotated) return;
+      const dx = e.clientX - panLastX;
+      const dy = e.clientY - panLastY;
+      panLastX = e.clientX;
+      panLastY = e.clientY;
+      if (!panMoved && Math.hypot(e.clientX - panStartX, e.clientY - panStartY) > 3) {
+        panMoved = true;
+        stateRef.current.onUserInteract();
+        stateRef.current.onUserDrag();
+      }
+      panInRotatedSpace(dx, dy);
+    };
+
+    const onMouseUp = () => {
+      mousePanActive = false;
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [map, shellRef, justTwistedAtRef]);
+
   return null;
 }
 
@@ -407,7 +656,7 @@ const createSettlementLabelIcon = (
   return L.divIcon({
     className: 'settlement-label-marker',
     html: `
-      <div style="transform: translate(-50%, -50%); width: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: ${fontSize}; font-weight: 800; letter-spacing: 0.01em; white-space: nowrap; cursor: pointer; pointer-events: auto; ${stylePill}">
+      <div style="transform: translate(-50%, -50%) rotate(var(--map-counter-rot, 0deg)); width: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: ${fontSize}; font-weight: 800; letter-spacing: 0.01em; white-space: nowrap; cursor: pointer; pointer-events: auto; ${stylePill}">
         <span style="width: 6px; height: 6px; border-radius: 999px; background: ${dotColor}; flex-shrink: 0;"></span>
         <span>${safeName}</span>
       </div>
@@ -782,9 +1031,12 @@ export const MapView: React.FC<MapViewProps> = ({
   const [isLoadingNearby, setIsLoadingNearby] = useState(false);
   const [transitStops, setTransitStops] = useState<TransitStop[]>([]);
 
-  // Compass / 3-Stage Location Follow & Heading-Up Map Rotation
+  // Compass / 3-Stage Location Follow & Free 2-Finger 360° Map Rotation
   const [locationMode, setLocationMode] = useState<'free' | 'centered' | 'compass'>('free');
   const [compassFollow, setCompassFollow] = useState(false);
+  const [manualBearing, setManualBearing] = useState<number>(0);
+  const [isTwistingMap, setIsTwistingMap] = useState(false);
+  const justTwistedAtRef = useRef(0);
   const [deviceCompass, setDeviceCompass] = useState<number | null>(null);
   const mapShellRef = useRef<HTMLDivElement | null>(null);
   const smoothBearingRef = useRef<number>(0);
@@ -1236,15 +1488,20 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const effectiveHeading = deviceCompass ?? userHeading ?? null;
   const isHeadingUpActive = isNavigating ? compassFollow : locationMode === 'compass';
+  const manualMod = ((manualBearing % 360) + 360) % 360;
+  const isManualRotated = !isHeadingUpActive && manualMod > 0.5 && manualMod < 359.5;
+  const isMapRotated = isHeadingUpActive || isManualRotated;
   const rawBearing =
     isHeadingUpActive && effectiveHeading != null && Number.isFinite(effectiveHeading)
       ? ((effectiveHeading % 360) + 360) % 360
-      : 0;
+      : isManualRotated
+        ? manualMod
+        : 0;
 
   // Shortest-path continuous rotation angle so crossing 359° -> 1° rotates +2° smoothly
   const smoothBearing = useMemo(() => {
     const prev = smoothBearingRef.current;
-    if (!isHeadingUpActive) {
+    if (!isMapRotated) {
       const snapped = Math.round(prev / 360) * 360;
       smoothBearingRef.current = snapped === prev ? 0 : snapped;
       return 0;
@@ -1256,7 +1513,9 @@ export const MapView: React.FC<MapViewProps> = ({
     const next = prev + delta;
     smoothBearingRef.current = next;
     return next;
-  }, [isHeadingUpActive, rawBearing]);
+  }, [isMapRotated, rawBearing]);
+
+  const visualAngleDeg = isMapRotated ? -smoothBearing : 0;
 
   const hasHeadingCone = effectiveHeading != null && Number.isFinite(effectiveHeading);
   const currentUserMarkerIcon = useMemo(
@@ -1285,9 +1544,9 @@ export const MapView: React.FC<MapViewProps> = ({
     cone.style.transform = `rotate(${Math.round(smoothConeRef.current)}deg)`;
   }, [effectiveHeading, isHeadingUpActive, rawBearing, hasHeadingCone, userLocation?.lat, userLocation?.lng]);
 
-  // Scale rotated Leaflet canvas minimally to hide corners cleanly at any heading
+  // Scale rotated Leaflet canvas minimally to hide corners cleanly at any angle
   const rotationScale = useMemo(() => {
-    if (!isHeadingUpActive || rawBearing === 0) return 1;
+    if (!isMapRotated || rawBearing === 0) return 1;
     const w = mapShellRef.current?.clientWidth || window.innerWidth || 400;
     const h = mapShellRef.current?.clientHeight || window.innerHeight || 700;
     const rad = (rawBearing * Math.PI) / 180;
@@ -1296,7 +1555,7 @@ export const MapView: React.FC<MapViewProps> = ({
     const scaleX = (w * cosA + h * sinA) / w;
     const scaleY = (w * sinA + h * cosA) / h;
     return Math.min(2.1, Math.max(1, scaleX, scaleY));
-  }, [isHeadingUpActive, rawBearing]);
+  }, [isMapRotated, rawBearing]);
 
   useEffect(() => {
     if (activeDestination && !userLocation) {
@@ -1728,12 +1987,14 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const handleResetNorth = () => {
     setCompassFollow(false);
+    setManualBearing(0);
     setLocationMode((prev) => (prev === 'compass' ? 'centered' : prev));
   };
 
   const handleLocationCompassClick = async () => {
     if (locationMode === 'centered') {
       // Stage 2 -> Stage 3: enable live Heading-Up Compass mode (Blue Compass)
+      setManualBearing(0);
       setLocationMode('compass');
       setCompassFollow(true);
       if (userLocation) {
@@ -1946,7 +2207,7 @@ export const MapView: React.FC<MapViewProps> = ({
           isRerouting={isRerouting}
           userSpeed={userSpeed}
           effectiveHeading={effectiveHeading}
-          mapBearing={isHeadingUpActive ? smoothBearing : 0}
+          mapBearing={isMapRotated ? smoothBearing : 0}
           compassFollow={compassFollow}
           voiceEnabled={voiceEnabled}
           routeDurationMins={routeDurationMins}
@@ -2165,8 +2426,8 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       )}
 
-      {/* Top-Right Red & White North Compass (shown on Explore while Heading-Up rotation is ON) */}
-      {!isKeyboardOpen && !isNavigating && !isDirectionsMode && isHeadingUpActive && (
+      {/* Top-Right Red & White North Compass (shown whenever map is rotated via compass OR 2-finger twist) */}
+      {!isKeyboardOpen && !isNavigating && !isDirectionsMode && isMapRotated && (
         <button
           type="button"
           onClick={handleResetNorth}
@@ -2325,7 +2586,17 @@ export const MapView: React.FC<MapViewProps> = ({
       <div
         ref={mapShellRef}
         className="absolute inset-0 z-0 overflow-hidden"
-        style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 0 }}
+        style={
+          {
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            zIndex: 0,
+            '--map-counter-rot': `${-visualAngleDeg}deg`
+          } as React.CSSProperties
+        }
       >
         <div
           className="w-full h-full"
@@ -2333,10 +2604,10 @@ export const MapView: React.FC<MapViewProps> = ({
             width: '100%',
             height: '100%',
             transform:
-              isHeadingUpActive && rawBearing !== 0
-                ? `rotate(${-smoothBearing}deg) scale(${rotationScale})`
+              isMapRotated && rawBearing !== 0
+                ? `rotate(${visualAngleDeg}deg) scale(${rotationScale})`
                 : 'none',
-            transition: 'transform 280ms ease-out',
+            transition: isTwistingMap ? 'none' : 'transform 260ms ease-out',
             transformOrigin: 'center center'
           }}
         >
@@ -2368,7 +2639,39 @@ export const MapView: React.FC<MapViewProps> = ({
               setCompassFollow(false);
             }}
           />
-          <MapTapInspector disabled={isNavigating || isDirectionsMode} onInspect={(lat, lng, zoom) => handleInspectPoint(lat, lng, undefined, zoom)} />
+          <RotatedMapGestureController
+            shellRef={mapShellRef}
+            visualAngleDeg={visualAngleDeg}
+            rotationScale={rotationScale}
+            currentBearing={rawBearing}
+            isRotated={isMapRotated}
+            justTwistedAtRef={justTwistedAtRef}
+            onStartTwist={() => {
+              setIsTwistingMap(true);
+              setCompassFollow(false);
+              setLocationMode('free');
+            }}
+            onTwistBearing={(nextB) => setManualBearing(nextB)}
+            onEndTwist={(finalB) => {
+              setManualBearing(finalB);
+              setIsTwistingMap(false);
+            }}
+            onUserInteract={() => {
+              userInteractSeqRef.current += 1;
+            }}
+            onUserDrag={() => {
+              setLocationMode('free');
+              setCompassFollow(false);
+            }}
+          />
+          <MapTapInspector
+            disabled={isNavigating || isDirectionsMode}
+            shellRef={mapShellRef}
+            visualAngleDeg={visualAngleDeg}
+            rotationScale={rotationScale}
+            justTwistedAtRef={justTwistedAtRef}
+            onInspect={(lat, lng, zoom) => handleInspectPoint(lat, lng, undefined, zoom)}
+          />
           <MapRecenter
             userLocation={userLocation}
             searchedLocation={searchedLocation}
