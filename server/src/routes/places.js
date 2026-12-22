@@ -304,6 +304,16 @@ function extractRealAboutTags(tags = {}) {
       out.push({ key, value: String(val).trim() });
     }
   };
+  if (tags.population !== undefined && tags.population !== null && String(tags.population).trim() !== '') {
+    const rawPop = String(tags.population).replace(/,/g, '').trim();
+    const numPop = Number(rawPop);
+    pushIf('Population', Number.isFinite(numPop) && numPop > 0 ? numPop.toLocaleString('en-IN') : String(tags.population).trim());
+  }
+  if (tags.ele !== undefined && tags.ele !== null && String(tags.ele).trim() !== '') {
+    const rawEle = String(tags.ele).trim();
+    pushIf('Elevation', /^\d+(\.\d+)?$/.test(rawEle) ? `${rawEle} m` : rawEle);
+  }
+  pushIf('Postal Code', tags.postal_code || tags['addr:postcode']);
   pushIf('Email', tags.email || tags['contact:email']);
   pushIf('Cuisine', tags.cuisine);
   pushIf('Wheelchair', tags.wheelchair);
@@ -505,26 +515,304 @@ router.get('/transit-nearby', async (req, res) => {
   }
 });
 
-// Inspect any clicked/long-pressed map coordinate (real OSM POI + Nominatim reverse geocode + real DB counts)
+// In-memory Wikipedia summary cache (30 min TTL for hits, 10 min TTL for misses)
+const wikiCache = new Map();
+const WIKI_MAX_CACHE = 120;
+const WIKI_HIT_TTL_MS = 30 * 60 * 1000;
+const WIKI_MISS_TTL_MS = 10 * 60 * 1000;
+const WIKI_UA = 'TripSyncApp/1.0 (https://tripsync-5z4z.onrender.com)';
+
+function setWikiCache(key, data) {
+  if (wikiCache.has(key)) wikiCache.delete(key);
+  wikiCache.set(key, { ts: Date.now(), data });
+  if (wikiCache.size > WIKI_MAX_CACHE) {
+    const oldest = wikiCache.keys().next().value;
+    if (oldest !== undefined) wikiCache.delete(oldest);
+  }
+}
+
+async function fetchWikiRestSummary(title) {
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3500);
+  try {
+    const url = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleanTitle.replace(/\s+/g, '_'))}`;
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    if (!json || json.type !== 'standard' || typeof json.extract !== 'string' || json.extract.trim().length <= 20) {
+      return null;
+    }
+    return {
+      extract: json.extract.trim(),
+      description: typeof json.description === 'string' && json.description.trim() ? json.description.trim() : undefined,
+      thumbnailUrl: json.thumbnail?.source || undefined,
+      originalImageUrl: json.originalimage?.source || json.thumbnail?.source || undefined,
+      articleUrl: json.content_urls?.mobile?.page || json.content_urls?.desktop?.page || undefined
+    };
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+async function fetchWikipediaSummary(placeName, contextHint = '', osmWikipediaTag = '') {
+  const nameClean = String(placeName || '').trim();
+  if (!nameClean || /^dropped pin/i.test(nameClean) || nameClean.length < 2) return null;
+
+  const cacheKey = `${nameClean.toLowerCase()}|${String(contextHint || '').toLowerCase()}|${String(osmWikipediaTag || '').toLowerCase()}`;
+  const cached = wikiCache.get(cacheKey);
+  if (cached) {
+    const ttl = cached.data ? WIKI_HIT_TTL_MS : WIKI_MISS_TTL_MS;
+    if (Date.now() - cached.ts < ttl) {
+      return cached.data;
+    }
+  }
+
+  let result = null;
+
+  // 1. Exact OSM wikipedia tag (English)
+  const rawTag = String(osmWikipediaTag || '').trim();
+  if (rawTag && (/^en:/i.test(rawTag) || !/^[a-z]{2,3}:/i.test(rawTag))) {
+    const tagTitle = rawTag.replace(/^en:/i, '').trim();
+    if (tagTitle) {
+      result = await fetchWikiRestSummary(tagTitle);
+    }
+  }
+
+  // 2. Direct page title lookup
+  if (!result) {
+    result = await fetchWikiRestSummary(nameClean);
+  }
+
+  // 3. Fallback search with strict title match so unrelated articles never attach
+  if (!result) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      const srQuery = contextHint ? `${nameClean} ${contextHint}` : nameClean;
+      const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(srQuery)}&format=json&srlimit=2`;
+      const resp = await fetch(url, {
+        headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const json = await resp.json();
+        const hits = Array.isArray(json?.query?.search) ? json.query.search : [];
+        const nameLower = nameClean.toLowerCase();
+        const matchedHit = hits.find((h) => {
+          const hitTitle = String(h?.title || '').trim().toLowerCase();
+          return hitTitle && (hitTitle.includes(nameLower) || nameLower.includes(hitTitle));
+        });
+        if (matchedHit?.title) {
+          result = await fetchWikiRestSummary(matchedHit.title);
+        }
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+
+  setWikiCache(cacheKey, result);
+  return result;
+}
+
+function attachRealDbState(place, userId) {
+  try {
+    const revStats = db
+      .prepare('SELECT AVG(rating) as avgRating, COUNT(*) as cnt FROM place_reviews WHERE place_id = ?')
+      .get(place.id);
+    if (revStats && revStats.cnt > 0) {
+      place.rating = Math.round(revStats.avgRating * 10) / 10;
+      place.reviewCount = revStats.cnt;
+    } else {
+      place.rating = null;
+      place.reviewCount = 0;
+    }
+    const updStats = db.prepare('SELECT COUNT(*) as cnt FROM place_updates WHERE place_id = ?').get(place.id);
+    place.updatesCount = updStats?.cnt || 0;
+    const phoStats = db.prepare('SELECT COUNT(*) as cnt FROM place_photos WHERE place_id = ?').get(place.id);
+    place.photosCount = phoStats?.cnt || 0;
+
+    if (userId) {
+      const pinRow = db
+        .prepare('SELECT is_saved, custom_label FROM user_place_pins WHERE user_id = ? AND place_id = ?')
+        .get(userId, place.id);
+      place.isSaved = Boolean(pinRow?.is_saved);
+      place.customLabel = pinRow?.custom_label || '';
+    }
+  } catch {}
+  return place;
+}
+
+function buildRegionPlace({
+  lat,
+  lng,
+  revData,
+  hintName,
+  nomZoom,
+  preferLocalArea = false
+}) {
+  const addr = revData?.address || {};
+  const revExtra = revData?.extratags || {};
+
+  let regionName = '';
+  let placeType = 'Region';
+
+  if (nomZoom <= 5) {
+    if (addr.state) {
+      regionName = addr.state;
+      placeType = 'State';
+    } else if (revData?.name) {
+      regionName = revData.name;
+      placeType = addr.country ? 'State' : 'Country';
+    } else if (addr.country) {
+      regionName = addr.country;
+      placeType = 'Country';
+    }
+  } else if (preferLocalArea) {
+    if (addr.suburb) {
+      regionName = addr.suburb;
+      placeType = 'Locality';
+    } else if (addr.neighbourhood) {
+      regionName = addr.neighbourhood;
+      placeType = 'Neighborhood';
+    } else if (addr.town) {
+      regionName = addr.town;
+      placeType = 'Town';
+    } else if (addr.village) {
+      regionName = addr.village;
+      placeType = 'Village';
+    } else if (addr.city_district) {
+      regionName = addr.city_district;
+      placeType = 'District';
+    } else if (addr.city) {
+      regionName = addr.city;
+      placeType = 'City';
+    } else if (addr.county || addr.state_district) {
+      regionName = addr.county || addr.state_district;
+      placeType = 'District';
+    }
+  } else {
+    if (addr.city) {
+      regionName = addr.city;
+      placeType = 'City';
+    } else if (addr.town || addr.municipality) {
+      regionName = addr.town || addr.municipality;
+      placeType = 'Town';
+    } else if (addr.state_district || addr.county) {
+      regionName = addr.state_district || addr.county;
+      placeType = 'District';
+    } else if (addr.village) {
+      regionName = addr.village;
+      placeType = 'Village';
+    } else if (addr.state) {
+      regionName = addr.state;
+      placeType = 'State';
+    }
+  }
+
+  if (!regionName) {
+    regionName = revData?.name || hintName || 'Selected Area';
+  }
+
+  const subPartsRaw = preferLocalArea
+    ? [addr.city || addr.state_district, addr.state, addr.country]
+    : [addr.state, addr.country];
+  const subParts = [];
+  const seen = new Set([regionName.toLowerCase()]);
+  for (const part of subPartsRaw) {
+    if (!part) continue;
+    const low = String(part).trim().toLowerCase();
+    if (!low || seen.has(low)) continue;
+    seen.add(low);
+    subParts.push(String(part).trim());
+  }
+  const subtitle = subParts.length > 0 ? `${placeType} in ${subParts.join(', ')}` : placeType;
+
+  const snapLimitKm = preferLocalArea ? 3 : 40;
+  let finalLat = lat;
+  let finalLng = lng;
+  const revLat = parseFloat(revData?.lat);
+  const revLng = parseFloat(revData?.lon);
+  if (Number.isFinite(revLat) && Number.isFinite(revLng) && getDistanceKm(lat, lng, revLat, revLng) <= snapLimitKm) {
+    finalLat = revLat;
+    finalLng = revLng;
+  }
+
+  const aboutTags = extractRealAboutTags(revExtra);
+  if (addr.state_district && addr.state_district.toLowerCase() !== regionName.toLowerCase() && !aboutTags.some((t) => t.key === 'District')) {
+    aboutTags.push({ key: 'District', value: addr.state_district });
+  }
+  if (addr.state && addr.state.toLowerCase() !== regionName.toLowerCase() && !aboutTags.some((t) => t.key === 'State')) {
+    aboutTags.push({ key: 'State', value: addr.state });
+  }
+
+  const id =
+    revData?.osm_type && revData?.osm_id
+      ? `osm-${revData.osm_type}-${revData.osm_id}`
+      : preferLocalArea
+        ? `area-${lat.toFixed(3)}-${lng.toFixed(3)}`
+        : `region-${regionName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+
+  const contextHint = preferLocalArea ? addr.city || addr.state || '' : addr.state || addr.country || '';
+
+  return {
+    id,
+    place: {
+      id,
+      name: regionName,
+      category: placeType.toLowerCase(),
+      subcategory: placeType.toLowerCase(),
+      placeType,
+      subtitle,
+      lat: finalLat,
+      lng: finalLng,
+      address: revData?.display_name || subtitle,
+      opening_hours: revExtra.opening_hours || undefined,
+      phone: revExtra.phone || revExtra['contact:phone'] || undefined,
+      website: revExtra.website || revExtra['contact:website'] || undefined,
+      rating: null,
+      reviewCount: 0,
+      price_level: null,
+      amenities: [],
+      aboutTags,
+      isRegion: true,
+      isDroppedPin: false
+    },
+    wikiContextHint: contextHint,
+    osmWikipediaTag: revExtra.wikipedia || ''
+  };
+}
+
+// Inspect any clicked/long-pressed map coordinate with Zoom-Aware City/Town/POI detection + real Wikipedia & OSM data
 router.get('/inspect-point', async (req, res) => {
   try {
     const lat = parseFloat(req.query.lat);
     const lng = parseFloat(req.query.lng);
     const hintName = req.query.name ? String(req.query.name).trim() : '';
     const userId = req.query.userId ? String(req.query.userId).trim() : '';
+    const rawZoom = req.query.zoom !== undefined ? parseFloat(req.query.zoom) : NaN;
+    const hasZoom = Number.isFinite(rawZoom);
 
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       return res.status(400).json({ error: 'Valid lat and lng are required.' });
     }
 
-    const ql = `[out:json][timeout:6];nwr["name"](around:65,${lat},${lng});out center 5;`;
-    const fetchNominatimReverse = async () => {
+    const fetchNominatimReverse = async (nomZoom) => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 4500);
       try {
-        const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&accept-language=en&addressdetails=1&extratags=1&namedetails=1`;
+        const zoomParam = nomZoom ? `&zoom=${nomZoom}` : '';
+        const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}${zoomParam}&accept-language=en&addressdetails=1&extratags=1&namedetails=1`;
         const resp = await fetch(url, {
-          headers: { 'User-Agent': 'TripSyncApp/1.0 (https://tripsync-5z4z.onrender.com)' },
+          headers: { 'User-Agent': WIKI_UA },
           signal: ctrl.signal
         });
         clearTimeout(timer);
@@ -536,10 +824,106 @@ router.get('/inspect-point', async (req, res) => {
       }
     };
 
-    const [osmElements, revData] = await Promise.all([queryOverpass(ql), fetchNominatimReverse()]);
+    let place;
+
+    // TIER 1: Zoomed Out (City / Town / District / State View)
+    if (hasZoom && rawZoom <= 11.5) {
+      const nomZoom = rawZoom <= 6.5 ? 5 : rawZoom <= 8.5 ? 8 : 10;
+      const revData = await fetchNominatimReverse(nomZoom);
+      const { place: regionPlace, wikiContextHint, osmWikipediaTag } = buildRegionPlace({
+        lat,
+        lng,
+        revData,
+        hintName,
+        nomZoom,
+        preferLocalArea: false
+      });
+      const wiki = await fetchWikipediaSummary(regionPlace.name, wikiContextHint, osmWikipediaTag);
+      if (wiki) {
+        regionPlace.wikiSummary = wiki.extract;
+        regionPlace.wikiDescription = wiki.description;
+        regionPlace.wikiUrl = wiki.articleUrl;
+        regionPlace.heroPhotoUrl = wiki.originalImageUrl || wiki.thumbnailUrl;
+      }
+      place = attachRealDbState(regionPlace, userId);
+      return res.json({ place });
+    }
+
+    // TIER 2: Medium Zoom (Town / Suburb / Locality / Village View + Notable Landmarks)
+    if (hasZoom && rawZoom > 11.5 && rawZoom < 15) {
+      const notableQl = `[out:json][timeout:5];(nwr["tourism"]["name"](around:90,${lat},${lng});nwr["historic"]["name"](around:90,${lat},${lng});nwr["railway"="station"]["name"](around:90,${lat},${lng});nwr["amenity"~"^(hospital|university|college|bus_station|place_of_worship|marketplace)$"]["name"](around:90,${lat},${lng}););out center 4;`;
+      const [osmElements, revData] = await Promise.all([
+        queryOverpass(notableQl),
+        fetchNominatimReverse(14)
+      ]);
+
+      let closestPoi = null;
+      let closestTags = null;
+      let closestDist = Infinity;
+      if (Array.isArray(osmElements)) {
+        for (const el of osmElements) {
+          const mapped = mapOsmTagsToPlace(el, lat, lng, 'place');
+          if (!mapped) continue;
+          const d = getDistanceKm(lat, lng, mapped.lat, mapped.lng);
+          if (d < closestDist) {
+            closestDist = d;
+            closestPoi = mapped;
+            closestTags = el.tags || {};
+          }
+        }
+      }
+
+      if (closestPoi) {
+        const revExtra = revData?.extratags || {};
+        place = {
+          ...closestPoi,
+          address: closestPoi.address || revData?.display_name || '',
+          opening_hours: closestPoi.opening_hours || revExtra.opening_hours || undefined,
+          phone: closestPoi.phone || revExtra.phone || revExtra['contact:phone'] || undefined,
+          website: closestPoi.website || revExtra.website || revExtra['contact:website'] || undefined,
+          isDroppedPin: false,
+          isRegion: false
+        };
+        if (closestTags?.wikipedia || closestTags?.tourism || closestTags?.historic) {
+          const contextHint = revData?.address?.city || revData?.address?.state || '';
+          const wiki = await fetchWikipediaSummary(place.name, contextHint, closestTags?.wikipedia || '');
+          if (wiki) {
+            place.wikiSummary = wiki.extract;
+            place.wikiDescription = wiki.description;
+            place.wikiUrl = wiki.articleUrl;
+            place.heroPhotoUrl = wiki.originalImageUrl || wiki.thumbnailUrl;
+          }
+        }
+      } else {
+        const { place: areaPlace, wikiContextHint, osmWikipediaTag } = buildRegionPlace({
+          lat,
+          lng,
+          revData,
+          hintName,
+          nomZoom: 14,
+          preferLocalArea: true
+        });
+        const wiki = await fetchWikipediaSummary(areaPlace.name, wikiContextHint, osmWikipediaTag);
+        if (wiki) {
+          areaPlace.wikiSummary = wiki.extract;
+          areaPlace.wikiDescription = wiki.description;
+          areaPlace.wikiUrl = wiki.articleUrl;
+          areaPlace.heroPhotoUrl = wiki.originalImageUrl || wiki.thumbnailUrl;
+        }
+        place = areaPlace;
+      }
+
+      place = attachRealDbState(place, userId);
+      return res.json({ place });
+    }
+
+    // TIER 3: Close-up Zoom (Street / Building / Exact POI View) or No Zoom Passed
+    const ql = `[out:json][timeout:6];nwr["name"](around:65,${lat},${lng});out center 5;`;
+    const [osmElements, revData] = await Promise.all([queryOverpass(ql), fetchNominatimReverse(18)]);
 
     // Find closest named OSM element within 65m
     let closestPoi = null;
+    let closestTags = null;
     let closestDist = Infinity;
     if (Array.isArray(osmElements)) {
       for (const el of osmElements) {
@@ -549,13 +933,25 @@ router.get('/inspect-point', async (req, res) => {
         if (d < closestDist) {
           closestDist = d;
           closestPoi = mapped;
+          closestTags = el.tags || {};
         }
       }
     }
 
-    let place;
     const revAddr = revData?.display_name || '';
     const revExtra = revData?.extratags || {};
+    const revType = String(revData?.addresstype || revData?.type || '').toLowerCase();
+    const isAdminSettlement = [
+      'city',
+      'town',
+      'village',
+      'suburb',
+      'municipality',
+      'state_district',
+      'state',
+      'administrative'
+    ].includes(revType);
+
     const revShortName =
       revData?.name ||
       revData?.namedetails?.['name:en'] ||
@@ -580,8 +976,36 @@ router.get('/inspect-point', async (req, res) => {
         opening_hours: closestPoi.opening_hours || revExtra.opening_hours || undefined,
         phone: closestPoi.phone || revExtra.phone || revExtra['contact:phone'] || undefined,
         website: closestPoi.website || revExtra.website || revExtra['contact:website'] || undefined,
-        isDroppedPin: false
+        isDroppedPin: false,
+        isRegion: false
       };
+      if (closestTags?.wikipedia || closestTags?.tourism || closestTags?.historic) {
+        const contextHint = revData?.address?.city || revData?.address?.state || '';
+        const wiki = await fetchWikipediaSummary(place.name, contextHint, closestTags?.wikipedia || '');
+        if (wiki) {
+          place.wikiSummary = wiki.extract;
+          place.wikiDescription = wiki.description;
+          place.wikiUrl = wiki.articleUrl;
+          place.heroPhotoUrl = wiki.originalImageUrl || wiki.thumbnailUrl;
+        }
+      }
+    } else if (isAdminSettlement) {
+      const { place: regionPlace, wikiContextHint, osmWikipediaTag } = buildRegionPlace({
+        lat,
+        lng,
+        revData,
+        hintName,
+        nomZoom: 10,
+        preferLocalArea: revType === 'suburb' || revType === 'village'
+      });
+      const wiki = await fetchWikipediaSummary(regionPlace.name, wikiContextHint, osmWikipediaTag);
+      if (wiki) {
+        regionPlace.wikiSummary = wiki.extract;
+        regionPlace.wikiDescription = wiki.description;
+        regionPlace.wikiUrl = wiki.articleUrl;
+        regionPlace.heroPhotoUrl = wiki.originalImageUrl || wiki.thumbnailUrl;
+      }
+      place = regionPlace;
     } else {
       const mergedAbout = extractRealAboutTags(revExtra);
       const amenities = [];
@@ -604,36 +1028,12 @@ router.get('/inspect-point', async (req, res) => {
         price_level: null,
         amenities,
         aboutTags: mergedAbout,
-        isDroppedPin: true
+        isDroppedPin: true,
+        isRegion: false
       };
     }
 
-    // Attach real TripSync DB counts & user saved/label state
-    try {
-      const revStats = db
-        .prepare('SELECT AVG(rating) as avgRating, COUNT(*) as cnt FROM place_reviews WHERE place_id = ?')
-        .get(place.id);
-      if (revStats && revStats.cnt > 0) {
-        place.rating = Math.round(revStats.avgRating * 10) / 10;
-        place.reviewCount = revStats.cnt;
-      } else {
-        place.rating = null;
-        place.reviewCount = 0;
-      }
-      const updStats = db.prepare('SELECT COUNT(*) as cnt FROM place_updates WHERE place_id = ?').get(place.id);
-      place.updatesCount = updStats?.cnt || 0;
-      const phoStats = db.prepare('SELECT COUNT(*) as cnt FROM place_photos WHERE place_id = ?').get(place.id);
-      place.photosCount = phoStats?.cnt || 0;
-
-      if (userId) {
-        const pinRow = db
-          .prepare('SELECT is_saved, custom_label FROM user_place_pins WHERE user_id = ? AND place_id = ?')
-          .get(userId, place.id);
-        place.isSaved = Boolean(pinRow?.is_saved);
-        place.customLabel = pinRow?.custom_label || '';
-      }
-    } catch {}
-
+    place = attachRealDbState(place, userId);
     res.json({ place });
   } catch (err) {
     res.status(500).json({ error: err.message });

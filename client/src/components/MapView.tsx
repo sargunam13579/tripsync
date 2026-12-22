@@ -252,16 +252,17 @@ function MapTapInspector({
   onInspect
 }: {
   disabled: boolean;
-  onInspect: (lat: number, lng: number) => void;
+  onInspect: (lat: number, lng: number, zoom: number) => void;
 }) {
+  const map = useMap();
   useMapEvents({
     click(e) {
       if (disabled) return;
-      onInspect(e.latlng.lat, e.latlng.lng);
+      onInspect(e.latlng.lat, e.latlng.lng, map.getZoom());
     },
     contextmenu(e) {
       if (disabled) return;
-      onInspect(e.latlng.lat, e.latlng.lng);
+      onInspect(e.latlng.lat, e.latlng.lng, map.getZoom());
     }
   });
   return null;
@@ -626,13 +627,14 @@ export const MapView: React.FC<MapViewProps> = ({
     );
   };
 
-  const handleInspectPoint = async (lat: number, lng: number, hintName?: string) => {
+  const handleInspectPoint = async (lat: number, lng: number, hintName?: string, zoomLevel?: number) => {
     const reqId = ++inspectReqIdRef.current;
     const fallbackId = `pin-${lat.toFixed(4)}-${lng.toFixed(4)}`;
+    const isRegionZoom = zoomLevel != null && zoomLevel < 15;
     setDroppedPin({ lat, lng });
     setSelectedPlaceDetail({
       id: fallbackId,
-      name: hintName || 'Inspecting location...',
+      name: hintName || (isRegionZoom ? 'Loading area details...' : 'Inspecting location...'),
       category: 'place',
       lat,
       lng,
@@ -641,7 +643,8 @@ export const MapView: React.FC<MapViewProps> = ({
       price_level: null,
       amenities: [],
       isLoading: true,
-      isDroppedPin: true
+      isDroppedPin: !isRegionZoom,
+      isRegion: isRegionZoom
     });
 
     try {
@@ -650,19 +653,23 @@ export const MapView: React.FC<MapViewProps> = ({
           lat,
           lng,
           name: hintName || undefined,
+          zoom: zoomLevel != null ? Math.round(zoomLevel * 10) / 10 : undefined,
           userId: currentUser?.id || undefined
         },
-        timeout: 7000
+        timeout: 9000
       });
       if (reqId !== inspectReqIdRef.current) return;
       if (res.data?.place) {
-        setSelectedPlaceDetail({ ...res.data.place, isLoading: false });
+        const fetchedPlace: RichPlace = res.data.place;
+        setDroppedPin({ lat: fetchedPlace.lat, lng: fetchedPlace.lng });
+        setSelectedPlaceDetail({ ...fetchedPlace, isLoading: false });
         return;
       }
     } catch {}
 
     // Offline / cold-start fallback using real Nominatim reverse geocode (zero fake ratings/hours)
-    const revAddr = await reverseGeocode(lat, lng);
+    const nomZoom = zoomLevel != null ? (zoomLevel <= 11.5 ? 10 : zoomLevel < 15 ? 14 : 18) : undefined;
+    const revAddr = await reverseGeocode(lat, lng, nomZoom);
     if (reqId !== inspectReqIdRef.current) return;
     const existingPin = userPins.find((p) => p.placeId === fallbackId);
     setSelectedPlaceDetail({
@@ -678,7 +685,9 @@ export const MapView: React.FC<MapViewProps> = ({
       amenities: [],
       aboutTags: [],
       isLoading: false,
-      isDroppedPin: true,
+      isDroppedPin: !isRegionZoom,
+      isRegion: isRegionZoom,
+      placeType: isRegionZoom ? (zoomLevel! <= 11.5 ? 'City' : 'Area') : undefined,
       isSaved: existingPin?.isSaved || false,
       customLabel: existingPin?.customLabel || ''
     });
@@ -1585,7 +1594,13 @@ export const MapView: React.FC<MapViewProps> = ({
     addToSearchHistory({ name: item.display_name, address: item.display_name, lat: loc.lat, lng: loc.lng });
     onSelectPlaceToNavigate?.(loc);
     setSearchResults([]);
-    handleInspectPoint(loc.lat, loc.lng, item.display_name.split(',')[0]);
+    const cat = (item.category || '').toLowerCase();
+    const searchZoom = ['city', 'town', 'state', 'administrative', 'county', 'district', 'municipality'].includes(cat)
+      ? 10
+      : ['village', 'suburb', 'locality', 'neighbourhood'].includes(cat)
+        ? 13
+        : undefined;
+    handleInspectPoint(loc.lat, loc.lng, item.display_name.split(',')[0], searchZoom);
   };
 
   const currentNavStep = activeRoute?.steps?.[currentStepIdx] || activeRoute?.steps?.[0];
@@ -1969,7 +1984,7 @@ export const MapView: React.FC<MapViewProps> = ({
               setCompassFollow(false);
             }}
           />
-          <MapTapInspector disabled={isNavigating || isDirectionsMode} onInspect={(lat, lng) => handleInspectPoint(lat, lng)} />
+          <MapTapInspector disabled={isNavigating || isDirectionsMode} onInspect={(lat, lng, zoom) => handleInspectPoint(lat, lng, undefined, zoom)} />
           <MapRecenter
             userLocation={userLocation}
             searchedLocation={searchedLocation}
@@ -2301,7 +2316,7 @@ export const MapView: React.FC<MapViewProps> = ({
               eventHandlers={{
                 click: (e) => {
                   L.DomEvent.stopPropagation(e);
-                  handleInspectPoint(droppedPin.lat, droppedPin.lng);
+                  handleInspectPoint(droppedPin.lat, droppedPin.lng, selectedPlaceDetail?.name, viewportCenter?.zoom);
                 }
               }}
             />

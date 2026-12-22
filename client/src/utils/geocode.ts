@@ -326,19 +326,29 @@ export async function geocodeSearch(
   return combined;
 }
 
-export async function reverseGeocode(lat: number, lng: number): Promise<string> {
+export async function reverseGeocode(lat: number, lng: number, zoom?: number): Promise<string> {
   try {
+    const zoomParam = zoom != null ? `&zoom=${Math.round(zoom)}` : '';
     const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&accept-language=en`
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}${zoomParam}&accept-language=en`
     );
     const data = await res.json();
     if (data?.address) {
       const a = data.address;
-      const parts = [
-        a.road || a.neighbourhood || a.suburb || a.amenity || a.tourism,
-        a.city || a.town || a.village || a.state_district,
-        a.state
-      ].filter(Boolean);
+      const parts =
+        zoom != null && zoom <= 11
+          ? [a.city || a.town || a.state_district || a.county, a.state, a.country].filter(Boolean)
+          : zoom != null && zoom <= 14
+            ? [
+                a.suburb || a.town || a.village || a.neighbourhood,
+                a.city || a.state_district,
+                a.state
+              ].filter(Boolean)
+            : [
+                a.road || a.neighbourhood || a.suburb || a.amenity || a.tourism,
+                a.city || a.town || a.village || a.state_district,
+                a.state
+              ].filter(Boolean);
       const unique = Array.from(new Set(parts));
       if (unique.length > 0) return unique.join(', ');
     }

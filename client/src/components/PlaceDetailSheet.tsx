@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Bookmark,
   Camera,
   Clock,
@@ -24,6 +25,7 @@ import { Share } from '@capacitor/share';
 import { Place, User } from '../types';
 import { api } from '../services/api';
 import { fetchStreetPhotos, StreetPhoto } from '../utils/mapExtras';
+import { fetchPointWeather, RouteWeather } from '../utils/weather';
 import {
   evaluateOsmOpeningHours,
   resizeImageToPlacePhoto,
@@ -67,6 +69,13 @@ export interface RichPlace extends Omit<Place, 'rating' | 'price_level'> {
   aboutTags?: { key: string; value: string }[];
   isLoading?: boolean;
   isDroppedPin?: boolean;
+  isRegion?: boolean;
+  placeType?: string;
+  subtitle?: string;
+  wikiSummary?: string;
+  wikiDescription?: string;
+  wikiUrl?: string;
+  heroPhotoUrl?: string;
   isSaved?: boolean;
   customLabel?: string;
 }
@@ -116,6 +125,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
+  const [weather, setWeather] = useState<RouteWeather | null>(null);
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Label editor state
@@ -138,6 +149,8 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
     setActiveTab('overview');
     setShowLabelEditor(false);
+    setSummaryExpanded(false);
+    setWeather(null);
     setLabelDraft(userPin?.customLabel || place.customLabel || '');
     setReviews([]);
     setAvgRating(null);
@@ -145,6 +158,12 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     setTravelerPhotos([]);
     setWikiPhotos([]);
     setLoadingPhotos(true);
+
+    fetchPointWeather(place.lat, place.lng)
+      .then((w) => {
+        if (!cancelled) setWeather(w);
+      })
+      .catch(() => {});
 
     const encId = encodeURIComponent(place.id);
     api
@@ -168,7 +187,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
         .get(`/places/${encId}/photos`)
         .then((res) => (Array.isArray(res.data?.photos) ? res.data.photos : []))
         .catch(() => []),
-      fetchStreetPhotos(place.lat, place.lng, 1500).catch(() => [])
+      fetchStreetPhotos(place.lat, place.lng, place.isRegion ? 5000 : 1500).catch(() => [])
     ])
       .then(([userPh, wmPh]) => {
         if (cancelled) return;
@@ -338,10 +357,13 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const hasHeroPhoto = Boolean(place.heroPhotoUrl);
+  const totalPhotoCount = (hasHeroPhoto ? 1 : 0) + travelerPhotos.length + wikiPhotos.length;
+
   const tabs: { id: SheetTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'reviews', label: `Reviews${realReviewCount > 0 ? ` (${realReviewCount})` : ''}` },
-    { id: 'photos', label: `Photos${travelerPhotos.length + wikiPhotos.length > 0 ? ` (${travelerPhotos.length + wikiPhotos.length})` : ''}` },
+    { id: 'photos', label: `Photos${totalPhotoCount > 0 ? ` (${totalPhotoCount})` : ''}` },
     { id: 'updates', label: `Updates${updates.length > 0 ? ` (${updates.length})` : ''}` },
     { id: 'about', label: 'About' }
   ];
@@ -374,9 +396,33 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                     <Tag className="w-2.5 h-2.5" /> {customLabel}
                   </span>
                 )}
-                <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
-                  {place.isDroppedPin ? 'Dropped Pin' : (place.subcategory || place.category).replace(/_/g, ' ')}
+                <span
+                  className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded border ${
+                    place.isRegion
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                  }`}
+                >
+                  {place.isRegion
+                    ? place.placeType || 'City'
+                    : place.isDroppedPin
+                      ? 'Dropped Pin'
+                      : (place.subcategory || place.category).replace(/_/g, ' ')}
                 </span>
+                {weather && (
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
+                      weather.isRainAlert
+                        ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
+                        : 'bg-slate-800 text-slate-200 border-slate-700'
+                    }`}
+                  >
+                    <span>{weather.emoji}</span>
+                    <span>
+                      {weather.tempC}°C · {weather.label}
+                    </span>
+                  </span>
+                )}
                 {place.distanceKm != null && (
                   <span className="text-[11px] text-emerald-400 font-semibold">{place.distanceKm} km away</span>
                 )}
@@ -386,30 +432,37 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                 {place.name}
               </h3>
 
-              {/* Honest Rating & Real OSM Open/Closed Row */}
-              {!place.isLoading && (
-                <div className="flex items-center gap-2.5 text-xs flex-wrap">
-                  {realRating !== null && realReviewCount > 0 ? (
-                    <span className="font-bold text-amber-400 flex items-center gap-1">
-                      <Star className="w-3.5 h-3.5 fill-amber-400" />
-                      {realRating}
-                      <span className="text-slate-400 font-normal">({realReviewCount} TripSync)</span>
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-slate-400">No TripSync ratings yet</span>
-                  )}
-
-                  {hoursEval && hoursEval.status !== 'unknown' && (
-                    <span
-                      className={`text-[11px] font-bold ${
-                        hoursEval.status === 'open' ? 'text-emerald-400' : 'text-rose-400'
-                      }`}
-                    >
-                      • {hoursEval.status === 'open' ? 'Open now' : 'Closed'}
-                    </span>
-                  )}
-                </div>
+              {(place.subtitle || place.wikiDescription) && !place.isLoading && (
+                <p className="text-xs text-slate-300 font-medium leading-snug">
+                  {place.subtitle || place.wikiDescription}
+                </p>
               )}
+
+              {/* Honest Rating & Real OSM Open/Closed Row */}
+              {!place.isLoading &&
+                (realRating !== null && realReviewCount > 0 || !place.isRegion || (hoursEval && hoursEval.status !== 'unknown')) && (
+                  <div className="flex items-center gap-2.5 text-xs flex-wrap">
+                    {realRating !== null && realReviewCount > 0 ? (
+                      <span className="font-bold text-amber-400 flex items-center gap-1">
+                        <Star className="w-3.5 h-3.5 fill-amber-400" />
+                        {realRating}
+                        <span className="text-slate-400 font-normal">({realReviewCount} TripSync)</span>
+                      </span>
+                    ) : !place.isRegion ? (
+                      <span className="text-[11px] text-slate-400">No TripSync ratings yet</span>
+                    ) : null}
+
+                    {hoursEval && hoursEval.status !== 'unknown' && (
+                      <span
+                        className={`text-[11px] font-bold ${
+                          hoursEval.status === 'open' ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        • {hoursEval.status === 'open' ? 'Open now' : 'Closed'}
+                      </span>
+                    )}
+                  </div>
+                )}
             </div>
 
             <button
@@ -579,9 +632,75 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
             </div>
           ) : (
             <>
-              {/* TAB 1: OVERVIEW */}
+              {/* TAB 1: OVERVIEW (Google-Maps-Style Hero Gallery + Summary + Details) */}
               {activeTab === 'overview' && (
                 <div className="space-y-3 text-xs">
+                  {/* Top Photo Strip */}
+                  {(place.heroPhotoUrl || travelerPhotos.length > 0 || wikiPhotos.length > 0) && (
+                    <div className="flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                      {place.heroPhotoUrl && (
+                        <img
+                          src={place.heroPhotoUrl}
+                          alt={place.name}
+                          onClick={() => setLightboxImg(place.heroPhotoUrl!)}
+                          className="w-48 h-32 rounded-2xl object-cover border border-slate-700 shrink-0 cursor-pointer bg-slate-950"
+                        />
+                      )}
+                      {travelerPhotos.slice(0, 4).map((p) => (
+                        <img
+                          key={p.id}
+                          src={p.image_data}
+                          alt={p.caption || place.name}
+                          onClick={() => setLightboxImg(p.image_data)}
+                          className="w-32 h-32 rounded-2xl object-cover border border-slate-700 shrink-0 cursor-pointer bg-slate-950"
+                        />
+                      ))}
+                      {wikiPhotos.slice(0, 6).map((p) => (
+                        <img
+                          key={p.id}
+                          src={p.thumbUrl}
+                          alt={p.title}
+                          onClick={() => setLightboxImg(p.url)}
+                          className="w-32 h-32 rounded-2xl object-cover border border-slate-700 shrink-0 cursor-pointer bg-slate-950"
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Real Wikipedia Summary Card */}
+                  {place.wikiSummary && (
+                    <div className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                          <span>{place.isRegion ? `About ${place.name}` : place.wikiDescription || `About ${place.name}`}</span>
+                        </span>
+                        {place.wikiUrl && (
+                          <a
+                            href={place.wikiUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] font-bold text-indigo-300 hover:text-indigo-200 inline-flex items-center gap-1 shrink-0"
+                          >
+                            Wikipedia <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
+                      <p className={`text-xs text-slate-200 leading-relaxed ${summaryExpanded ? '' : 'line-clamp-5'}`}>
+                        {place.wikiSummary}
+                      </p>
+                      {place.wikiSummary.length > 220 && (
+                        <button
+                          type="button"
+                          onClick={() => setSummaryExpanded((v) => !v)}
+                          className="text-[11px] font-bold text-indigo-300 hover:text-indigo-200"
+                        >
+                          {summaryExpanded ? 'Show less' : 'Read more'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {place.address && (
                     <div className="flex items-start gap-2.5 text-slate-200 bg-slate-800/50 border border-slate-800 rounded-xl p-3">
                       <MapPin className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
@@ -590,29 +709,40 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   )}
 
                   <div className="bg-slate-800/50 border border-slate-800 rounded-xl p-3 space-y-2.5">
-                    <div className="flex items-start gap-2.5">
-                      <Clock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      {hoursEval ? (
-                        <div>
-                          <span
-                            className={`font-bold ${
-                              hoursEval.status === 'open'
-                                ? 'text-emerald-400'
-                                : hoursEval.status === 'closed'
-                                  ? 'text-rose-400'
-                                  : 'text-slate-200'
-                            }`}
-                          >
-                            {hoursEval.detail}
-                          </span>
-                          <span className="block text-[10px] text-slate-500 mt-0.5">
-                            Source: OpenStreetMap
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-slate-400">Opening hours not listed on OpenStreetMap</span>
-                      )}
-                    </div>
+                    {(!place.isRegion || Boolean(hoursEval)) && (
+                      <div className="flex items-start gap-2.5">
+                        <Clock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                        {hoursEval ? (
+                          <div>
+                            <span
+                              className={`font-bold ${
+                                hoursEval.status === 'open'
+                                  ? 'text-emerald-400'
+                                  : hoursEval.status === 'closed'
+                                    ? 'text-rose-400'
+                                    : 'text-slate-200'
+                              }`}
+                            >
+                              {hoursEval.detail}
+                            </span>
+                            <span className="block text-[10px] text-slate-500 mt-0.5">
+                              Source: OpenStreetMap
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Opening hours not listed on OpenStreetMap</span>
+                        )}
+                      </div>
+                    )}
+
+                    {weather?.isRainAlert && (
+                      <div className="flex items-center gap-2 text-sky-200 bg-sky-500/10 border border-sky-500/30 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold">
+                        <span>{weather.emoji}</span>
+                        <span>
+                          {weather.label} nearby · {weather.rainProbPct}% rain chance in next few hours
+                        </span>
+                      </div>
+                    )}
 
                     {place.phone && (
                       <a href={`tel:${place.phone}`} className="flex items-center gap-2.5 text-indigo-300 hover:underline">
@@ -640,35 +770,6 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                       </span>
                     </div>
                   </div>
-
-                  {/* Quick preview of real Wikimedia / Traveler photos */}
-                  {(travelerPhotos.length > 0 || wikiPhotos.length > 0) && (
-                    <div className="space-y-1.5">
-                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                        Photos
-                      </span>
-                      <div className="flex gap-2 overflow-x-auto pb-1">
-                        {travelerPhotos.slice(0, 4).map((p) => (
-                          <img
-                            key={p.id}
-                            src={p.image_data}
-                            alt={p.caption || place.name}
-                            onClick={() => setLightboxImg(p.image_data)}
-                            className="w-24 h-20 rounded-xl object-cover border border-slate-700 shrink-0 cursor-pointer"
-                          />
-                        ))}
-                        {wikiPhotos.slice(0, 4).map((p) => (
-                          <img
-                            key={p.id}
-                            src={p.thumbUrl}
-                            alt={p.title}
-                            onClick={() => setLightboxImg(p.url)}
-                            className="w-24 h-20 rounded-xl object-cover border border-slate-700 shrink-0 cursor-pointer"
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
 
                   <div className="flex gap-2 pt-1">
                     <button
@@ -782,16 +883,27 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                     </button>
                   </div>
 
-                  {loadingPhotos ? (
+                  {loadingPhotos && !place.heroPhotoUrl ? (
                     <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-400">
                       <Loader2 className="w-4 h-4 animate-spin text-indigo-400" /> Loading photos...
                     </div>
-                  ) : travelerPhotos.length === 0 && wikiPhotos.length === 0 ? (
+                  ) : !place.heroPhotoUrl && travelerPhotos.length === 0 && wikiPhotos.length === 0 ? (
                     <p className="text-xs text-slate-500 bg-slate-800/40 border border-slate-800 rounded-xl p-4 text-center">
                       No photos available for this spot yet. Upload the first photo using Add Photo above!
                     </p>
                   ) : (
                     <div className="grid grid-cols-2 gap-2">
+                      {place.heroPhotoUrl && (
+                        <div
+                          onClick={() => setLightboxImg(place.heroPhotoUrl!)}
+                          className="rounded-xl overflow-hidden border border-slate-700 bg-slate-950 cursor-pointer"
+                        >
+                          <img src={place.heroPhotoUrl} alt={place.name} className="w-full h-28 object-cover" />
+                          <div className="px-2 py-1 text-[10px] text-emerald-300 truncate">
+                            Wikipedia / Wikimedia
+                          </div>
+                        </div>
+                      )}
                       {travelerPhotos.map((p) => (
                         <div
                           key={p.id}
@@ -869,9 +981,28 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                 </div>
               )}
 
-              {/* TAB 5: ABOUT (Real OpenStreetMap Metadata Only) */}
+              {/* TAB 5: ABOUT (Real OpenStreetMap & Wikipedia Metadata Only) */}
               {activeTab === 'about' && (
                 <div className="space-y-3 text-xs">
+                  {place.wikiSummary && (
+                    <div className="bg-slate-800/50 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-emerald-300">Wikipedia Summary</span>
+                        {place.wikiUrl && (
+                          <a
+                            href={place.wikiUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] font-bold text-indigo-300 hover:underline inline-flex items-center gap-1"
+                          >
+                            Source <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-200 leading-relaxed">{place.wikiSummary}</p>
+                    </div>
+                  )}
+
                   {place.amenities && place.amenities.length > 0 && (
                     <div className="space-y-1.5">
                       <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
@@ -907,7 +1038,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
 
                   <div className="bg-slate-800/40 border border-slate-800 rounded-xl p-3 space-y-1 text-[11px] text-slate-400">
                     <p>
-                      <strong className="text-slate-300">Data Source:</strong> OpenStreetMap &amp; TripSync Community
+                      <strong className="text-slate-300">Data Source:</strong> OpenStreetMap, Wikipedia &amp; TripSync Community
                     </p>
                     <p className="font-mono">
                       <strong className="text-slate-300 font-sans">Coordinates:</strong> {place.lat.toFixed(6)}, {place.lng.toFixed(6)}
