@@ -2291,26 +2291,44 @@ export const MapView: React.FC<MapViewProps> = ({
     setLocationMode((prev) => (prev === 'compass' ? 'centered' : prev));
   };
 
-  const handleLocationCompassClick = async () => {
-    if (locationMode === 'centered') {
-      // Stage 2 -> Stage 3: enable live Heading-Up Compass mode (Blue Compass)
-      setManualBearing(0);
-      setLocationMode('compass');
-      setCompassFollow(true);
-      if (userLocation) {
-        setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
-      }
-      return;
-    }
-
+  const handleToggleHeadingCompass = async () => {
     if (locationMode === 'compass') {
-      // Stage 3 -> Stage 2: snap back to North-Up while staying centered
-      setLocationMode('centered');
       setCompassFollow(false);
+      setManualBearing(0);
+      setLocationMode('centered');
       return;
     }
 
-    // Stage 1 -> Stage 2: center on live GPS (instant recenter + accurate refresh only if user didn't pan/zoom)
+    setManualBearing(0);
+    setLocationMode('compass');
+    setCompassFollow(true);
+
+    if (userLocation) {
+      setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
+      return;
+    }
+
+    const reqInteractSeq = userInteractSeqRef.current;
+    setIsLocating(true);
+    try {
+      const fix = await getAccurateCurrentLocation();
+      const loc = { lat: fix.lat, lng: fix.lng };
+      onUpdateUserLocation?.(loc);
+      if (userInteractSeqRef.current === reqInteractSeq) {
+        setRecenterTarget({ lat: fix.lat, lng: fix.lng, seq: Date.now() });
+        setLocationMode('compass');
+        setCompassFollow(true);
+      }
+    } catch (err: any) {
+      setLocationMode('free');
+      setCompassFollow(false);
+      alert(err?.message || 'Unable to retrieve GPS location. Please turn on Location/GPS.');
+    } finally {
+      setIsLocating(false);
+    }
+  };
+
+  const handleCenterCurrentLocation = async () => {
     const reqInteractSeq = userInteractSeqRef.current;
     if (userLocation) {
       setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
@@ -2748,11 +2766,13 @@ export const MapView: React.FC<MapViewProps> = ({
       )}
 
       {/* Top-Right Red & White North Compass (shown whenever map is rotated via compass OR 2-finger twist) */}
-      {!isKeyboardOpen && !isNavigating && !isDirectionsMode && isMapRotated && (
+      {!isKeyboardOpen && !isNavigating && isMapRotated && (
         <button
           type="button"
           onClick={handleResetNorth}
-          className="absolute top-20 right-3 z-20 w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-all"
+          className={`absolute ${
+            isDirectionsMode ? 'top-44' : 'top-20'
+          } right-3 z-20 w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-all`}
           title="Reset North-Up"
           aria-label="Reset map to North-Up"
         >
@@ -2762,13 +2782,13 @@ export const MapView: React.FC<MapViewProps> = ({
             style={{ transform: `rotate(${-Math.round(smoothBearing)}deg)` }}
           >
             <polygon points="12,3 15.2,12 8.8,12" fill="#dc2626" />
-            <polygon points="12,21 15.2,12 8.8,12" fill="#94a3b8" />
+            <polygon points="12,21 15.2,12 8.8,12" fill="#cbd5e1" stroke="#94a3b8" strokeWidth="0.4" />
             <circle cx="12" cy="12" r="1.4" fill="#ffffff" />
           </svg>
         </button>
       )}
 
-      {/* Right Floating Map Controls: 3-Stage My Location / Compass + Directions */}
+      {/* Right Floating Map Controls: Separate Heading-Up Compass, Current Location, and Directions */}
       {!isKeyboardOpen && !isNavigating && (
         <div
           className={`absolute ${
@@ -2779,10 +2799,10 @@ export const MapView: React.FC<MapViewProps> = ({
                 : 'bottom-6'
           } right-3 z-20 flex flex-col gap-2.5 items-center transition-all`}
         >
-          {/* 3-Stage Google-Maps-Style Location & Compass Follow Button */}
+          {/* Dedicated White / Blue Heading-Up Compass Toggle */}
           <button
             type="button"
-            onClick={handleLocationCompassClick}
+            onClick={handleToggleHeadingCompass}
             disabled={isLocating}
             className={`w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center transition-all duration-200 active:scale-90 ${
               locationMode === 'compass'
@@ -2790,28 +2810,44 @@ export const MapView: React.FC<MapViewProps> = ({
                 : 'border border-slate-200 text-slate-800'
             }`}
             title={
-              locationMode === 'free'
-                ? 'Center on My Location'
-                : locationMode === 'centered'
-                  ? 'Enable Compass Heading-Up'
-                  : 'Reset to North-Up'
+              locationMode === 'compass'
+                ? 'Disable Compass Heading-Up'
+                : 'Enable Compass Heading-Up'
             }
             aria-label={
-              locationMode === 'free'
-                ? 'Center on My Location'
-                : locationMode === 'centered'
-                  ? 'Enable Compass Heading-Up'
-                  : 'Reset to North-Up'
+              locationMode === 'compass'
+                ? 'Disable Compass Heading-Up'
+                : 'Enable Compass Heading-Up'
             }
+          >
+            <Compass
+              className={`w-5 h-5 ${
+                locationMode === 'compass' ? 'text-blue-600' : 'text-slate-800'
+              }`}
+            />
+          </button>
+
+          {/* Dedicated Current Location Recenter Button */}
+          <button
+            type="button"
+            onClick={handleCenterCurrentLocation}
+            disabled={isLocating}
+            className={`w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center transition-all duration-200 active:scale-90 ${
+              locationMode === 'centered'
+                ? 'border-2 border-blue-500/80 text-blue-600'
+                : 'border border-slate-200 text-slate-800'
+            }`}
+            title="Center on My Location"
+            aria-label="Center on My Location"
           >
             {isLocating ? (
               <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
-            ) : locationMode === 'free' ? (
-              <LocateFixed className="w-5 h-5 text-slate-800" />
-            ) : locationMode === 'centered' ? (
-              <Compass className="w-5 h-5 text-slate-900" />
             ) : (
-              <Compass className="w-5 h-5 text-blue-600" />
+              <LocateFixed
+                className={`w-5 h-5 ${
+                  locationMode === 'centered' ? 'text-blue-600' : 'text-slate-800'
+                }`}
+              />
             )}
           </button>
 
