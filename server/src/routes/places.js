@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../database/db');
 const { getDistanceKm } = require('../services/meetingPointAlgorithm');
 const { runSmartSearch } = require('../services/smartSearchEngine');
+const { computeRoutes, computeModeEtas } = require('../services/routingEngine');
 
 const router = express.Router();
 
@@ -512,6 +513,55 @@ router.get('/transit-nearby', async (req, res) => {
     res.json({ stops });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Multi-Engine, Multi-Mode Real Routing (Valhalla auto/motorcycle/pedestrian + FOSSGIS OSRM + Multi-Modal Transit)
+router.post('/route', async (req, res) => {
+  try {
+    const { waypoints, travelMode = 'driving', avoidTolls = false } = req.body || {};
+    if (!Array.isArray(waypoints) || waypoints.length < 2) {
+      return res.status(400).json({ error: 'At least 2 waypoints are required.', routes: [] });
+    }
+    const cleanWaypoints = waypoints
+      .map((wp) => ({ lat: parseFloat(wp?.lat), lng: parseFloat(wp?.lng) }))
+      .filter((wp) => Number.isFinite(wp.lat) && Number.isFinite(wp.lng));
+    if (cleanWaypoints.length < 2) {
+      return res.status(400).json({ error: 'Valid lat/lng waypoints are required.', routes: [] });
+    }
+    const allowedModes = ['driving', 'two_wheeler', 'walking', 'transit'];
+    const mode = allowedModes.includes(travelMode) ? travelMode : 'driving';
+    const result = await computeRoutes({
+      waypoints: cleanWaypoints,
+      travelMode: mode,
+      avoidTolls: Boolean(avoidTolls)
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message, routes: [] });
+  }
+});
+
+// Real Per-Mode ETA Preview (Car / Motorcycle / Walk / Transit)
+router.post('/route-etas', async (req, res) => {
+  try {
+    const { waypoints, avoidTolls = false } = req.body || {};
+    if (!Array.isArray(waypoints) || waypoints.length < 2) {
+      return res.status(400).json({ error: 'At least 2 waypoints are required.', etas: {} });
+    }
+    const cleanWaypoints = waypoints
+      .map((wp) => ({ lat: parseFloat(wp?.lat), lng: parseFloat(wp?.lng) }))
+      .filter((wp) => Number.isFinite(wp.lat) && Number.isFinite(wp.lng));
+    if (cleanWaypoints.length < 2) {
+      return res.status(400).json({ error: 'Valid lat/lng waypoints are required.', etas: {} });
+    }
+    const etas = await computeModeEtas({
+      waypoints: cleanWaypoints,
+      avoidTolls: Boolean(avoidTolls)
+    });
+    res.json({ etas });
+  } catch (err) {
+    res.status(500).json({ error: err.message, etas: {} });
   }
 });
 

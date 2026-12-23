@@ -764,6 +764,60 @@ function CachedMapTileLayer({ mapLayer }: { mapLayer: MapLayerType }) {
   return null;
 }
 
+const formatRoutePillDuration = (mins: number) => {
+  const m = Math.max(1, Math.round(mins));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem === 0 ? `${h} hr` : `${h} hr ${rem}m`;
+};
+
+const createAltRouteLabelIcon = (durationMins: number, distanceKm: number) => {
+  const dur = formatRoutePillDuration(durationMins);
+  return L.divIcon({
+    className: 'alt-route-pill-marker',
+    html: `
+      <div style="transform: translate(-50%, -50%) rotate(var(--map-counter-rot, 0deg)); transition: var(--map-counter-trans, none); width: max-content; background: rgba(255,255,255,0.96); color: #0f172a; border: 1.5px solid #475569; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 800; line-height: 1.15; white-space: nowrap; box-shadow: 0 4px 12px rgba(0,0,0,0.35); cursor: pointer; pointer-events: auto;">
+        <span>${dur}</span>
+        <span style="color: #64748b; font-weight: 700; margin-left: 4px; font-size: 10px;">${distanceKm} km</span>
+      </div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0]
+  });
+};
+
+/** Pick the point on an alternate route furthest from the selected route so ETA pills never overlap. */
+const findDivergentRoutePoint = (
+  altCoords: [number, number][],
+  selectedCoords: [number, number][]
+): [number, number] => {
+  if (altCoords.length === 0) return [0, 0];
+  if (selectedCoords.length === 0) return altCoords[Math.floor(altCoords.length / 2)];
+  const stepSel = Math.max(1, Math.floor(selectedCoords.length / 30));
+  const startIdx = Math.max(1, Math.floor(altCoords.length * 0.2));
+  const endIdx = Math.min(altCoords.length - 2, Math.floor(altCoords.length * 0.8));
+  const stepAlt = Math.max(1, Math.floor((endIdx - startIdx) / 16));
+
+  let bestPt = altCoords[Math.floor(altCoords.length / 2)];
+  let bestMinDist = -1;
+
+  for (let i = startIdx; i <= endIdx; i += stepAlt) {
+    const p = altCoords[i];
+    let minDist = Infinity;
+    for (let j = 0; j < selectedCoords.length; j += stepSel) {
+      const q = selectedCoords[j];
+      const d = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]);
+      if (d < minDist) minDist = d;
+    }
+    if (minDist > bestMinDist) {
+      bestMinDist = minDist;
+      bestPt = p;
+    }
+  }
+  return bestPt;
+};
+
 const createSettlementLabelIcon = (
   name: string,
   placeType: string,
@@ -1856,124 +1910,96 @@ export const MapView: React.FC<MapViewProps> = ({
       ...stops.map((s) => ({ lat: s.lat, lng: s.lng }))
     ];
 
+    const waypoints = [
+      { lat: startLat, lng: startLng },
+      ...combinedWaypoints.map((s) => ({ lat: s.lat, lng: s.lng })),
+      { lat: activeDestination.lat, lng: activeDestination.lng }
+    ];
+
+    const saveAndApplyRoutes = (parsedRoutes: RouteOption[], nextTransitStops: TransitStop[]) => {
+      if (!isMounted) return;
+      setTransitStops(nextTransitStops);
+      setAllRoutes(parsedRoutes);
+      setSelectedRouteIdx(0);
+      setIsLoadingRoute(false);
+      setIsRerouting(false);
+      try {
+        localStorage.setItem(
+          CACHED_ROUTE_KEY,
+          JSON.stringify({
+            destName: activeDestination.name,
+            destLat: activeDestination.lat,
+            destLng: activeDestination.lng,
+            travelMode,
+            routes: parsedRoutes.map(({ bounds: _b, ...rest }) => rest)
+          })
+        );
+      } catch {}
+    };
+
     const loadRoutes = async () => {
-      // Public Transit Multi-Modal Routing (Walk -> Bus/Metro/Rail -> Walk)
-      if (travelMode === 'transit') {
-        try {
-          const [origRes, destRes] = await Promise.all([
-            api.get('/places/transit-nearby', { params: { lat: startLat, lng: startLng, radius: 5000 } }),
-            api.get('/places/transit-nearby', { params: { lat: activeDestination.lat, lng: activeDestination.lng, radius: 5000 } })
-          ]);
-          const origStops: TransitStop[] = origRes.data?.stops || [];
-          const destStops: TransitStop[] = destRes.data?.stops || [];
-          if (!isMounted) return;
-
-          setTransitStops([...origStops.slice(0, 6), ...destStops.slice(0, 6)]);
-
-          const originStop = origStops[0];
-          const destStop = destStops[0];
-
-          if (originStop && destStop && combinedWaypoints.length === 0) {
-            const walk1Coords = `${startLng},${startLat};${originStop.lng},${originStop.lat}`;
-            const walk2Coords = `${destStop.lng},${destStop.lat};${activeDestination.lng},${activeDestination.lat}`;
-            const [w1Res, w2Res] = await Promise.all([
-              fetch(`https://router.project-osrm.org/route/v1/foot/${walk1Coords}?overview=full&geometries=geojson`).then((r) => r.json()).catch(() => null),
-              fetch(`https://router.project-osrm.org/route/v1/foot/${walk2Coords}?overview=full&geometries=geojson`).then((r) => r.json()).catch(() => null)
-            ]);
-
-            const w1Pts: [number, number][] = w1Res?.routes?.[0]?.geometry?.coordinates?.map((p: [number, number]) => [p[1], p[0]]) || [[startLat, startLng], [originStop.lat, originStop.lng]];
-            const w2Pts: [number, number][] = w2Res?.routes?.[0]?.geometry?.coordinates?.map((p: [number, number]) => [p[1], p[0]]) || [[destStop.lat, destStop.lng], [activeDestination.lat, activeDestination.lng]];
-
-            const transitDistKm = getDistanceKm(originStop.lat, originStop.lng, destStop.lat, destStop.lng);
-            const totalKm = Math.round((originStop.distanceKm + transitDistKm + destStop.distanceKm) * 10) / 10;
-            const walkMins = Math.round(((originStop.distanceKm + destStop.distanceKm) / 4.5) * 60);
-            const transitMins = Math.max(5, Math.round((transitDistKm / 26) * 60));
-            const combinedCoords: [number, number][] = [...w1Pts, [originStop.lat, originStop.lng], [destStop.lat, destStop.lng], ...w2Pts];
-
-            const transitStepList: NavigationStep[] = [
-              {
-                instruction: `Walk ${Math.round(originStop.distanceKm * 1000)}m to ${originStop.name}`,
-                roadName: originStop.name,
-                maneuverType: 'depart',
-                modifier: 'straight',
-                lat: originStop.lat,
-                lng: originStop.lng,
-                distanceM: Math.round(originStop.distanceKm * 1000)
-              },
-              {
-                instruction: `Take ${originStop.transitType.toUpperCase()}${originStop.lines ? ` (${originStop.lines})` : ''} toward ${destStop.name}`,
-                roadName: destStop.name,
-                maneuverType: 'continue',
-                modifier: 'straight',
-                lat: destStop.lat,
-                lng: destStop.lng,
-                distanceM: Math.round(transitDistKm * 1000)
-              },
-              {
-                instruction: `Walk ${Math.round(destStop.distanceKm * 1000)}m to ${activeDestination.name}`,
-                roadName: activeDestination.name,
-                maneuverType: 'arrive',
-                modifier: 'straight',
-                lat: activeDestination.lat,
-                lng: activeDestination.lng,
-                distanceM: Math.round(destStop.distanceKm * 1000)
-              }
-            ];
-
-            if (isMounted) {
-              setAllRoutes([
-                {
-                  index: 0,
-                  label: `${originStop.transitType.toUpperCase()} Transit`,
-                  coords: combinedCoords,
-                  distanceKm: totalKm,
-                  durationMins: walkMins + transitMins,
-                  steps: transitStepList,
-                  speedSegments: [{ positions: combinedCoords, color: '#8b5cf6' }],
-                  bounds: L.latLngBounds(combinedCoords),
-                  isTransit: true,
-                  transitSummary: `Walk -> ${originStop.name} (${originStop.transitType.toUpperCase()}) -> ${destStop.name}`
-                }
-              ]);
-              setSelectedRouteIdx(0);
-              setIsLoadingRoute(false);
-              return;
-            }
+      // 1) Primary: TripSync Backend Multi-Engine Routing (Valhalla auto/motorcycle/pedestrian + FOSSGIS OSRM + Multi-Modal Transit)
+      try {
+        const res = await api.post(
+          '/places/route',
+          { waypoints, travelMode, avoidTolls },
+          { timeout: 14000 }
+        );
+        const serverRoutes = res.data?.routes;
+        if (isMounted && Array.isArray(serverRoutes) && serverRoutes.length > 0) {
+          const parsedRoutes: RouteOption[] = serverRoutes
+            .filter((r: any) => Array.isArray(r.coords) && r.coords.length >= 2)
+            .map((r: any, idx: number) => ({
+              index: idx,
+              label: r.label || (idx === 0 ? 'Fastest' : `Alt ${idx + 1}`),
+              coords: r.coords,
+              distanceKm: r.distanceKm,
+              durationMins: r.durationMins,
+              steps: Array.isArray(r.steps) ? r.steps : [],
+              speedSegments: Array.isArray(r.speedSegments) ? r.speedSegments : [],
+              bounds: L.latLngBounds(r.coords),
+              isTransit: Boolean(r.isTransit),
+              transitSummary: r.transitSummary
+            }));
+          if (parsedRoutes.length > 0) {
+            saveAndApplyRoutes(parsedRoutes, Array.isArray(res.data?.transitStops) ? res.data.transitStops : []);
+            return;
           }
-        } catch {}
+        }
+      } catch (err) {
+        console.warn('Backend multi-engine route fallback:', err);
       }
 
-      if (travelMode !== 'transit') setTransitStops([]);
-      let osrmProfile = 'driving';
-      if (travelMode === 'walking') osrmProfile = 'foot';
-      else if (travelMode === 'two_wheeler') osrmProfile = 'bike';
+      // 2) Client fallback: FOSSGIS dedicated per-mode OSRM servers (then OSRM demo server)
+      const fossHosts: string[] =
+        travelMode === 'walking'
+          ? ['https://routing.openstreetmap.de/routed-foot/route/v1/driving']
+          : travelMode === 'two_wheeler'
+            ? ['https://routing.openstreetmap.de/routed-bike/route/v1/driving']
+            : ['https://routing.openstreetmap.de/routed-car/route/v1/driving'];
+      fossHosts.push('https://router.project-osrm.org/route/v1/driving');
 
-      const pointsList = [
-        `${startLng},${startLat}`,
-        ...combinedWaypoints.map((s) => `${s.lng},${s.lat}`),
-        `${activeDestination.lng},${activeDestination.lat}`
-      ];
-      const coordsPath = pointsList.join(';');
-      const profilesToTry = Array.from(new Set([osrmProfile, 'driving']));
+      const coordsPath = waypoints.map((wp) => `${wp.lng},${wp.lat}`).join(';');
       const excludeParam = avoidTolls && travelMode === 'driving' ? '&exclude=toll' : '';
 
       try {
-        for (const profile of profilesToTry) {
-          const url = `https://router.project-osrm.org/route/v1/${profile}/${coordsPath}?alternatives=true&overview=full&geometries=geojson&steps=true&annotations=speed,duration,distance${excludeParam}`;
+        for (const host of fossHosts) {
+          const url = `${host}/${coordsPath}?alternatives=3&overview=full&geometries=geojson&steps=true&annotations=speed,duration,distance${excludeParam}`;
           const response = await fetch(url);
           const data = await response.json();
 
           if (isMounted && data?.code === 'Ok' && Array.isArray(data.routes) && data.routes.length > 0) {
+            const isBikeHost = host.includes('routed-bike');
             const parsedRoutes: RouteOption[] = data.routes.slice(0, 3).map((r: any, idx: number) => {
               const coords: [number, number][] = r.geometry.coordinates.map(
                 (pt: [number, number]) => [pt[1], pt[0]] as [number, number]
               );
               const distKm = Math.round((r.distance / 1000) * 10) / 10;
               let durationMin = Math.max(1, Math.round(r.duration / 60));
-              if (travelMode === 'two_wheeler') {
-                durationMin = Math.max(1, Math.round(durationMin * 0.92));
+              if (travelMode === 'two_wheeler' && isBikeHost) {
+                durationMin = Math.max(1, Math.round((distKm / 38) * 60));
               } else if (travelMode === 'walking' && r.distance / Math.max(1, r.duration) > 2.2) {
-                durationMin = Math.max(1, Math.round((distKm / 4.8) * 60));
+                durationMin = Math.max(1, Math.round((distKm / 5.0) * 60));
               } else if (travelMode === 'transit') {
                 durationMin = Math.max(5, Math.round((distKm / 28) * 60) + 8);
               }
@@ -2014,7 +2040,9 @@ export const MapView: React.FC<MapViewProps> = ({
                 speedSegments:
                   travelMode === 'transit'
                     ? [{ positions: coords, color: '#8b5cf6' }]
-                    : buildSpeedSegmentsFromOsrm(coords, r.legs),
+                    : travelMode === 'walking'
+                      ? [{ positions: coords, color: '#0ea5e9' }]
+                      : buildSpeedSegmentsFromOsrm(coords, r.legs),
                 bounds: L.latLngBounds(coords),
                 isTransit: travelMode === 'transit',
                 transitSummary:
@@ -2022,26 +2050,12 @@ export const MapView: React.FC<MapViewProps> = ({
               };
             });
 
-            setAllRoutes(parsedRoutes);
-            setSelectedRouteIdx(0);
-            setIsLoadingRoute(false);
-            setIsRerouting(false);
-            try {
-              localStorage.setItem(
-                CACHED_ROUTE_KEY,
-                JSON.stringify({
-                  destName: activeDestination.name,
-                  destLat: activeDestination.lat,
-                  destLng: activeDestination.lng,
-                  routes: parsedRoutes.map(({ bounds: _b, ...rest }) => rest)
-                })
-              );
-            } catch {}
+            saveAndApplyRoutes(parsedRoutes, []);
             return;
           }
         }
       } catch (err) {
-        console.error('OSRM fetch error:', err);
+        console.error('Routing fallback error:', err);
       }
 
       // Offline route fallback from cache if matching destination
@@ -2095,38 +2109,55 @@ export const MapView: React.FC<MapViewProps> = ({
     );
   }, [isDirectionsMode, travelMode, activeRoute?.durationMins]);
 
-  // Fetch single lightweight driving baseline to populate Car/Bike/Train/Walk ETA badges instantly
+  // Fetch real per-mode ETAs (Car / Motorcycle / Walk / Transit) from backend multi-engine router
   useEffect(() => {
     if (!isDirectionsMode || !effectiveRouteOrigin || !activeDestination) return;
     let cancelled = false;
     const waypoints = [
-      `${effectiveRouteOrigin.lng},${effectiveRouteOrigin.lat}`,
-      ...routeStops.map((s) => `${s.lng},${s.lat}`),
-      ...stops.map((s) => `${s.lng},${s.lat}`),
-      `${activeDestination.lng},${activeDestination.lat}`
-    ].join(';');
+      { lat: effectiveRouteOrigin.lat, lng: effectiveRouteOrigin.lng },
+      ...routeStops.map((s) => ({ lat: s.lat, lng: s.lng })),
+      ...stops.map((s) => ({ lat: s.lat, lng: s.lng })),
+      { lat: activeDestination.lat, lng: activeDestination.lng }
+    ];
 
-    fetch(`https://router.project-osrm.org/route/v1/driving/${waypoints}?overview=false&steps=false`)
-      .then((r) => r.json())
-      .then((data) => {
+    api
+      .post('/places/route-etas', { waypoints, avoidTolls }, { timeout: 10000 })
+      .then((res) => {
         if (cancelled) return;
-        const rt = data?.routes?.[0];
-        if (!rt) return;
-        const distKm = rt.distance / 1000;
-        const driveMins = Math.max(1, Math.round(rt.duration / 60));
-        setModeEtas((prev) => ({
-          driving: prev.driving ?? driveMins,
-          two_wheeler: prev.two_wheeler ?? Math.max(1, Math.round(driveMins * 0.92)),
-          transit: prev.transit ?? Math.max(5, Math.round((distKm / 28) * 60) + 8),
-          walking: prev.walking ?? Math.max(1, Math.round((distKm / 4.8) * 60))
-        }));
+        const etas = res.data?.etas;
+        if (etas && typeof etas === 'object') {
+          setModeEtas((prev) => ({
+            driving: etas.driving ?? prev.driving,
+            two_wheeler: etas.two_wheeler ?? prev.two_wheeler,
+            transit: etas.transit ?? prev.transit,
+            walking: etas.walking ?? prev.walking
+          }));
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        const coordsPath = waypoints.map((w) => `${w.lng},${w.lat}`).join(';');
+        fetch(`https://router.project-osrm.org/route/v1/driving/${coordsPath}?overview=false&steps=false`)
+          .then((r) => r.json())
+          .then((data) => {
+            if (cancelled) return;
+            const rt = data?.routes?.[0];
+            if (!rt) return;
+            const distKm = rt.distance / 1000;
+            const driveMins = Math.max(1, Math.round(rt.duration / 60));
+            setModeEtas((prev) => ({
+              driving: prev.driving ?? driveMins,
+              two_wheeler: prev.two_wheeler ?? Math.max(1, Math.round(driveMins * 0.92)),
+              transit: prev.transit ?? Math.max(5, Math.round((distKm / 28) * 60) + 8),
+              walking: prev.walking ?? Math.max(1, Math.round((distKm / 4.8) * 60))
+            }));
+          })
+          .catch(() => {});
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [isDirectionsMode, effectiveRouteOrigin?.lat, effectiveRouteOrigin?.lng, activeDestination?.lat, activeDestination?.lng, routeStopsKey, stops.length]);
+  }, [isDirectionsMode, effectiveRouteOrigin?.lat, effectiveRouteOrigin?.lng, activeDestination?.lat, activeDestination?.lng, routeStopsKey, stops.length, avoidTolls]);
 
   // Fetch Traffic Signals / Toll markers when Traffic layer & destination/user exist
   useEffect(() => {
@@ -3010,56 +3041,106 @@ export const MapView: React.FC<MapViewProps> = ({
               </React.Fragment>
             ))}
 
-          {/* Unselected Alternate Routes (clickable to switch) */}
+          {/* Unselected Alternate Routes with Google-Maps-style clickable ETA pills */}
           {allRoutes.map((rt, idx) => {
             if (idx === selectedRouteIdx || rt.coords.length < 2) return null;
+            const labelPt = findDivergentRoutePoint(rt.coords, routePoints);
             return (
-              <Polyline
-                key={`alt-${idx}`}
-                positions={rt.coords}
-                color="#64748b"
-                weight={6}
-                opacity={0.7}
-                dashArray="8, 8"
-                eventHandlers={{
-                  click: () => setSelectedRouteIdx(idx)
-                }}
-              />
+              <React.Fragment key={`alt-${idx}-${rt.distanceKm}`}>
+                <Polyline
+                  positions={rt.coords}
+                  color="#0f172a"
+                  weight={8}
+                  opacity={0.55}
+                  lineCap="round"
+                  lineJoin="round"
+                  eventHandlers={{
+                    click: () => setSelectedRouteIdx(idx)
+                  }}
+                />
+                <Polyline
+                  positions={rt.coords}
+                  color="#94a3b8"
+                  weight={5}
+                  opacity={0.92}
+                  lineCap="round"
+                  lineJoin="round"
+                  eventHandlers={{
+                    click: () => setSelectedRouteIdx(idx)
+                  }}
+                />
+                <Marker
+                  position={labelPt}
+                  icon={createAltRouteLabelIcon(rt.durationMins, rt.distanceKm)}
+                  zIndexOffset={400}
+                  eventHandlers={{
+                    click: (e) => {
+                      L.DomEvent.stopPropagation(e);
+                      setSelectedRouteIdx(idx);
+                    }
+                  }}
+                />
+              </React.Fragment>
             );
           })}
 
-          {/* Selected Active Route (Speed-colored when Traffic Layer ON, otherwise vibrant Blue) */}
+          {/* Selected Active Route (mode-specific: dotted sky-blue Walk, multi-color Transit, traffic/blue Car & Bike) */}
           {routePoints.length > 1 && (
             <>
-              <Polyline
-                positions={routePoints}
-                color="#1e3a8a"
-                weight={10}
-                opacity={0.75}
-                lineCap="round"
-                lineJoin="round"
-              />
-              {showTrafficLayer && activeRoute?.speedSegments?.length ? (
-                activeRoute.speedSegments.map((seg, idx) => (
+              {travelMode === 'walking' ? (
+                <>
                   <Polyline
-                    key={`seg-${idx}`}
-                    positions={seg.positions}
-                    color={seg.color}
-                    weight={6}
-                    opacity={0.95}
+                    positions={routePoints}
+                    color="#0f172a"
+                    weight={8}
+                    opacity={0.35}
+                    dashArray="2, 11"
                     lineCap="round"
                     lineJoin="round"
                   />
-                ))
+                  <Polyline
+                    positions={routePoints}
+                    color="#0ea5e9"
+                    weight={6}
+                    opacity={0.98}
+                    dashArray="2, 11"
+                    lineCap="round"
+                    lineJoin="round"
+                  />
+                </>
               ) : (
-                <Polyline
-                  positions={routePoints}
-                  color="#3b82f6"
-                  weight={6}
-                  opacity={0.95}
-                  lineCap="round"
-                  lineJoin="round"
-                />
+                <>
+                  <Polyline
+                    positions={routePoints}
+                    color="#1e3a8a"
+                    weight={10}
+                    opacity={0.75}
+                    lineCap="round"
+                    lineJoin="round"
+                  />
+                  {(showTrafficLayer || activeRoute?.isTransit) && activeRoute?.speedSegments?.length ? (
+                    activeRoute.speedSegments.map((seg, idx) => (
+                      <Polyline
+                        key={`seg-${idx}`}
+                        positions={seg.positions}
+                        color={seg.color}
+                        weight={6}
+                        opacity={0.95}
+                        lineCap="round"
+                        lineJoin="round"
+                      />
+                    ))
+                  ) : (
+                    <Polyline
+                      positions={routePoints}
+                      color="#3b82f6"
+                      weight={6}
+                      opacity={0.95}
+                      lineCap="round"
+                      lineJoin="round"
+                    />
+                  )}
+                </>
               )}
             </>
           )}
