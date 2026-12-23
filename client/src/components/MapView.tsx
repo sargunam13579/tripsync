@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { MapContainer, Marker, Popup, Polyline, Polygon, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import {
@@ -945,12 +945,18 @@ function MapRecenter({
   searchedLocation,
   recenterTarget,
   compassFollow,
+  isNavigating = false,
+  activeCanvasW,
+  activeCanvasH,
   isVisible = true
 }: {
   userLocation?: { lat: number; lng: number } | null;
   searchedLocation?: { lat: number; lng: number; name?: string } | null;
   recenterTarget?: { lat: number; lng: number; seq: number } | null;
   compassFollow?: boolean;
+  isNavigating?: boolean;
+  activeCanvasW?: number;
+  activeCanvasH?: number;
   isVisible?: boolean;
 }) {
   const map = useMap();
@@ -968,9 +974,14 @@ function MapRecenter({
     }
   });
 
+  // Synchronously keep the center geo-coordinate locked to screen center when the rotated canvas expands/shrinks
+  useLayoutEffect(() => {
+    map.invalidateSize({ animate: false, pan: true });
+  }, [activeCanvasW, activeCanvasH, map]);
+
   useEffect(() => {
     if (!isVisible) return;
-    const sync = () => map.invalidateSize({ animate: false, pan: false });
+    const sync = () => map.invalidateSize({ animate: false, pan: true });
     sync();
     const t = setTimeout(sync, 120);
     return () => clearTimeout(t);
@@ -978,7 +989,7 @@ function MapRecenter({
 
   useEffect(() => {
     const container = map.getContainer();
-    const syncSize = () => map.invalidateSize({ animate: false, pan: false });
+    const syncSize = () => map.invalidateSize({ animate: false, pan: true });
     syncSize();
     const t1 = setTimeout(syncSize, 150);
     const t2 = setTimeout(syncSize, 500);
@@ -1000,12 +1011,12 @@ function MapRecenter({
     if (recenterTarget && recenterTarget.seq !== lastSeqRef.current) {
       lastSeqRef.current = recenterTarget.seq;
       hasCenteredInitialRef.current = true;
-      map.invalidateSize({ animate: false, pan: false });
+      map.invalidateSize({ animate: false, pan: true });
       map.flyTo([recenterTarget.lat, recenterTarget.lng], Math.max(map.getZoom(), 16), { duration: 0.7 });
       return;
     }
 
-    if (compassFollow && userLocation) {
+    if (isNavigating && compassFollow && userLocation) {
       map.panTo([userLocation.lat, userLocation.lng], { animate: true });
       return;
     }
@@ -1015,7 +1026,7 @@ function MapRecenter({
       if (key !== lastSearchKeyRef.current) {
         lastSearchKeyRef.current = key;
         hasCenteredInitialRef.current = true;
-        map.invalidateSize({ animate: false, pan: false });
+        map.invalidateSize({ animate: false, pan: true });
         map.flyTo([searchedLocation.lat, searchedLocation.lng], 15, { duration: 0.7 });
       }
       return;
@@ -1023,7 +1034,7 @@ function MapRecenter({
 
     if (userLocation && !hasCenteredInitialRef.current) {
       hasCenteredInitialRef.current = true;
-      map.invalidateSize({ animate: false, pan: false });
+      map.invalidateSize({ animate: false, pan: true });
       map.flyTo([userLocation.lat, userLocation.lng], 16, { duration: 0.8 });
     }
   }, [
@@ -1036,6 +1047,7 @@ function MapRecenter({
     recenterTarget?.lat,
     recenterTarget?.lng,
     compassFollow,
+    isNavigating,
     map
   ]);
 
@@ -1275,6 +1287,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
   // Compass / 3-Stage Location Follow & Free 2-Finger 360° Map Rotation
   const [locationMode, setLocationMode] = useState<'free' | 'centered' | 'compass'>('free');
+  const wasCenteredBeforeCompassRef = useRef(false);
   const [compassFollow, setCompassFollow] = useState(false);
   const [manualBearing, setManualBearing] = useState<number>(0);
   const [isTwistingMap, setIsTwistingMap] = useState(false);
@@ -1848,8 +1861,9 @@ export const MapView: React.FC<MapViewProps> = ({
     return () => clearTimeout(t);
   }, [isMapRotated, isTwistingMap]);
 
-  const activeCanvasW = isExpandedForRotation ? canvasSize : shellSize.w;
-  const activeCanvasH = isExpandedForRotation ? canvasSize : shellSize.h;
+  const shouldExpandCanvas = isMapRotated || isTwistingMap || isExpandedForRotation;
+  const activeCanvasW = shouldExpandCanvas ? canvasSize : shellSize.w;
+  const activeCanvasH = shouldExpandCanvas ? canvasSize : shellSize.h;
   const canvasPadX = Math.max(0, Math.round((activeCanvasW - shellSize.w) / 2));
   const canvasPadY = Math.max(0, Math.round((activeCanvasH - shellSize.h) / 2));
 
@@ -1877,7 +1891,7 @@ export const MapView: React.FC<MapViewProps> = ({
       if (delta < -180) delta += 360;
       smoothConeRef.current = prev + delta;
     }
-    cone.style.transform = `rotate(${Math.round(smoothConeRef.current)}deg)`;
+    cone.style.transform = `rotate(${smoothConeRef.current.toFixed(1)}deg)`;
   }, [effectiveHeading, isHeadingUpActive, rawBearing, hasHeadingCone, userLocation?.lat, userLocation?.lng]);
 
   useEffect(() => {
@@ -2288,44 +2302,23 @@ export const MapView: React.FC<MapViewProps> = ({
   const handleResetNorth = () => {
     setCompassFollow(false);
     setManualBearing(0);
-    setLocationMode((prev) => (prev === 'compass' ? 'centered' : prev));
+    setLocationMode((prev) =>
+      prev === 'compass' ? (wasCenteredBeforeCompassRef.current ? 'centered' : 'free') : prev
+    );
   };
 
-  const handleToggleHeadingCompass = async () => {
+  const handleToggleHeadingCompass = () => {
     if (locationMode === 'compass') {
       setCompassFollow(false);
       setManualBearing(0);
-      setLocationMode('centered');
+      setLocationMode(wasCenteredBeforeCompassRef.current ? 'centered' : 'free');
       return;
     }
 
+    wasCenteredBeforeCompassRef.current = locationMode === 'centered';
     setManualBearing(0);
     setLocationMode('compass');
     setCompassFollow(true);
-
-    if (userLocation) {
-      setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
-      return;
-    }
-
-    const reqInteractSeq = userInteractSeqRef.current;
-    setIsLocating(true);
-    try {
-      const fix = await getAccurateCurrentLocation();
-      const loc = { lat: fix.lat, lng: fix.lng };
-      onUpdateUserLocation?.(loc);
-      if (userInteractSeqRef.current === reqInteractSeq) {
-        setRecenterTarget({ lat: fix.lat, lng: fix.lng, seq: Date.now() });
-        setLocationMode('compass');
-        setCompassFollow(true);
-      }
-    } catch (err: any) {
-      setLocationMode('free');
-      setCompassFollow(false);
-      alert(err?.message || 'Unable to retrieve GPS location. Please turn on Location/GPS.');
-    } finally {
-      setIsLocating(false);
-    }
   };
 
   const handleCenterCurrentLocation = async () => {
@@ -2778,8 +2771,15 @@ export const MapView: React.FC<MapViewProps> = ({
         >
           <svg
             viewBox="0 0 24 24"
-            className="w-6 h-6 transition-transform duration-300"
-            style={{ transform: `rotate(${-Math.round(smoothBearing)}deg)` }}
+            className="w-6 h-6"
+            style={{
+              transform: `rotate(${(-smoothBearing).toFixed(1)}deg)`,
+              transition: isTwistingMap
+                ? 'none'
+                : isHeadingUpActive
+                  ? 'transform 60ms linear'
+                  : 'transform 260ms ease-out'
+            }}
           >
             <polygon points="12,3 15.2,12 8.8,12" fill="#dc2626" />
             <polygon points="12,21 15.2,12 8.8,12" fill="#cbd5e1" stroke="#94a3b8" strokeWidth="0.4" />
@@ -2953,7 +2953,11 @@ export const MapView: React.FC<MapViewProps> = ({
             zIndex: 0,
             touchAction: 'none',
             '--map-counter-rot': `${-visualAngleDeg}deg`,
-            '--map-counter-trans': isTwistingMap ? 'none' : 'transform 260ms ease-out'
+            '--map-counter-trans': isTwistingMap
+              ? 'none'
+              : isHeadingUpActive
+                ? 'transform 60ms linear'
+                : 'transform 260ms ease-out'
           } as React.CSSProperties
         }
       >
@@ -2965,7 +2969,11 @@ export const MapView: React.FC<MapViewProps> = ({
             width: `${activeCanvasW}px`,
             height: `${activeCanvasH}px`,
             transform: `translate(-50%, -50%) rotate(${visualAngleDeg}deg)`,
-            transition: isTwistingMap ? 'none' : 'transform 260ms ease-out',
+            transition: isTwistingMap
+              ? 'none'
+              : isHeadingUpActive
+                ? 'transform 60ms linear'
+                : 'transform 260ms ease-out',
             transformOrigin: 'center center'
           }}
         >
@@ -3036,6 +3044,9 @@ export const MapView: React.FC<MapViewProps> = ({
             searchedLocation={searchedLocation}
             recenterTarget={recenterTarget}
             compassFollow={compassFollow}
+            isNavigating={isNavigating}
+            activeCanvasW={activeCanvasW}
+            activeCanvasH={activeCanvasH}
             isVisible={isVisible}
           />
           {routeBounds && (

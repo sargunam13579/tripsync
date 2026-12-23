@@ -1,9 +1,15 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 
 interface DeviceLocationPlugin {
   isLocationEnabled(): Promise<{ enabled: boolean }>;
   promptEnableLocation(): Promise<{ enabled: boolean }>;
+  startCompass(): Promise<{ started: boolean; sensor?: string }>;
+  stopCompass(): Promise<{ stopped: boolean }>;
+  addListener(
+    eventName: 'compassHeading',
+    listenerFunc: (data: { heading: number }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const DeviceLocation = registerPlugin<DeviceLocationPlugin>('DeviceLocation');
@@ -292,6 +298,11 @@ export function watchAccurateLocation(onFix: (fix: GeoFix) => void): () => void 
 }
 
 export function watchCompassHeading(onHeading: (deg: number) => void): () => void {
+  let cancelled = false;
+  let webFallbackAttached = false;
+  let nativeListenerHandle: PluginListenerHandle | null = null;
+  let nativeStarted = false;
+
   let hasAbsoluteSensor = false;
   let smoothSin: number | null = null;
   let smoothCos: number | null = null;
@@ -323,7 +334,7 @@ export function watchCompassHeading(onHeading: (deg: number) => void): () => voi
       typeof event.gamma === 'number' &&
       Number.isFinite(event.gamma)
     ) {
-      // W3C tilt-compensated compass heading from Z-X'-Y'' rotation matrix
+      // Continuous gimbal-lock-free tilt-compensated heading from +Y_dev blended with -Z_dev when upright
       const z = event.alpha * degToRad;
       const x = event.beta * degToRad;
       const y = event.gamma * degToRad;
@@ -335,14 +346,20 @@ export function watchCompassHeading(onHeading: (deg: number) => void): () => voi
       const sY = Math.sin(y);
       const sZ = Math.sin(z);
 
-      const vx = -cZ * sY - sZ * sX * cY;
-      const vy = -sZ * sY + cZ * sX * cY;
+      const yEast = -sZ * cX;
+      const yNorth = cZ * cX;
+      const yUp = sX;
+      const negZEast = -cZ * sY - sZ * sX * cY;
+      const negZNorth = -sZ * sY + cZ * sX * cY;
+      const wZ = Math.max(0, yUp);
+      const east = yEast + wZ * negZEast;
+      const north = yNorth + wZ * negZNorth;
 
-      let compassRad = Math.atan(vx / vy);
-      if (vy < 0) compassRad += Math.PI;
-      else if (vx < 0) compassRad += 2 * Math.PI;
-
-      heading = (compassRad * radToDeg + screenAngle) % 360;
+      if (east * east + north * north < 1e-6) {
+        heading = (360 - event.alpha + screenAngle) % 360;
+      } else {
+        heading = (Math.atan2(east, north) * radToDeg + screenAngle) % 360;
+      }
     } else {
       heading = (360 - event.alpha + screenAngle) % 360;
     }
@@ -356,12 +373,12 @@ export function watchCompassHeading(onHeading: (deg: number) => void): () => voi
       smoothSin = Math.sin(rad);
       smoothCos = Math.cos(rad);
     } else {
-      smoothSin = smoothSin * 0.82 + Math.sin(rad) * 0.18;
-      smoothCos = smoothCos * 0.82 + Math.cos(rad) * 0.18;
+      smoothSin = smoothSin * 0.68 + Math.sin(rad) * 0.32;
+      smoothCos = smoothCos * 0.68 + Math.cos(rad) * 0.32;
     }
 
     const filteredDeg = ((Math.atan2(smoothSin, smoothCos) * radToDeg) % 360 + 360) % 360;
-    const rounded = Math.round(filteredDeg);
+    const rounded = Math.round(filteredDeg * 10) / 10;
     const now = Date.now();
 
     if (lastEmittedDeg === null) {
@@ -371,11 +388,11 @@ export function watchCompassHeading(onHeading: (deg: number) => void): () => voi
       return;
     }
 
-    if (now - lastEmitTs < 120) return;
+    if (now - lastEmitTs < 35) return;
 
     const rawDiff = Math.abs(rounded - lastEmittedDeg);
     const shortestDiff = rawDiff > 180 ? 360 - rawDiff : rawDiff;
-    if (shortestDiff < 4) return;
+    if (shortestDiff < 0.5) return;
 
     lastEmittedDeg = rounded;
     lastEmitTs = now;
@@ -400,10 +417,69 @@ export function watchCompassHeading(onHeading: (deg: number) => void): () => voi
     }
   };
 
-  window.addEventListener('deviceorientationabsolute', onAbsolute as EventListener, true);
-  window.addEventListener('deviceorientation', onStandard as EventListener, true);
-  return () => {
+  const attachWebFallback = () => {
+    if (cancelled || webFallbackAttached) return;
+    webFallbackAttached = true;
+    window.addEventListener('deviceorientationabsolute', onAbsolute as EventListener, true);
+    window.addEventListener('deviceorientation', onStandard as EventListener, true);
+  };
+
+  const detachWebFallback = () => {
+    if (!webFallbackAttached) return;
+    webFallbackAttached = false;
     window.removeEventListener('deviceorientationabsolute', onAbsolute as EventListener, true);
     window.removeEventListener('deviceorientation', onStandard as EventListener, true);
+  };
+
+  if (Capacitor.isNativePlatform()) {
+    DeviceLocation.addListener('compassHeading', (data) => {
+      if (cancelled) return;
+      if (typeof data?.heading === 'number' && Number.isFinite(data.heading)) {
+        onHeading(((data.heading % 360) + 360) % 360);
+      }
+    })
+      .then((handle) => {
+        if (cancelled) {
+          handle.remove().catch(() => {});
+          return null;
+        }
+        nativeListenerHandle = handle;
+        return DeviceLocation.startCompass();
+      })
+      .then((res) => {
+        if (cancelled) {
+          if (res?.started) {
+            DeviceLocation.stopCompass().catch(() => {});
+          }
+          return;
+        }
+        if (res?.started) {
+          nativeStarted = true;
+        } else {
+          attachWebFallback();
+        }
+      })
+      .catch(() => {
+        attachWebFallback();
+      });
+
+    return () => {
+      cancelled = true;
+      detachWebFallback();
+      if (nativeListenerHandle) {
+        nativeListenerHandle.remove().catch(() => {});
+        nativeListenerHandle = null;
+      }
+      if (nativeStarted) {
+        DeviceLocation.stopCompass().catch(() => {});
+        nativeStarted = false;
+      }
+    };
+  }
+
+  attachWebFallback();
+  return () => {
+    cancelled = true;
+    detachWebFallback();
   };
 }
