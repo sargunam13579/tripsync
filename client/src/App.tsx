@@ -162,6 +162,11 @@ export function App() {
   const [activePitStop, setActivePitStop] = useState<PitStopAlert | null>(null);
   const [mapFocusTarget, setMapFocusTarget] = useState<{ lat: number; lng: number; seq: number } | null>(null);
   const [mapStopRequest, setMapStopRequest] = useState<{ name: string; lat: number; lng: number; seq: number } | null>(null);
+  const [mapDirectionsRequest, setMapDirectionsRequest] = useState<{
+    origin?: { lat: number; lng: number; name: string } | null;
+    destination: { lat: number; lng: number; name: string };
+    seq: number;
+  } | null>(null);
   const convoyDismissedRef = useRef<Map<string, number>>(new Map());
   const arrivedMembersRef = useRef<Set<string>>(new Set());
 
@@ -1997,6 +2002,25 @@ export function App() {
     setActiveTab('map');
   };
 
+  const handleViewTripRoute = (trip: Trip) => {
+    const destination = {
+      lat: trip.dest_lat || 11.9416,
+      lng: trip.dest_lng || 79.8083,
+      name: trip.destination || trip.name
+    };
+    const origin = userLocation
+      ? null
+      : trip.start_lat != null && trip.start_lng != null
+        ? { lat: trip.start_lat, lng: trip.start_lng, name: trip.start_location || 'Start' }
+        : null;
+    setMapDirectionsRequest({
+      origin,
+      destination,
+      seq: Date.now()
+    });
+    setActiveTab('map');
+  };
+
   return (
     <div
       className="h-full w-full overflow-hidden bg-slate-950 text-slate-100 font-sans flex flex-col"
@@ -2186,11 +2210,6 @@ export function App() {
             batteryLevel={batteryLevel}
             currentUser={user}
             defaultAvoidTolls={preferences.avoid_tolls}
-            destination={
-              activeTrip
-                ? { lat: activeTrip.dest_lat || 11.9416, lng: activeTrip.dest_lng || 79.8083, name: activeTrip.destination }
-                : undefined
-            }
             hasActiveTrip={!!activeTrip}
             isKeyboardOpen={isKeyboardOpen}
             groupMembers={groupMembers}
@@ -2200,6 +2219,7 @@ export function App() {
             activePitStop={activePitStop}
             externalFocusTarget={mapFocusTarget}
             externalStopRequest={mapStopRequest}
+            externalDirectionsRequest={mapDirectionsRequest}
             onSendPitStop={handleSendPitStop}
             onSelectPlaceToNavigate={() => {}}
             onUpdateUserLocation={(loc) => setUserLocation(loc)}
@@ -2227,6 +2247,7 @@ export function App() {
             onSendPitStop={handleSendPitStop}
             onClearPitStop={handleClearPitStop}
             onLocateMember={(lat, lng) => handleLocateOnMap(lat, lng)}
+            onViewTripRoute={handleViewTripRoute}
             onPinPickerOpenChange={setIsGroupPinPickerOpen}
             onCreateTrip={handleCreateTrip}
             onJoinTrip={handleJoinTrip}

@@ -1024,6 +1024,7 @@ function MapFitBounds({
   routeKey,
   isDirectionsMode = false,
   isNavigating = false,
+  isVisible = true,
   overviewSeq = 0,
   padX = 0,
   padY = 0
@@ -1032,6 +1033,7 @@ function MapFitBounds({
   routeKey: string;
   isDirectionsMode?: boolean;
   isNavigating?: boolean;
+  isVisible?: boolean;
   overviewSeq?: number;
   padX?: number;
   padY?: number;
@@ -1042,7 +1044,13 @@ function MapFitBounds({
 
   useEffect(() => {
     const overviewRequested = overviewSeq !== lastOverviewSeqRef.current;
-    lastOverviewSeqRef.current = overviewSeq;
+    if (isVisible) {
+      lastOverviewSeqRef.current = overviewSeq;
+    }
+
+    if (!isVisible) {
+      return;
+    }
 
     if (isNavigating && !overviewRequested) {
       return;
@@ -1050,6 +1058,7 @@ function MapFitBounds({
 
     if (bounds && routeKey && (routeKey !== lastFittedKeyRef.current || overviewRequested)) {
       lastFittedKeyRef.current = routeKey;
+      map.invalidateSize({ animate: false, pan: false });
       if (isDirectionsMode) {
         map.fitBounds(bounds, {
           paddingTopLeft: [40 + padX, 130 + padY],
@@ -1063,7 +1072,7 @@ function MapFitBounds({
     if (!routeKey) {
       lastFittedKeyRef.current = '';
     }
-  }, [bounds, routeKey, isDirectionsMode, isNavigating, overviewSeq, padX, padY, map]);
+  }, [bounds, routeKey, isDirectionsMode, isNavigating, isVisible, overviewSeq, padX, padY, map]);
 
   return null;
 }
@@ -1123,6 +1132,11 @@ interface MapViewProps {
   activePitStop?: PitStopAlert | null;
   externalFocusTarget?: { lat: number; lng: number; seq: number } | null;
   externalStopRequest?: { name: string; lat: number; lng: number; seq: number } | null;
+  externalDirectionsRequest?: {
+    origin?: { lat: number; lng: number; name: string } | null;
+    destination: { lat: number; lng: number; name: string };
+    seq: number;
+  } | null;
   onSendPitStop?: (type: PitStopType) => void;
   isVisible?: boolean;
   onDirectionsModeChange?: (active: boolean) => void;
@@ -1141,7 +1155,6 @@ export const MapView: React.FC<MapViewProps> = ({
   batteryLevel = 100,
   currentUser = null,
   defaultAvoidTolls = false,
-  destination,
   hasActiveTrip = false,
   isKeyboardOpen = false,
   groupMembers = [],
@@ -1151,6 +1164,7 @@ export const MapView: React.FC<MapViewProps> = ({
   activePitStop = null,
   externalFocusTarget = null,
   externalStopRequest = null,
+  externalDirectionsRequest = null,
   onSendPitStop,
   isVisible = true,
   onDirectionsModeChange,
@@ -1560,7 +1574,7 @@ export const MapView: React.FC<MapViewProps> = ({
     viewportCenter?.zoom
   ]);
 
-  const activeDestination = routeDestination || destination;
+  const activeDestination = routeDestination;
   const activeDestinationName = activeDestination?.name;
   const effectiveOrigin: RoutePoint | null =
     routeOrigin || (userLocation ? { lat: userLocation.lat, lng: userLocation.lng, name: 'Your location' } : null);
@@ -1604,6 +1618,7 @@ export const MapView: React.FC<MapViewProps> = ({
     setRouteStops([]);
     setRouteOrigin(null);
     setRouteDestination(null);
+    setSearchedLocation(null);
     setAllRoutes([]);
     setSelectedRouteIdx(0);
     setModeEtas({});
@@ -1663,6 +1678,18 @@ export const MapView: React.FC<MapViewProps> = ({
       openDirectionsForPlace({ lat: pt.lat, lng: pt.lng, name: pt.name });
     }
   }, [externalStopRequest, isDirectionsMode, isNavigating]);
+
+  // Handle explicit "View Map" route request from Group Trip Card
+  const lastExtDirSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalDirectionsRequest || externalDirectionsRequest.seq === lastExtDirSeqRef.current) return;
+    lastExtDirSeqRef.current = externalDirectionsRequest.seq;
+    openDirectionsForPlace(
+      externalDirectionsRequest.destination,
+      externalDirectionsRequest.origin !== undefined ? externalDirectionsRequest.origin : null
+    );
+    setOverviewSeq((s) => s + 1);
+  }, [externalDirectionsRequest]);
 
   // Android back button stack: peel overlays, search, nearby, nav, directions, and route back to clean Explore map
   useBackHandler(isVisible && Boolean(streetViewTarget), () => setStreetViewTarget(null), 85);
@@ -2949,6 +2976,7 @@ export const MapView: React.FC<MapViewProps> = ({
               bounds={routeBounds}
               isDirectionsMode={isDirectionsMode}
               isNavigating={isNavigating}
+              isVisible={isVisible}
               overviewSeq={overviewSeq}
               padX={canvasPadX}
               padY={canvasPadY}

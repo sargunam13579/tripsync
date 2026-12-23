@@ -52,6 +52,7 @@ interface GroupDashboardProps {
   onSendPitStop?: (type: PitStopType) => void;
   onClearPitStop?: () => void;
   onLocateMember?: (lat: number, lng: number, name?: string) => void;
+  onViewTripRoute?: (trip: Trip) => void;
   onCreateTrip: (data: any) => void;
   onJoinTrip: (code: string) => void;
   onScannedInvite?: (rawText: string) => void;
@@ -84,6 +85,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onSendPitStop,
   onClearPitStop,
   onLocateMember,
+  onViewTripRoute,
   onCreateTrip,
   onJoinTrip,
   onScannedInvite,
@@ -771,13 +773,25 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   </h3>
                 </div>
 
-                {/* Trip Code Pill + 3-Dot Dropdown */}
+                {/* Trip Code Pill + View Map Button + 3-Dot Dropdown */}
                 <div className="flex items-start gap-2 shrink-0">
-                  <div className="bg-slate-950/80 border border-indigo-500/35 px-3 py-1.5 rounded-2xl text-center shadow-inner">
-                    <span className="text-[9px] text-slate-400 block font-bold tracking-widest">CODE</span>
-                    <span className="font-mono text-sm sm:text-base font-black text-indigo-300 tracking-wider">
-                      {activeTrip.trip_code}
-                    </span>
+                  <div className="flex flex-col items-stretch gap-1.5">
+                    <div className="bg-slate-950/80 border border-indigo-500/35 px-3 py-1.5 rounded-2xl text-center shadow-inner">
+                      <span className="text-[9px] text-slate-400 block font-bold tracking-widest">CODE</span>
+                      <span className="font-mono text-sm sm:text-base font-black text-indigo-300 tracking-wider">
+                        {activeTrip.trip_code}
+                      </span>
+                    </div>
+                    {onViewTripRoute && activeTrip.dest_lat != null && activeTrip.dest_lng != null && (
+                      <button
+                        type="button"
+                        onClick={() => onViewTripRoute(activeTrip)}
+                        className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center gap-1 shadow-md shadow-indigo-950/60 transition-all active:scale-95 whitespace-nowrap"
+                      >
+                        <MapIcon className="w-3 h-3 shrink-0" />
+                        <span>View Map</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="relative" data-trip-menu-root>
