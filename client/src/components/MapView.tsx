@@ -2348,6 +2348,31 @@ export const MapView: React.FC<MapViewProps> = ({
     }
   };
 
+  const handleNavigationRecenter = async () => {
+    const reqInteractSeq = userInteractSeqRef.current;
+    if (userLocation) {
+      setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
+      setCompassFollow(true);
+    }
+
+    setIsLocating(true);
+    try {
+      const fix = await getAccurateCurrentLocation();
+      const loc = { lat: fix.lat, lng: fix.lng };
+      onUpdateUserLocation?.(loc);
+      if (userInteractSeqRef.current === reqInteractSeq) {
+        setRecenterTarget({ lat: fix.lat, lng: fix.lng, seq: Date.now() });
+        setCompassFollow(true);
+      }
+    } catch (err: any) {
+      if (!userLocation) {
+        alert(err?.message || 'Unable to retrieve GPS location. Please turn on Location/GPS.');
+      }
+    } finally {
+      setIsLocating(false);
+    }
+  };
+
   const handleLoadNearbyCategory = async (cat: string) => {
     if (selectedNearbyCategory === cat) {
       setSelectedNearbyCategory(null);
@@ -2526,6 +2551,8 @@ export const MapView: React.FC<MapViewProps> = ({
           mapBearing={isMapRotated ? smoothBearing : 0}
           compassFollow={compassFollow}
           voiceEnabled={voiceEnabled}
+          mapLayer={mapLayer}
+          isLocating={isLocating}
           routeDurationMins={routeDurationMins}
           routeDistanceKm={routeDistanceKm}
           routes={allRoutes}
@@ -2536,6 +2563,8 @@ export const MapView: React.FC<MapViewProps> = ({
           onOpenChat={() => onOpenChat?.()}
           onToggleCompass={() => setCompassFollow((v) => !v)}
           onToggleVoice={() => setVoiceEnabled((v) => !v)}
+          onChangeMapLayer={setMapLayer}
+          onRecenterLocation={handleNavigationRecenter}
           onExitNavigation={handleToggleNavigation}
           onSelectRouteIdx={setSelectedRouteIdx}
           onAddStop={(pt) => {

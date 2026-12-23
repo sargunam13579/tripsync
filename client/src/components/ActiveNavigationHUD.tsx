@@ -3,9 +3,12 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Check,
   Flag,
   GitFork,
+  Layers,
   Loader2,
+  LocateFixed,
   MapPin,
   MessageCircle,
   Mic,
@@ -25,6 +28,38 @@ import { useBackHandler } from '../utils/backNavigation';
 import { useSmoothBottomSheet } from '../utils/useSmoothBottomSheet';
 import { DirectionsRouteOption, RoutePoint, formatDurationHrMin, formatStepDistance } from './DirectionsPanel';
 
+export type NavMapLayerType = 'default' | 'satellite' | 'terrain';
+
+const NAV_MAP_TYPE_OPTIONS: {
+  id: NavMapLayerType;
+  label: string;
+  subtitle: string;
+  swatch: string;
+  dot: string;
+}[] = [
+  {
+    id: 'default',
+    label: 'Default',
+    subtitle: 'Streets & roads',
+    swatch: 'linear-gradient(135deg, #f8fafc 0%, #e2e8f0 45%, #bae6fd 100%)',
+    dot: '#2563eb'
+  },
+  {
+    id: 'satellite',
+    label: 'Satellite',
+    subtitle: 'Satellite + labels',
+    swatch: 'linear-gradient(135deg, #166534 0%, #1e293b 50%, #334155 100%)',
+    dot: '#38bdf8'
+  },
+  {
+    id: 'terrain',
+    label: 'Terrain',
+    subtitle: 'Hills & topology',
+    swatch: 'linear-gradient(135deg, #fef3c7 0%, #bbf7d0 50%, #86efac 100%)',
+    dot: '#d97706'
+  }
+];
+
 interface ActiveNavigationHUDProps {
   isActive?: boolean;
   destinationName: string;
@@ -38,6 +73,8 @@ interface ActiveNavigationHUDProps {
   mapBearing?: number;
   compassFollow: boolean;
   voiceEnabled: boolean;
+  mapLayer: NavMapLayerType;
+  isLocating?: boolean;
   routeDurationMins: number | null;
   routeDistanceKm: number | null;
   routes: DirectionsRouteOption[];
@@ -48,6 +85,8 @@ interface ActiveNavigationHUDProps {
   onOpenChat: () => void;
   onToggleCompass: () => void;
   onToggleVoice: () => void;
+  onChangeMapLayer: (layer: NavMapLayerType) => void;
+  onRecenterLocation: () => void;
   onExitNavigation: () => void;
   onSelectRouteIdx: (idx: number) => void;
   onAddStop: (pt: RoutePoint) => void;
@@ -86,6 +125,8 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   mapBearing = 0,
   compassFollow,
   voiceEnabled,
+  mapLayer,
+  isLocating = false,
   routeDurationMins,
   routeDistanceKm,
   routes,
@@ -96,6 +137,8 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   onOpenChat,
   onToggleCompass,
   onToggleVoice,
+  onChangeMapLayer,
+  onRecenterLocation,
   onExitNavigation,
   onSelectRouteIdx,
   onAddStop,
@@ -108,6 +151,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
     Math.min(360, Math.round((typeof window !== 'undefined' ? window.innerHeight : 760) * 0.45))
   );
   const [showPitStopMenu, setShowPitStopMenu] = useState(false);
+  const [showLayerMenu, setShowLayerMenu] = useState(false);
   const [showNavSearch, setShowNavSearch] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [searchResults, setSearchResults] = useState<GeocodeCandidate[]>([]);
@@ -115,6 +159,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   const [isListeningVoice, setIsListeningVoice] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const layerMenuRef = useRef<HTMLDivElement | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reqIdRef = useRef(0);
   const voiceStopRef = useRef<(() => void) | null>(null);
@@ -152,8 +197,24 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
 
   // Unconditional Android back button handlers
   useBackHandler(isActive && showNavSearch, closeNavSearch, 89);
+  useBackHandler(isActive && showLayerMenu, () => setShowLayerMenu(false), 84);
   useBackHandler(isActive && showPitStopMenu, () => setShowPitStopMenu(false), 83);
   useBackHandler(isActive && showOverviewDrawer, () => setShowOverviewDrawer(false), 81);
+
+  useEffect(() => {
+    if (!showLayerMenu) return;
+    const handleOutside = (ev: MouseEvent | TouchEvent) => {
+      if (layerMenuRef.current && !layerMenuRef.current.contains(ev.target as Node)) {
+        setShowLayerMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [showLayerMenu]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 30000);
@@ -276,13 +337,13 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
     );
   };
 
-  const needleDeg = compassFollow ? -Math.round(mapBearing) : 0;
+  const needleDeg = compassFollow ? -mapBearing : 0;
 
   return (
     <>
-      {/* Top Emerald-Green Google-Maps-Style Maneuver Banner */}
-      <div className="absolute top-3 left-3 right-3 z-30 max-w-xl mx-auto pointer-events-auto">
-        <div className="bg-[#0d6548] text-white rounded-2xl shadow-2xl px-4 py-3.5 flex items-center gap-3.5 border border-emerald-500/30">
+      {/* Top Emerald-Green Google-Maps-Style Maneuver Banner + Top-Right Map Type Picker */}
+      <div className="absolute top-3 left-3 right-3 z-30 max-w-xl mx-auto pointer-events-none">
+        <div className="bg-[#0d6548] text-white rounded-2xl shadow-2xl px-4 py-3.5 flex items-center gap-3.5 border border-emerald-500/30 pointer-events-auto">
           <div className="flex flex-col items-center justify-center shrink-0 min-w-[44px]">
             {renderBannerIcon(currentStep?.modifier, currentStep?.maneuverType)}
             {distToNextStepM != null && !isRerouting && (
@@ -293,15 +354,101 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
           </div>
           <div className="min-w-0 flex-1">{renderBannerInstruction()}</div>
         </div>
+
+        {/* Top-Right Circular Map Type Button */}
+        <div className="mt-2.5 flex justify-end">
+          <div ref={layerMenuRef} className="relative pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => setShowLayerMenu((v) => !v)}
+              className={`w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center active:scale-95 transition-all ${
+                showLayerMenu || mapLayer !== 'default'
+                  ? 'border-2 border-indigo-500 text-indigo-600'
+                  : 'border border-slate-200 text-slate-800'
+              }`}
+              title="Choose Map Type"
+              aria-label="Choose Map Type"
+            >
+              <Layers className="w-5 h-5" />
+            </button>
+
+            {showLayerMenu && (
+              <div
+                className="absolute right-0 mt-2 w-52 bg-slate-900 border border-slate-700 rounded-2xl p-2.5 shadow-2xl z-40 space-y-2"
+                style={{ backgroundColor: '#0f172a' }}
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
+                    Map Type
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowLayerMenu(false)}
+                    className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800"
+                    aria-label="Close map type menu"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {NAV_MAP_TYPE_OPTIONS.map((opt) => {
+                    const active = mapLayer === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeMapLayer(opt.id);
+                          setShowLayerMenu(false);
+                        }}
+                        className={`w-full text-left p-2 rounded-xl border transition-all flex items-center gap-2.5 ${
+                          active
+                            ? 'bg-indigo-600/25 border-indigo-400 text-white'
+                            : 'bg-slate-800/80 border-slate-700/80 text-slate-200 hover:bg-slate-800'
+                        }`}
+                      >
+                        <span
+                          className="w-8 h-8 rounded-full border border-white/20 shrink-0 flex items-center justify-center shadow-inner"
+                          style={{ background: opt.swatch }}
+                        >
+                          {active ? (
+                            <Check className="w-3.5 h-3.5 text-white drop-shadow" />
+                          ) : (
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-white/70"
+                              style={{ backgroundColor: opt.dot }}
+                            />
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-extrabold leading-tight truncate">
+                            {opt.label}
+                          </span>
+                          <span className="block text-[10px] text-slate-400 leading-tight truncate">
+                            {opt.subtitle}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
-      {/* Right-Side White Circular Controls Stack: Chat, Compass, Search, Speaker */}
-      <div className="absolute right-3 bottom-32 z-30 flex flex-col gap-3 items-center pointer-events-auto">
+      {/* Right-Side White Circular Controls Stack: Chat, Compass, Search, Speaker, Current Location */}
+      <div className="absolute right-3 bottom-28 z-30 flex flex-col gap-2.5 items-center pointer-events-auto">
         {/* Chat Shortcut */}
         <button
           type="button"
           onClick={onOpenChat}
-          className="w-12 h-12 rounded-full bg-white hover:bg-slate-100 text-indigo-600 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-transform"
+          className="w-11 h-11 rounded-full bg-white hover:bg-slate-100 text-indigo-600 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-transform"
           title="Open Group Chat"
           aria-label="Open Group Chat"
         >
@@ -312,7 +459,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
         <button
           type="button"
           onClick={onToggleCompass}
-          className={`w-12 h-12 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center active:scale-95 transition-transform ${
+          className={`w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center active:scale-95 transition-transform ${
             compassFollow ? 'border-2 border-blue-500 ring-2 ring-blue-300/60' : 'border border-slate-200'
           }`}
           title={compassFollow ? 'Switch to North-Up' : 'Switch to Heading-Up'}
@@ -320,11 +467,14 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
         >
           <svg
             viewBox="0 0 24 24"
-            className="w-6 h-6 transition-transform duration-300"
-            style={{ transform: `rotate(${needleDeg}deg)` }}
+            className="w-6 h-6"
+            style={{
+              transform: `rotate(${needleDeg.toFixed(1)}deg)`,
+              transition: compassFollow ? 'transform 60ms linear' : 'transform 260ms ease-out'
+            }}
           >
             <polygon points="12,3 15.2,12 8.8,12" fill="#dc2626" />
-            <polygon points="12,21 15.2,12 8.8,12" fill="#94a3b8" />
+            <polygon points="12,21 15.2,12 8.8,12" fill="#cbd5e1" stroke="#94a3b8" strokeWidth="0.4" />
             <circle cx="12" cy="12" r="1.4" fill="#ffffff" />
           </svg>
         </button>
@@ -333,7 +483,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
         <button
           type="button"
           onClick={() => setShowNavSearch(true)}
-          className="w-12 h-12 rounded-full bg-white hover:bg-slate-100 text-slate-800 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-transform"
+          className="w-11 h-11 rounded-full bg-white hover:bg-slate-100 text-slate-800 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-transform"
           title="Search & add stop"
           aria-label="Search and add stop"
         >
@@ -344,11 +494,29 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
         <button
           type="button"
           onClick={onToggleVoice}
-          className="w-12 h-12 rounded-full bg-white hover:bg-slate-100 text-slate-800 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-transform"
+          className="w-11 h-11 rounded-full bg-white hover:bg-slate-100 text-slate-800 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-transform"
           title={voiceEnabled ? 'Mute voice guidance' : 'Enable voice guidance'}
           aria-label={voiceEnabled ? 'Mute voice guidance' : 'Enable voice guidance'}
         >
           {voiceEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5 text-slate-500" />}
+        </button>
+
+        {/* Current Location Recenter Button */}
+        <button
+          type="button"
+          onClick={onRecenterLocation}
+          disabled={isLocating}
+          className={`w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center active:scale-95 transition-all ${
+            compassFollow ? 'border-2 border-blue-500/80 text-blue-600' : 'border border-slate-200 text-slate-800'
+          }`}
+          title="Center on My Location"
+          aria-label="Center on My Location"
+        >
+          {isLocating ? (
+            <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+          ) : (
+            <LocateFixed className={`w-5 h-5 ${compassFollow ? 'text-blue-600' : 'text-slate-800'}`} />
+          )}
         </button>
       </div>
 
