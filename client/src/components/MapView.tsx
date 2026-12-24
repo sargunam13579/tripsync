@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
-import { MapContainer, Marker, Popup, Polyline, Polygon, useMap, useMapEvents } from 'react-leaflet';
+import { MapContainer, Circle, Marker, Popup, Polyline, Polygon, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import {
   Search,
@@ -95,8 +95,8 @@ const CACHED_ROUTE_KEY = 'tripsync_cached_route';
 // User Avatar + Smooth In-Place Rotating Directional Flashlight Beam
 const createUserIcon = (name: string, avatar?: string, showCone = false) => {
   const coneHtml = showCone
-    ? `<div class="user-heading-cone" style="position: absolute; inset: -18px; transform: rotate(0deg); transition: transform 200ms ease-out; pointer-events: none; display: flex; justify-content: center; align-items: flex-start;">
-         <div style="width: 30px; height: 24px; background: linear-gradient(to top, rgba(56, 189, 248, 0.72), rgba(56, 189, 248, 0)); clip-path: polygon(50% 100%, 5% 0%, 95% 0%);"></div>
+    ? `<div class="user-heading-cone" style="position: absolute; inset: -18px; transform: rotate(0deg); transition: transform 140ms linear; pointer-events: none; display: flex; justify-content: center; align-items: flex-start;">
+         <div style="width: 32px; height: 26px; background: linear-gradient(to top, rgba(37, 99, 235, 0.72), rgba(56, 189, 248, 0)); clip-path: polygon(50% 100%, 5% 0%, 95% 0%);"></div>
        </div>`
     : '';
 
@@ -105,14 +105,144 @@ const createUserIcon = (name: string, avatar?: string, showCone = false) => {
     html: `
       <div style="position: relative; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;">
         ${coneHtml}
-        <div style="position: absolute; width: 42px; height: 42px; background: rgba(99, 102, 241, 0.32); border-radius: 50%; animation: pulse 2s infinite;"></div>
-        <img src="${avatar || 'https://api.dicebear.com/7.x/avataaars/svg?seed=' + name}" style="position: relative; width: 34px; height: 34px; border-radius: 50%; border: 3px solid #6366f1; background: #0f172a; box-shadow: 0 4px 12px rgba(0,0,0,0.5); object-fit: cover;" />
+        <div style="position: absolute; width: 42px; height: 42px; background: rgba(59, 130, 246, 0.28); border-radius: 50%; animation: pulse 2s infinite;"></div>
+        <img src="${avatar || 'https://api.dicebear.com/7.x/avataaars/svg?seed=' + name}" style="position: relative; width: 34px; height: 34px; border-radius: 50%; border: 3px solid #2563eb; background: #0f172a; box-shadow: 0 4px 12px rgba(0,0,0,0.45); object-fit: cover;" />
       </div>
     `,
     iconSize: [44, 44],
     iconAnchor: [22, 22]
   });
 };
+
+// Google-Maps-Style Crisp Blue Navigation Arrow for Active Turn-by-Turn Driving/Riding
+const createNavArrowIcon = () => {
+  return L.divIcon({
+    className: 'custom-nav-arrow-marker',
+    html: `
+      <div style="position: relative; width: 48px; height: 48px; display: flex; align-items: center; justify-content: center;">
+        <div style="position: absolute; width: 46px; height: 46px; background: rgba(37, 99, 235, 0.22); border-radius: 50%; animation: pulse 1.8s infinite;"></div>
+        <div class="user-heading-cone" style="position: relative; width: 38px; height: 38px; border-radius: 50%; background: #ffffff; box-shadow: 0 4px 14px rgba(15,23,42,0.45); border: 2px solid rgba(37,99,235,0.28); display: flex; align-items: center; justify-content: center; transform: rotate(0deg); transition: transform 100ms linear;">
+          <svg viewBox="0 0 24 24" width="22" height="22">
+            <path d="M12 2.5L20 20.5L12 16.5L4 20.5L12 2.5Z" fill="#2563eb" stroke="#1e3a8a" stroke-width="1" stroke-linejoin="round" />
+          </svg>
+        </div>
+      </div>
+    `,
+    iconSize: [48, 48],
+    iconAnchor: [24, 24]
+  });
+};
+
+/** 60fps Gliding Leaflet Marker — smoothly slides between GPS ticks via requestAnimationFrame without React re-renders. */
+function SmoothUserMarker({
+  position,
+  icon,
+  headingDeg,
+  popupContent
+}: {
+  position: [number, number];
+  icon: L.DivIcon;
+  headingDeg: number | null;
+  popupContent: string;
+}) {
+  const map = useMap();
+  const markerRef = useRef<L.Marker | null>(null);
+  const currentPosRef = useRef<[number, number]>(position);
+  const targetPosRef = useRef<[number, number]>(position);
+  const animRafRef = useRef<number | null>(null);
+  const smoothAngleRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const marker = L.marker(position, { icon, zIndexOffset: 900 }).addTo(map);
+    marker.bindPopup(popupContent);
+    markerRef.current = marker;
+    currentPosRef.current = position;
+    targetPosRef.current = position;
+    return () => {
+      if (animRafRef.current !== null) cancelAnimationFrame(animRafRef.current);
+      if (map.hasLayer(marker)) map.removeLayer(marker);
+      markerRef.current = null;
+    };
+  }, [map]);
+
+  useEffect(() => {
+    markerRef.current?.setIcon(icon);
+    // Re-apply heading immediately after icon swap so arrow/cone never resets to 0deg
+    if (headingDeg != null && Number.isFinite(headingDeg)) {
+      const cone = markerRef.current?.getElement()?.querySelector('.user-heading-cone') as HTMLElement | null;
+      if (cone) {
+        const angle = smoothAngleRef.current ?? headingDeg;
+        cone.style.transform = `rotate(${angle.toFixed(1)}deg)`;
+      }
+    }
+  }, [icon]);
+
+  useEffect(() => {
+    const marker = markerRef.current;
+    if (!marker) return;
+    marker.setPopupContent(popupContent);
+  }, [popupContent]);
+
+  useEffect(() => {
+    const marker = markerRef.current;
+    if (!marker) return;
+    const from = currentPosRef.current;
+    const to = position;
+    targetPosRef.current = to;
+
+    const dLat = to[0] - from[0];
+    const dLng = to[1] - from[1];
+    const distApproxM = Math.hypot(dLat, dLng) * 111320;
+
+    if (animRafRef.current !== null) {
+      cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+
+    // Snap instantaneously if teleported > 350m or practically stationary (< 0.2m)
+    if (distApproxM > 350 || distApproxM < 0.2) {
+      currentPosRef.current = to;
+      marker.setLatLng(to);
+      return;
+    }
+
+    const startTs = performance.now();
+    const durationMs = 420;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startTs) / durationMs);
+      const ease = 1 - (1 - t) * (1 - t); // ease-out quad
+      const lat = from[0] + dLat * ease;
+      const lng = from[1] + dLng * ease;
+      currentPosRef.current = [lat, lng];
+      marker.setLatLng([lat, lng]);
+      if (t < 1) {
+        animRafRef.current = requestAnimationFrame(step);
+      } else {
+        animRafRef.current = null;
+      }
+    };
+    animRafRef.current = requestAnimationFrame(step);
+  }, [position[0], position[1]]);
+
+  useEffect(() => {
+    const cone = markerRef.current?.getElement()?.querySelector('.user-heading-cone') as HTMLElement | null;
+    if (!cone || headingDeg == null || !Number.isFinite(headingDeg)) return;
+    const targetDeg = ((headingDeg % 360) + 360) % 360;
+    const prev = smoothAngleRef.current;
+    if (prev === null) {
+      smoothAngleRef.current = targetDeg;
+    } else {
+      const prevMod = ((prev % 360) + 360) % 360;
+      let delta = targetDeg - prevMod;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+      smoothAngleRef.current = prev + delta;
+    }
+    cone.style.transform = `rotate(${smoothAngleRef.current.toFixed(1)}deg)`;
+  }, [headingDeg, icon]);
+
+  return null;
+}
 
 const createPlaceIcon = (category: string) => {
   let color = '#6366f1';
@@ -1186,6 +1316,7 @@ function buildSpeedSegmentsFromOsrm(coords: [number, number][], legs: any[]): Sp
 
 interface MapViewProps {
   userLocation?: { lat: number; lng: number } | null;
+  userAccuracy?: number | null;
   userSpeed?: number;
   userHeading?: number | null;
   batteryLevel?: number;
@@ -1219,6 +1350,7 @@ interface MapViewProps {
 
 export const MapView: React.FC<MapViewProps> = ({
   userLocation,
+  userAccuracy = null,
   userSpeed = 0,
   userHeading = null,
   batteryLevel = 100,
@@ -1329,8 +1461,6 @@ export const MapView: React.FC<MapViewProps> = ({
   const canvasSize = Math.ceil(Math.hypot(shellSize.w, shellSize.h)) + 16;
 
   const smoothBearingRef = useRef<number>(0);
-  const userMarkerRef = useRef<L.Marker | null>(null);
-  const smoothConeRef = useRef<number | null>(null);
 
   // Modals: Street View Photos, Offline Maps, Rich Place Details
   const [streetViewTarget, setStreetViewTarget] = useState<{ lat: number; lng: number; name: string } | null>(null);
@@ -1849,7 +1979,11 @@ export const MapView: React.FC<MapViewProps> = ({
     return watchCompassHeading((deg) => setDeviceCompass(deg));
   }, [isVisible]);
 
-  const effectiveHeading = deviceCompass ?? userHeading ?? null;
+  // Blend moving GPS course with 9-axis compass when driving/riding >= 8 km/h so magnetic interference never skews heading
+  const effectiveHeading =
+    isNavigating && userSpeed >= 8 && userHeading != null && Number.isFinite(userHeading)
+      ? userHeading
+      : deviceCompass ?? userHeading ?? null;
   const isHeadingUpActive = isNavigating ? compassFollow : locationMode === 'compass';
   const manualMod = ((manualBearing % 360) + 360) % 360;
   const isManualRotated = !isHeadingUpActive && (isTwistingMap || (manualMod > 0.5 && manualMod < 359.5));
@@ -1899,30 +2033,9 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const hasHeadingCone = effectiveHeading != null && Number.isFinite(effectiveHeading);
   const currentUserMarkerIcon = useMemo(
-    () => createUserIcon('You', currentUser?.avatar, hasHeadingCone),
-    [currentUser?.avatar, hasHeadingCone]
+    () => (isNavigating ? createNavArrowIcon() : createUserIcon('You', currentUser?.avatar, hasHeadingCone)),
+    [isNavigating, currentUser?.avatar, hasHeadingCone]
   );
-
-  // Rotate user flashlight cone smoothly in place without recreating the Leaflet divIcon
-  useEffect(() => {
-    const marker = userMarkerRef.current;
-    const el = marker?.getElement();
-    const cone = el?.querySelector('.user-heading-cone') as HTMLElement | null;
-    if (!cone || effectiveHeading == null || !Number.isFinite(effectiveHeading)) return;
-
-    const targetDeg = ((isHeadingUpActive ? rawBearing : effectiveHeading) % 360 + 360) % 360;
-    const prev = smoothConeRef.current;
-    if (prev === null) {
-      smoothConeRef.current = targetDeg;
-    } else {
-      const prevMod = ((prev % 360) + 360) % 360;
-      let delta = targetDeg - prevMod;
-      if (delta > 180) delta -= 360;
-      if (delta < -180) delta += 360;
-      smoothConeRef.current = prev + delta;
-    }
-    cone.style.transform = `rotate(${smoothConeRef.current.toFixed(1)}deg)`;
-  }, [effectiveHeading, isHeadingUpActive, rawBearing, hasHeadingCone, userLocation?.lat, userLocation?.lng]);
 
   useEffect(() => {
     if (activeDestination && !userLocation) {
@@ -3524,29 +3637,68 @@ export const MapView: React.FC<MapViewProps> = ({
             </Marker>
           )}
 
-          {/* Current User Location Marker with Smooth In-Place Rotating Flashlight Cone */}
-          {userLocation && (
-            <Marker
-              ref={userMarkerRef}
-              position={[userLocation.lat, userLocation.lng]}
-              icon={currentUserMarkerIcon}
-            >
-              <Popup>
-                <div className="p-1 text-slate-900 font-sans space-y-0.5">
-                  <strong className="text-sm">📍 Your Live Location</strong>
-                  <p className="text-[11px] font-mono text-slate-700">
-                    Lat: {userLocation.lat.toFixed(5)}, Lng: {userLocation.lng.toFixed(5)}
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    Speed: {userSpeed} km/h • Battery: {batteryLevel}%
-                    {effectiveHeading != null
-                      ? ` • Heading: ${Math.round(effectiveHeading)}° (${formatCompassDirection(effectiveHeading)})`
-                      : ''}
-                  </p>
+          {/* Current User Accuracy Halo + Road-Snapped 60fps Gliding Location Marker */}
+          {userLocation && (() => {
+            const isSnappedToRoute =
+              isNavigating &&
+              activeRouteProjection != null &&
+              activeRouteProjection.distanceM <= 35;
+            const displayPos: [number, number] = isSnappedToRoute
+              ? activeRouteProjection.projectedPoint
+              : [userLocation.lat, userLocation.lng];
+            const arrowHeadingDeg =
+              effectiveHeading != null && Number.isFinite(effectiveHeading)
+                ? isHeadingUpActive
+                  ? rawBearing
+                  : effectiveHeading
+                : null;
+            const accRadius =
+              userAccuracy != null && Number.isFinite(userAccuracy) && userAccuracy > 10
+                ? Math.min(250, userAccuracy)
+                : 0;
+            const popupHtml = `
+              <div style="padding: 4px; color: #0f172a; font-family: sans-serif;">
+                <strong style="font-size: 13px; display: block;">📍 Your Live Location</strong>
+                <div style="font-size: 11px; font-family: monospace; color: #334155; margin-top: 2px;">
+                  Lat: ${userLocation.lat.toFixed(5)}, Lng: ${userLocation.lng.toFixed(5)}
                 </div>
-              </Popup>
-            </Marker>
-          )}
+                <div style="font-size: 11.5px; color: #475569; margin-top: 2px;">
+                  Speed: ${userSpeed} km/h • Battery: ${batteryLevel}%${
+                    userAccuracy != null ? ` • ±${userAccuracy}m` : ''
+                  }${
+                    effectiveHeading != null
+                      ? ` • ${Math.round(effectiveHeading)}° (${formatCompassDirection(effectiveHeading)})`
+                      : ''
+                  }
+                </div>
+              </div>
+            `;
+
+            return (
+              <>
+                {accRadius > 0 && (
+                  <Circle
+                    center={displayPos}
+                    radius={accRadius}
+                    pathOptions={{
+                      color: '#2563eb',
+                      weight: 1.2,
+                      opacity: 0.42,
+                      fillColor: '#38bdf8',
+                      fillOpacity: 0.14
+                    }}
+                    interactive={false}
+                  />
+                )}
+                <SmoothUserMarker
+                  position={displayPos}
+                  icon={currentUserMarkerIcon}
+                  headingDeg={arrowHeadingDeg}
+                  popupContent={popupHtml}
+                />
+              </>
+            );
+          })()}
 
           {/* Live Group Members Markers */}
           {hasActiveTrip &&

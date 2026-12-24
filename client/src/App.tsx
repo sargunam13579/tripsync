@@ -34,7 +34,7 @@ import {
   PitStopType
 } from './types';
 import { api, getSocket } from './services/api';
-import { watchAccurateLocation, getAccurateCurrentLocation } from './utils/gps';
+import { watchAccurateLocation, getAccurateCurrentLocation, getLastKnownLocation } from './utils/gps';
 import { getDistanceKm } from './utils/geo';
 import { dispatchBackAction, useBackHandler } from './utils/backNavigation';
 import { geocodeSearch } from './utils/geocode';
@@ -129,9 +129,13 @@ export function App() {
 
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [batteryLevel, setBatteryLevel] = useState(94);
-  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(() => {
+    const cached = getLastKnownLocation();
+    return cached ? { lat: cached.lat, lng: cached.lng } : null;
+  });
+  const [userAccuracy, setUserAccuracy] = useState<number | null>(() => getLastKnownLocation()?.accuracyM ?? null);
   const [userSpeed, setUserSpeed] = useState<number>(0);
-  const [userHeading, setUserHeading] = useState<number | null>(null);
+  const [userHeading, setUserHeading] = useState<number | null>(() => getLastKnownLocation()?.heading ?? null);
 
   // Modals & Navigation History state
   const [previousTab, setPreviousTab] = useState<TabType>('map');
@@ -587,6 +591,7 @@ export function App() {
   useEffect(() => {
     return watchAccurateLocation((fix) => {
       setUserLocation({ lat: fix.lat, lng: fix.lng });
+      if (fix.accuracyM !== undefined) setUserAccuracy(fix.accuracyM);
       setUserSpeed(fix.speedKmh || 0);
       if (fix.heading != null) setUserHeading(fix.heading);
     });
@@ -2205,6 +2210,7 @@ export function App() {
             onNavigationModeChange={setIsMapNavigating}
             onOpenChat={() => setActiveTab('chat')}
             userLocation={userLocation}
+            userAccuracy={userAccuracy}
             userSpeed={userSpeed}
             userHeading={userHeading}
             batteryLevel={batteryLevel}

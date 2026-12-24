@@ -14,11 +14,135 @@ interface DeviceLocationPlugin {
 
 const DeviceLocation = registerPlugin<DeviceLocationPlugin>('DeviceLocation');
 
+const LAST_GPS_FIX_KEY = 'tripsync_last_gps_fix';
+const LAST_GPS_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+
 export interface GeoFix {
   lat: number;
   lng: number;
   speedKmh?: number;
   heading?: number | null;
+  accuracyM?: number | null;
+  isCached?: boolean;
+}
+
+export function getLastKnownLocation(): GeoFix | null {
+  try {
+    const raw = localStorage.getItem(LAST_GPS_FIX_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      Number.isFinite(parsed.lat) &&
+      Number.isFinite(parsed.lng) &&
+      Math.abs(parsed.lat) <= 90 &&
+      Math.abs(parsed.lng) <= 180 &&
+      typeof parsed.ts === 'number' &&
+      Date.now() - parsed.ts < LAST_GPS_MAX_AGE_MS
+    ) {
+      return {
+        lat: parsed.lat,
+        lng: parsed.lng,
+        speedKmh: 0,
+        heading: typeof parsed.heading === 'number' && Number.isFinite(parsed.heading) ? parsed.heading : null,
+        accuracyM:
+          typeof parsed.accuracyM === 'number' && Number.isFinite(parsed.accuracyM) && parsed.accuracyM > 0
+            ? parsed.accuracyM
+            : null,
+        isCached: true
+      };
+    }
+  } catch {}
+  return null;
+}
+
+function saveLastKnownLocation(fix: GeoFix) {
+  if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return;
+  try {
+    localStorage.setItem(
+      LAST_GPS_FIX_KEY,
+      JSON.stringify({
+        lat: fix.lat,
+        lng: fix.lng,
+        heading: fix.heading ?? null,
+        accuracyM: fix.accuracyM ?? null,
+        ts: Date.now()
+      })
+    );
+  } catch {}
+}
+
+/**
+ * Lightweight 2D GPS Kalman smoother + outlier spike rejector.
+ * Eliminates building/multipath jitter while staying snappy during real walking/driving movement.
+ */
+class GpsSmoother {
+  private lat: number | null = null;
+  private lng: number | null = null;
+  private varianceM2 = -1;
+  private lastTs = 0;
+  private rejectedStreak = 0;
+
+  process(
+    rawLat: number,
+    rawLng: number,
+    rawAccuracyM: number | null,
+    speedMs: number | null
+  ): { lat: number; lng: number; accuracyM: number | null } | null {
+    const now = Date.now();
+    const accM =
+      rawAccuracyM != null && Number.isFinite(rawAccuracyM) && rawAccuracyM > 0
+        ? Math.max(3, rawAccuracyM)
+        : 18;
+
+    if (this.lat === null || this.lng === null || this.varianceM2 < 0) {
+      this.lat = rawLat;
+      this.lng = rawLng;
+      this.varianceM2 = accM * accM;
+      this.lastTs = now;
+      this.rejectedStreak = 0;
+      return { lat: this.lat, lng: this.lng, accuracyM: rawAccuracyM != null ? Math.round(accM) : null };
+    }
+
+    const dtSec = Math.max(0.1, (now - this.lastTs) / 1000);
+    const mPerDegLat = 111320;
+    const mPerDegLng = 111320 * Math.max(0.1, Math.cos((this.lat * Math.PI) / 180));
+    const movedM = Math.hypot((rawLat - this.lat) * mPerDegLat, (rawLng - this.lng) * mPerDegLng);
+
+    // Reject obvious wild cell-tower/multipath spikes when we already have a decent fix
+    const currentAccM = Math.sqrt(this.varianceM2);
+    const isWildAccuracy = accM > 75 && currentAccM < 35 && this.rejectedStreak < 2;
+    const isImpossibleJump = dtSec < 12 && movedM / dtSec > 120 && accM > 20 && this.rejectedStreak < 2;
+    if (isWildAccuracy || isImpossibleJump) {
+      this.rejectedStreak += 1;
+      return null;
+    }
+    this.rejectedStreak = 0;
+
+    // Stationary dead-band: ignore tiny < 2.5m drift when accuracy is noisy so dot stays rock-steady
+    const isStationary = (speedMs == null || speedMs < 1.1) && movedM < 2.5 && accM > 8;
+    if (isStationary) {
+      this.lastTs = now;
+      return { lat: this.lat, lng: this.lng, accuracyM: rawAccuracyM != null ? Math.round(accM) : null };
+    }
+
+    // Dynamic process noise Q scales smoothly with speed (m/s)
+    const speedEst = speedMs != null && Number.isFinite(speedMs) && speedMs > 0.5 ? speedMs : movedM / dtSec;
+    const qMetersPerSec = Math.min(28, Math.max(1.8, speedEst * 1.1));
+    this.varianceM2 += qMetersPerSec * qMetersPerSec * dtSec;
+
+    const kGain = this.varianceM2 / (this.varianceM2 + accM * accM);
+    this.lat += kGain * (rawLat - this.lat);
+    this.lng += kGain * (rawLng - this.lng);
+    this.varianceM2 = (1 - kGain) * this.varianceM2;
+    this.lastTs = now;
+
+    return {
+      lat: this.lat,
+      lng: this.lng,
+      accuracyM: rawAccuracyM != null ? Math.round(accM) : null
+    };
+  }
 }
 
 export function calculateBearing(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -167,30 +291,34 @@ export async function getAccurateCurrentLocation(): Promise<GeoFix> {
     if (!granted) {
       throw new Error('Location permission denied. Please allow Location access in App Settings.');
     }
+    const buildFix = (coords: GeolocationCoordinates | any): GeoFix => {
+      const fix: GeoFix = {
+        lat: coords.latitude,
+        lng: coords.longitude,
+        speedKmh: coords.speed ? Math.round(coords.speed * 3.6) : 0,
+        heading: coords.heading != null && Number.isFinite(coords.heading) ? coords.heading : null,
+        accuracyM:
+          coords.accuracy != null && Number.isFinite(coords.accuracy) && coords.accuracy > 0
+            ? Math.round(coords.accuracy)
+            : null
+      };
+      saveLastKnownLocation(fix);
+      return fix;
+    };
     try {
       const pos = await Geolocation.getCurrentPosition({
         enableHighAccuracy: true,
         timeout: 12000,
-        maximumAge: 0
+        maximumAge: 2000
       });
-      return {
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
-        speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0,
-        heading: pos.coords.heading != null && Number.isFinite(pos.coords.heading) ? pos.coords.heading : null
-      };
+      return buildFix(pos.coords);
     } catch {
       const pos = await Geolocation.getCurrentPosition({
         enableHighAccuracy: false,
         timeout: 10000,
         maximumAge: 30000
       });
-      return {
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
-        speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0,
-        heading: pos.coords.heading != null && Number.isFinite(pos.coords.heading) ? pos.coords.heading : null
-      };
+      return buildFix(pos.coords);
     }
   }
 
@@ -199,28 +327,30 @@ export async function getAccurateCurrentLocation(): Promise<GeoFix> {
       reject(new Error('Geolocation is not supported on this device.'));
       return;
     }
+    const resolveFix = (pos: GeolocationPosition) => {
+      const fix: GeoFix = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0,
+        heading: pos.coords.heading != null && Number.isFinite(pos.coords.heading) ? pos.coords.heading : null,
+        accuracyM:
+          pos.coords.accuracy != null && Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy > 0
+            ? Math.round(pos.coords.accuracy)
+            : null
+      };
+      saveLastKnownLocation(fix);
+      resolve(fix);
+    };
     navigator.geolocation.getCurrentPosition(
-      (pos) =>
-        resolve({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0,
-          heading: pos.coords.heading != null && Number.isFinite(pos.coords.heading) ? pos.coords.heading : null
-        }),
+      resolveFix,
       () => {
         navigator.geolocation.getCurrentPosition(
-          (pos) =>
-            resolve({
-              lat: pos.coords.latitude,
-              lng: pos.coords.longitude,
-              speedKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0,
-              heading: pos.coords.heading != null && Number.isFinite(pos.coords.heading) ? pos.coords.heading : null
-            }),
+          resolveFix,
           (err) => reject(new Error(err.message || 'Unable to get GPS fix. Enable device GPS & permissions.')),
           { enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 }
         );
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 2000 }
     );
   });
 }
@@ -231,26 +361,50 @@ export function watchAccurateLocation(onFix: (fix: GeoFix) => void): () => void 
   let webWatchId: number | null = null;
   let prevLat: number | null = null;
   let prevLng: number | null = null;
+  const smoother = new GpsSmoother();
 
-  const emitFix = (coords: { latitude: number; longitude: number; speed: number | null; heading?: number | null }) => {
+  // Instant 0ms first fix from last known location while satellite lock warms up
+  const cached = getLastKnownLocation();
+  if (cached) {
+    onFix(cached);
+  }
+
+  const emitFix = (coords: {
+    latitude: number;
+    longitude: number;
+    speed: number | null;
+    heading?: number | null;
+    accuracy?: number | null;
+  }) => {
+    const rawAcc =
+      coords.accuracy != null && Number.isFinite(coords.accuracy) && coords.accuracy > 0
+        ? coords.accuracy
+        : null;
+    const filtered = smoother.process(coords.latitude, coords.longitude, rawAcc, coords.speed);
+    if (!filtered) return;
+
     let heading: number | null =
       coords.heading != null && Number.isFinite(coords.heading) && coords.heading >= 0 ? coords.heading : null;
 
     if (heading === null && prevLat !== null && prevLng !== null) {
-      const movedApproxM = Math.hypot(coords.latitude - prevLat, coords.longitude - prevLng) * 111320;
-      if (movedApproxM > 8) {
-        heading = calculateBearing(prevLat, prevLng, coords.latitude, coords.longitude);
+      const movedApproxM = Math.hypot(filtered.lat - prevLat, filtered.lng - prevLng) * 111320;
+      if (movedApproxM > 6) {
+        heading = calculateBearing(prevLat, prevLng, filtered.lat, filtered.lng);
       }
     }
-    prevLat = coords.latitude;
-    prevLng = coords.longitude;
+    prevLat = filtered.lat;
+    prevLng = filtered.lng;
 
-    onFix({
-      lat: coords.latitude,
-      lng: coords.longitude,
-      speedKmh: coords.speed ? Math.round(coords.speed * 3.6) : 0,
-      heading
-    });
+    const fix: GeoFix = {
+      lat: filtered.lat,
+      lng: filtered.lng,
+      speedKmh: coords.speed && coords.speed > 0.4 ? Math.round(coords.speed * 3.6) : 0,
+      heading,
+      accuracyM: filtered.accuracyM,
+      isCached: false
+    };
+    saveLastKnownLocation(fix);
+    onFix(fix);
   };
 
   if (Capacitor.isNativePlatform()) {
@@ -258,7 +412,7 @@ export function watchAccurateLocation(onFix: (fix: GeoFix) => void): () => void 
       .then((granted) => {
         if (!granted || cancelled) return;
         return Geolocation.watchPosition(
-          { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 1000 },
           (pos, err) => {
             if (cancelled || err || !pos) return;
             emitFix(pos.coords);
@@ -282,7 +436,7 @@ export function watchAccurateLocation(onFix: (fix: GeoFix) => void): () => void 
         emitFix(pos.coords);
       },
       () => {},
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
     );
   }
 
