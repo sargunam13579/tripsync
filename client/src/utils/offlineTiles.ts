@@ -5,7 +5,7 @@ const OFFLINE_REGIONS_KEY = 'tripsync_offline_regions';
 const TILE_IDB_NAME = 'tripsync-tile-db';
 const TILE_IDB_VERSION = 1;
 const TILE_STORE_NAME = 'tiles';
-const MAX_RAM_TILES = 500;
+const MAX_RAM_TILES = 180;
 const MAX_IDB_TILES = 3000;
 
 // Tier-1: Synchronous In-Memory RAM LRU (0ms instant redraw when panning/zooming back)
@@ -34,9 +34,12 @@ function setRamTileUrl(url: string, blob: Blob): string {
     const oldUrl = memoryTileUrls.get(oldestKey);
     memoryTileUrls.delete(oldestKey);
     if (oldUrl) {
-      try {
-        URL.revokeObjectURL(oldUrl);
-      } catch {}
+      // Delay revoking so any still-mounted Leaflet <img> finishes painting without going blank
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(oldUrl);
+        } catch {}
+      }, 10000);
     }
   }
   return objUrl;
@@ -371,7 +374,7 @@ export function createCachedOsmTileLayer(
     maxNativeZoom: 19,
     maxZoom: 20,
     updateWhenZooming: false,
-    keepBuffer: 4,
+    keepBuffer: 2,
     ...extraOptions
   });
 }

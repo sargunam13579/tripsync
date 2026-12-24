@@ -2,15 +2,22 @@ package com.tripsync.app;
 
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Log;
 import android.view.View;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 
 public class MainActivity extends BridgeActivity {
+    private static final String TAG = "TripSyncMain";
+    private static long lastRendererRecreateMs = 0L;
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(DeviceLocationPlugin.class);
@@ -21,6 +28,25 @@ public class MainActivity extends BridgeActivity {
             ws.setSupportZoom(false);
             ws.setBuiltInZoomControls(false);
             ws.setDisplayZoomControls(false);
+
+            // Recover gracefully if Android kills the WebView renderer under memory pressure
+            getBridge().addWebViewListener(new WebViewListener() {
+                @Override
+                public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
+                    long now = SystemClock.elapsedRealtime();
+                    Log.w(TAG, "WebView render process gone (didCrash=" +
+                        (detail != null && detail.didCrash()) + "), attempting recovery");
+                    if (now - lastRendererRecreateMs > 3000L) {
+                        lastRendererRecreateMs = now;
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                recreate();
+                            }
+                        });
+                    }
+                    return true;
+                }
+            });
         }
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);

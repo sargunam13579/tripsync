@@ -854,7 +854,7 @@ const createSettlementLabelIcon = (
   return L.divIcon({
     className: 'settlement-label-marker',
     html: `
-      <div style="transform: translate(-50%, -50%) rotate(var(--map-counter-rot, 0deg)); transition: var(--map-counter-trans, none); will-change: transform; width: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: ${fontSize}; font-weight: 800; letter-spacing: 0.01em; white-space: nowrap; cursor: pointer; pointer-events: auto; ${stylePill}">
+      <div style="transform: translate(-50%, -50%) rotate(var(--map-counter-rot, 0deg)); transition: var(--map-counter-trans, none); width: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: ${fontSize}; font-weight: 800; letter-spacing: 0.01em; white-space: nowrap; cursor: pointer; pointer-events: auto; ${stylePill}">
         <span style="width: 6px; height: 6px; border-radius: 999px; background: ${dotColor}; flex-shrink: 0;"></span>
         <span>${safeName}</span>
       </div>
@@ -2147,14 +2147,17 @@ export const MapView: React.FC<MapViewProps> = ({
                 Math.abs(cached.destLng - activeDestination.lng) < 0.02 &&
                 Array.isArray(cached.routes)
               ) {
-                setAllRoutes(
-                  cached.routes.map((r: any) => ({ ...r, bounds: L.latLngBounds(r.coords) }))
-                );
-                setIsLoadingRoute(false);
-                setIsRerouting(false);
-                isReroutingRef.current = false;
-                rerouteOriginRef.current = null;
-                return;
+                const validCachedRoutes = cached.routes
+                  .filter((r: any) => Array.isArray(r?.coords) && r.coords.length >= 2)
+                  .map((r: any) => ({ ...r, bounds: L.latLngBounds(r.coords) }));
+                if (validCachedRoutes.length > 0) {
+                  setAllRoutes(validCachedRoutes);
+                  setIsLoadingRoute(false);
+                  setIsRerouting(false);
+                  isReroutingRef.current = false;
+                  rerouteOriginRef.current = null;
+                  return;
+                }
               }
             }
           } catch {}
