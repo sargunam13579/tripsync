@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
@@ -68,6 +69,9 @@ interface ActiveNavigationHUDProps {
   currentStepIdx: number;
   distToNextStepM: number | null;
   isRerouting: boolean;
+  routeAlertMessage?: string | null;
+  routeNoticeMessage?: string | null;
+  onDismissRouteAlert?: () => void;
   userSpeed: number;
   effectiveHeading: number | null;
   mapBearing?: number;
@@ -120,6 +124,9 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   currentStepIdx,
   distToNextStepM,
   isRerouting,
+  routeAlertMessage,
+  routeNoticeMessage,
+  onDismissRouteAlert,
   userSpeed,
   effectiveHeading,
   mapBearing = 0,
@@ -313,7 +320,12 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
 
   const renderBannerInstruction = () => {
     if (isRerouting) {
-      return <span className="text-lg sm:text-xl font-bold leading-snug">Rerouting...</span>;
+      return (
+        <span className="text-lg sm:text-xl font-bold leading-snug flex items-center gap-2">
+          <Loader2 className="w-5 h-5 animate-spin text-emerald-100 shrink-0" />
+          Rerouting from your location...
+        </span>
+      );
     }
     if (currentStep?.roadName) {
       const prefix =
@@ -354,6 +366,35 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
           </div>
           <div className="min-w-0 flex-1">{renderBannerInstruction()}</div>
         </div>
+
+        {/* Unreachable / No-Route Alert Banner */}
+        {routeAlertMessage && (
+          <div className="mt-2 bg-rose-600 text-white rounded-2xl shadow-2xl px-3.5 py-2.5 flex items-center gap-2.5 border border-rose-300/60 pointer-events-auto">
+            <AlertTriangle className="w-5 h-5 shrink-0 text-amber-200" />
+            <span className="text-xs sm:text-sm font-bold leading-snug flex-1">
+              {routeAlertMessage}
+            </span>
+            {onDismissRouteAlert && (
+              <button
+                type="button"
+                onClick={onDismissRouteAlert}
+                className="w-7 h-7 rounded-full bg-rose-700/80 hover:bg-rose-800 flex items-center justify-center shrink-0 active:scale-95 transition-all"
+                aria-label="Dismiss alert"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Route Switched / Rerouted Notice Pill */}
+        {!routeAlertMessage && routeNoticeMessage && (
+          <div className="mt-2 flex justify-center pointer-events-none">
+            <div className="px-3.5 py-1.5 rounded-full bg-slate-900/95 text-white text-xs font-bold shadow-xl border border-indigo-400/50">
+              {routeNoticeMessage}
+            </div>
+          </div>
+        )}
 
         {/* Top-Right Circular Map Type Button */}
         <div className="mt-2.5 flex justify-end">

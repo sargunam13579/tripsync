@@ -47,9 +47,12 @@ import {
 } from '../utils/mapCache';
 import { useBackHandler } from '../utils/backNavigation';
 import {
+  findClosestStepIndex,
   formatOsrmStepInstruction,
   minDistanceToPolylineMeters,
-  NavigationStep
+  NavigationStep,
+  projectPointOntoPolyline,
+  sliceRemainingSpeedSegments
 } from '../utils/mapExtras';
 
 interface SpeedSegment {
@@ -1689,6 +1692,10 @@ export const MapView: React.FC<MapViewProps> = ({
     setAllRoutes([]);
     setSelectedRouteIdx(0);
     setModeEtas({});
+    setRouteAlertMessage(null);
+    setRouteNoticeMessage(null);
+    rerouteOriginRef.current = null;
+    isReroutingRef.current = false;
   };
 
   const [allRoutes, setAllRoutes] = useState<RouteOption[]>([]);
@@ -1696,12 +1703,35 @@ export const MapView: React.FC<MapViewProps> = ({
   const [isLoadingRoute, setIsLoadingRoute] = useState(false);
   const [rerouteSeq, setRerouteSeq] = useState(0);
   const [isRerouting, setIsRerouting] = useState(false);
+  const [routeAlertMessage, setRouteAlertMessage] = useState<string | null>(null);
+  const [routeNoticeMessage, setRouteNoticeMessage] = useState<string | null>(null);
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
   const [distToNextStepM, setDistToNextStepM] = useState<number | null>(null);
   const [overviewSeq, setOverviewSeq] = useState(0);
 
   const spokenStepKeysRef = useRef<Set<string>>(new Set());
   const lastRerouteAtRef = useRef<number>(0);
+  const lastAutoSwitchAtRef = useRef<number>(0);
+  const routeAlertSpokenAtRef = useRef<number>(0);
+  const routeNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rerouteOriginRef = useRef<{ lat: number; lng: number } | null>(null);
+  const isReroutingRef = useRef<boolean>(false);
+  const isNavigatingRef = useRef<boolean>(false);
+  isNavigatingRef.current = isNavigating;
+
+  const showRouteNotice = (msg: string) => {
+    if (routeNoticeTimerRef.current) clearTimeout(routeNoticeTimerRef.current);
+    setRouteNoticeMessage(msg);
+    routeNoticeTimerRef.current = setTimeout(() => {
+      setRouteNoticeMessage(null);
+    }, 3500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (routeNoticeTimerRef.current) clearTimeout(routeNoticeTimerRef.current);
+    };
+  }, []);
 
   // Notify parent when Directions / live Navigation is active so Navbar & tabs hide cleanly
   useEffect(() => {
@@ -1904,7 +1934,10 @@ export const MapView: React.FC<MapViewProps> = ({
 
   // Fetch Multiple Alternate Routes + Speed Segments (or Transit multi-modal stops & route)
   useEffect(() => {
-    if (!activeDestination || !effectiveRouteOrigin) {
+    const activeRerouteOrigin = isNavigatingRef.current ? rerouteOriginRef.current : null;
+    const navStartOrigin = activeRerouteOrigin || effectiveRouteOrigin;
+
+    if (!activeDestination || !navStartOrigin) {
       setAllRoutes([]);
       setSelectedRouteIdx(0);
       setTransitStops([]);
@@ -1912,13 +1945,14 @@ export const MapView: React.FC<MapViewProps> = ({
       return;
     }
 
+    const wasOffRouteReroute = Boolean(activeRerouteOrigin || isReroutingRef.current);
     let isMounted = true;
     setIsLoadingRoute(true);
     setCurrentStepIdx(0);
     spokenStepKeysRef.current.clear();
 
-    const startLat = effectiveRouteOrigin.lat;
-    const startLng = effectiveRouteOrigin.lng;
+    const startLat = navStartOrigin.lat;
+    const startLng = navStartOrigin.lng;
     const combinedWaypoints = [
       ...routeStops.map((s) => ({ lat: s.lat, lng: s.lng })),
       ...stops.map((s) => ({ lat: s.lat, lng: s.lng }))
@@ -1930,13 +1964,42 @@ export const MapView: React.FC<MapViewProps> = ({
       { lat: activeDestination.lat, lng: activeDestination.lng }
     ];
 
+    const triggerUnreachableAlert = (message: string) => {
+      setRouteAlertMessage(message);
+      const now = Date.now();
+      if (now - routeAlertSpokenAtRef.current > 25000) {
+        routeAlertSpokenAtRef.current = now;
+        speakPrompt('Unable to find a route to your destination from this road. Please turn around.');
+      }
+    };
+
     const saveAndApplyRoutes = (parsedRoutes: RouteOption[], nextTransitStops: TransitStop[]) => {
       if (!isMounted) return;
+      const primary = parsedRoutes[0];
+      const endPt = primary?.coords?.[primary.coords.length - 1];
+      const endGapM = endPt
+        ? getDistanceKm(endPt[0], endPt[1], activeDestination.lat, activeDestination.lng) * 1000
+        : 0;
+
       setTransitStops(nextTransitStops);
       setAllRoutes(parsedRoutes);
       setSelectedRouteIdx(0);
       setIsLoadingRoute(false);
       setIsRerouting(false);
+      isReroutingRef.current = false;
+      rerouteOriginRef.current = null;
+
+      if (wasOffRouteReroute && endGapM > 1500) {
+        triggerUnreachableAlert(
+          'This road may not reach your destination directly. Please turn around or follow the main road.'
+        );
+      } else {
+        setRouteAlertMessage(null);
+        if (wasOffRouteReroute) {
+          showRouteNotice('Route updated from your current location');
+        }
+      }
+
       try {
         localStorage.setItem(
           CACHED_ROUTE_KEY,
@@ -2072,30 +2135,41 @@ export const MapView: React.FC<MapViewProps> = ({
         console.error('Routing fallback error:', err);
       }
 
-      // Offline route fallback from cache if matching destination
+      // Offline route fallback ONLY when not actively off-route rerouting
       if (isMounted) {
-        try {
-          const cachedRaw = localStorage.getItem(CACHED_ROUTE_KEY);
-          if (cachedRaw) {
-            const cached = JSON.parse(cachedRaw);
-            if (
-              Math.abs(cached.destLat - activeDestination.lat) < 0.02 &&
-              Math.abs(cached.destLng - activeDestination.lng) < 0.02 &&
-              Array.isArray(cached.routes)
-            ) {
-              setAllRoutes(
-                cached.routes.map((r: any) => ({ ...r, bounds: L.latLngBounds(r.coords) }))
-              );
-              setIsLoadingRoute(false);
-              setIsRerouting(false);
-              return;
+        if (!wasOffRouteReroute) {
+          try {
+            const cachedRaw = localStorage.getItem(CACHED_ROUTE_KEY);
+            if (cachedRaw) {
+              const cached = JSON.parse(cachedRaw);
+              if (
+                Math.abs(cached.destLat - activeDestination.lat) < 0.02 &&
+                Math.abs(cached.destLng - activeDestination.lng) < 0.02 &&
+                Array.isArray(cached.routes)
+              ) {
+                setAllRoutes(
+                  cached.routes.map((r: any) => ({ ...r, bounds: L.latLngBounds(r.coords) }))
+                );
+                setIsLoadingRoute(false);
+                setIsRerouting(false);
+                isReroutingRef.current = false;
+                rerouteOriginRef.current = null;
+                return;
+              }
             }
-          }
-        } catch {}
+          } catch {}
+          setAllRoutes([]);
+        } else {
+          // Keep existing route lines visible and clearly alert that current road cannot reach destination
+          triggerUnreachableAlert(
+            'Cannot reach destination from this road. Please turn around or head back to the route.'
+          );
+        }
 
-        setAllRoutes([]);
         setIsLoadingRoute(false);
         setIsRerouting(false);
+        isReroutingRef.current = false;
+        rerouteOriginRef.current = null;
       }
     };
 
@@ -2216,7 +2290,35 @@ export const MapView: React.FC<MapViewProps> = ({
     };
   }, [show3DBuildings, viewportCenter?.lat, viewportCenter?.lng]);
 
-  // Real-Time Turn-by-Turn Step Tracking + Voice Prompts + Automatic Off-Route Rerouting
+  // Real-time projection of live GPS onto the active selected route for start->current fade
+  const activeRouteProjection = useMemo(() => {
+    if (!isNavigating || !userLocation || !activeRoute || activeRoute.coords.length < 2) {
+      return null;
+    }
+    return projectPointOntoPolyline(userLocation.lat, userLocation.lng, activeRoute.coords);
+  }, [isNavigating, userLocation?.lat, userLocation?.lng, activeRoute]);
+
+  const remainingSpeedSegments = useMemo(() => {
+    if (!activeRoute?.speedSegments?.length) return [];
+    if (!isNavigating || !activeRouteProjection) return activeRoute.speedSegments;
+    return sliceRemainingSpeedSegments(activeRoute.speedSegments, activeRouteProjection.projectedPoint);
+  }, [isNavigating, activeRoute?.speedSegments, activeRouteProjection]);
+
+  const handleSelectRouteOption = (idx: number) => {
+    setSelectedRouteIdx(idx);
+    setRouteAlertMessage(null);
+    setIsRerouting(false);
+    isReroutingRef.current = false;
+    rerouteOriginRef.current = null;
+    spokenStepKeysRef.current.clear();
+    if (isNavigating && userLocation && allRoutes[idx]?.steps?.length) {
+      setCurrentStepIdx(findClosestStepIndex(userLocation.lat, userLocation.lng, allRoutes[idx].steps));
+    } else {
+      setCurrentStepIdx(0);
+    }
+  };
+
+  // Real-Time Turn-by-Turn Step Tracking + Voice Prompts + Auto-Switch Alternate Route + Off-Route Rerouting
   useEffect(() => {
     if (!isNavigating || !userLocation || !activeRoute) return;
 
@@ -2251,18 +2353,75 @@ export const MapView: React.FC<MapViewProps> = ({
       }
     }
 
-    // Automatic Off-Route Detection (> 85 meters away from active polyline, 10s cooldown)
-    if (!activeRoute.isTransit && activeRoute.coords.length > 2) {
-      const offRouteM = minDistanceToPolylineMeters(userLocation.lat, userLocation.lng, activeRoute.coords);
+    // Alternate Route Auto-Switch + Off-Route Rerouting from Current GPS
+    if (!activeRoute.isTransit && activeRoute.coords.length >= 2) {
+      const activeDistM =
+        activeRouteProjection?.distanceM ??
+        minDistanceToPolylineMeters(userLocation.lat, userLocation.lng, activeRoute.coords);
       const now = Date.now();
-      if (offRouteM > 85 && now - lastRerouteAtRef.current > 10000) {
+
+      // If user returned back onto the active route, clear any previous unreachable alert
+      if (activeDistM <= 35 && routeAlertMessage) {
+        setRouteAlertMessage(null);
+      }
+
+      // 1) Check if vehicle entered one of the unselected gray alternate routes (zero API call!)
+      let bestAltIdx = -1;
+      let bestAltDistM = Infinity;
+      if (activeDistM > 45 && allRoutes.length > 1) {
+        for (let i = 0; i < allRoutes.length; i++) {
+          if (i === selectedRouteIdx || allRoutes[i].coords.length < 2) continue;
+          const d = minDistanceToPolylineMeters(userLocation.lat, userLocation.lng, allRoutes[i].coords);
+          if (d < bestAltDistM) {
+            bestAltDistM = d;
+            bestAltIdx = i;
+          }
+        }
+
+        if (
+          bestAltIdx >= 0 &&
+          bestAltDistM < 38 &&
+          bestAltDistM + 15 < activeDistM &&
+          now - lastAutoSwitchAtRef.current > 3000
+        ) {
+          lastAutoSwitchAtRef.current = now;
+          lastRerouteAtRef.current = now;
+          setSelectedRouteIdx(bestAltIdx);
+          setRouteAlertMessage(null);
+          setIsRerouting(false);
+          isReroutingRef.current = false;
+          rerouteOriginRef.current = null;
+          spokenStepKeysRef.current.clear();
+          const nextSteps = allRoutes[bestAltIdx].steps || [];
+          setCurrentStepIdx(findClosestStepIndex(userLocation.lat, userLocation.lng, nextSteps));
+          showRouteNotice('Switched to your current route');
+          speakPrompt('Switched to your current route.');
+          return;
+        }
+      }
+
+      // 2) Otherwise, off all suggested routes -> re-fetch fresh route from CURRENT GPS to destination
+      if (activeDistM > 70 && bestAltDistM >= 38 && now - lastRerouteAtRef.current > 10000) {
         lastRerouteAtRef.current = now;
+        rerouteOriginRef.current = { lat: userLocation.lat, lng: userLocation.lng };
+        isReroutingRef.current = true;
         setIsRerouting(true);
+        setRouteAlertMessage(null);
         speakPrompt('Off route. Rerouting.');
         setRerouteSeq((s) => s + 1);
       }
     }
-  }, [isNavigating, userLocation?.lat, userLocation?.lng, activeRoute, currentStepIdx]);
+  }, [
+    isNavigating,
+    userLocation?.lat,
+    userLocation?.lng,
+    activeRoute,
+    activeRouteProjection?.distanceM,
+    allRoutes,
+    selectedRouteIdx,
+    currentStepIdx,
+    routeAlertMessage
+  ]);
 
   const speakPrompt = (text: string) => {
     if (voiceEnabled && 'speechSynthesis' in window) {
@@ -2281,8 +2440,16 @@ export const MapView: React.FC<MapViewProps> = ({
 
     const nextNavState = !isNavigating;
     setIsNavigating(nextNavState);
+    setRouteAlertMessage(null);
+    setRouteNoticeMessage(null);
+    rerouteOriginRef.current = null;
+    isReroutingRef.current = false;
     if (nextNavState) {
-      setCurrentStepIdx(0);
+      setCurrentStepIdx(
+        userLocation && activeRoute?.steps?.length
+          ? findClosestStepIndex(userLocation.lat, userLocation.lng, activeRoute.steps)
+          : 0
+      );
       setCompassFollow(true);
       if (userLocation) {
         setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
@@ -2546,6 +2713,9 @@ export const MapView: React.FC<MapViewProps> = ({
           currentStepIdx={currentStepIdx}
           distToNextStepM={distToNextStepM}
           isRerouting={isRerouting}
+          routeAlertMessage={routeAlertMessage}
+          routeNoticeMessage={routeNoticeMessage}
+          onDismissRouteAlert={() => setRouteAlertMessage(null)}
           userSpeed={userSpeed}
           effectiveHeading={effectiveHeading}
           mapBearing={isMapRotated ? smoothBearing : 0}
@@ -2566,7 +2736,7 @@ export const MapView: React.FC<MapViewProps> = ({
           onChangeMapLayer={setMapLayer}
           onRecenterLocation={handleNavigationRecenter}
           onExitNavigation={handleToggleNavigation}
-          onSelectRouteIdx={setSelectedRouteIdx}
+          onSelectRouteIdx={handleSelectRouteOption}
           onAddStop={(pt) => {
             setRouteStops((prev) => (prev.length >= 6 ? prev : [...prev, pt]));
           }}
@@ -3125,24 +3295,24 @@ export const MapView: React.FC<MapViewProps> = ({
               <React.Fragment key={`alt-${idx}-${rt.distanceKm}`}>
                 <Polyline
                   positions={rt.coords}
-                  color="#0f172a"
+                  color="#334155"
                   weight={8}
-                  opacity={0.55}
+                  opacity={0.5}
                   lineCap="round"
                   lineJoin="round"
                   eventHandlers={{
-                    click: () => setSelectedRouteIdx(idx)
+                    click: () => handleSelectRouteOption(idx)
                   }}
                 />
                 <Polyline
                   positions={rt.coords}
                   color="#94a3b8"
                   weight={5}
-                  opacity={0.92}
+                  opacity={0.9}
                   lineCap="round"
                   lineJoin="round"
                   eventHandlers={{
-                    click: () => setSelectedRouteIdx(idx)
+                    click: () => handleSelectRouteOption(idx)
                   }}
                 />
                 <Marker
@@ -3152,7 +3322,7 @@ export const MapView: React.FC<MapViewProps> = ({
                   eventHandlers={{
                     click: (e) => {
                       L.DomEvent.stopPropagation(e);
-                      setSelectedRouteIdx(idx);
+                      handleSelectRouteOption(idx);
                     }
                   }}
                 />
@@ -3160,66 +3330,127 @@ export const MapView: React.FC<MapViewProps> = ({
             );
           })}
 
-          {/* Selected Active Route (mode-specific: dotted sky-blue Walk, multi-color Transit, traffic/blue Car & Bike) */}
-          {routePoints.length > 1 && (
-            <>
-              {travelMode === 'walking' ? (
-                <>
-                  <Polyline
-                    positions={routePoints}
-                    color="#0f172a"
-                    weight={8}
-                    opacity={0.35}
-                    dashArray="2, 11"
-                    lineCap="round"
-                    lineJoin="round"
-                  />
-                  <Polyline
-                    positions={routePoints}
-                    color="#0ea5e9"
-                    weight={6}
-                    opacity={0.98}
-                    dashArray="2, 11"
-                    lineCap="round"
-                    lineJoin="round"
-                  />
-                </>
-              ) : (
-                <>
-                  <Polyline
-                    positions={routePoints}
-                    color="#1e3a8a"
-                    weight={10}
-                    opacity={0.75}
-                    lineCap="round"
-                    lineJoin="round"
-                  />
-                  {(showTrafficLayer || activeRoute?.isTransit) && activeRoute?.speedSegments?.length ? (
-                    activeRoute.speedSegments.map((seg, idx) => (
-                      <Polyline
-                        key={`seg-${idx}`}
-                        positions={seg.positions}
-                        color={seg.color}
-                        weight={6}
-                        opacity={0.95}
-                        lineCap="round"
-                        lineJoin="round"
-                      />
-                    ))
-                  ) : (
-                    <Polyline
-                      positions={routePoints}
-                      color="#3b82f6"
-                      weight={6}
-                      opacity={0.95}
-                      lineCap="round"
-                      lineJoin="round"
-                    />
-                  )}
-                </>
-              )}
-            </>
-          )}
+          {/* Selected Active Route (with live Start -> Current faded progress during navigation) */}
+          {routePoints.length > 1 && (() => {
+            const hasLiveSplit = isNavigating && activeRouteProjection !== null;
+            const traveledPts = hasLiveSplit ? activeRouteProjection.traveledCoords : [];
+            const remainingPts = hasLiveSplit ? activeRouteProjection.remainingCoords : routePoints;
+            const useSegmentedColors = (showTrafficLayer || activeRoute?.isTransit) && remainingSpeedSegments.length > 0;
+
+            return (
+              <>
+                {travelMode === 'walking' ? (
+                  <>
+                    {/* Already traveled portion (faded light dotted line) */}
+                    {traveledPts.length > 1 && (
+                      <>
+                        <Polyline
+                          positions={traveledPts}
+                          color="#475569"
+                          weight={7}
+                          opacity={0.22}
+                          dashArray="2, 11"
+                          lineCap="round"
+                          lineJoin="round"
+                        />
+                        <Polyline
+                          positions={traveledPts}
+                          color="#cbd5e1"
+                          weight={5}
+                          opacity={0.62}
+                          dashArray="2, 11"
+                          lineCap="round"
+                          lineJoin="round"
+                        />
+                      </>
+                    )}
+                    {/* Remaining portion (bright dotted sky-blue) */}
+                    {remainingPts.length > 1 && (
+                      <>
+                        <Polyline
+                          positions={remainingPts}
+                          color="#0f172a"
+                          weight={8}
+                          opacity={0.35}
+                          dashArray="2, 11"
+                          lineCap="round"
+                          lineJoin="round"
+                        />
+                        <Polyline
+                          positions={remainingPts}
+                          color="#0ea5e9"
+                          weight={6}
+                          opacity={0.98}
+                          dashArray="2, 11"
+                          lineCap="round"
+                          lineJoin="round"
+                        />
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {/* Already traveled portion (Start -> Current Location: faded light gray/pale blue) */}
+                    {traveledPts.length > 1 && (
+                      <>
+                        <Polyline
+                          positions={traveledPts}
+                          color="#64748b"
+                          weight={9}
+                          opacity={0.38}
+                          lineCap="round"
+                          lineJoin="round"
+                        />
+                        <Polyline
+                          positions={traveledPts}
+                          color="#cbd5e1"
+                          weight={5}
+                          opacity={0.82}
+                          lineCap="round"
+                          lineJoin="round"
+                        />
+                      </>
+                    )}
+                    {/* Remaining portion (Current Location -> Destination: dark rich blue / live traffic colors) */}
+                    {remainingPts.length > 1 && (
+                      <>
+                        <Polyline
+                          positions={remainingPts}
+                          color="#1e3a8a"
+                          weight={10}
+                          opacity={0.88}
+                          lineCap="round"
+                          lineJoin="round"
+                        />
+                        {useSegmentedColors ? (
+                          remainingSpeedSegments.map((seg, idx) => (
+                            <Polyline
+                              key={`seg-${idx}`}
+                              positions={seg.positions}
+                              color={seg.color}
+                              weight={6}
+                              opacity={0.98}
+                              lineCap="round"
+                              lineJoin="round"
+                            />
+                          ))
+                        ) : (
+                          <Polyline
+                            positions={remainingPts}
+                            color="#2563eb"
+                            weight={6}
+                            opacity={0.98}
+                            lineCap="round"
+                            lineJoin="round"
+                          />
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+              </>
+            );
+          })()}
 
           {/* Traffic Signals & Toll Booth Markers */}
           {showTrafficLayer &&

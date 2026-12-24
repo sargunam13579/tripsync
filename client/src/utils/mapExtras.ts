@@ -52,21 +52,191 @@ export async function fetchStreetPhotos(lat: number, lng: number, radiusM = 1500
   }
 }
 
-/** Computes minimum distance in meters from point (lat, lng) to a route polyline. */
+export interface PolylineProjection {
+  segmentIdx: number;
+  projectedPoint: [number, number];
+  distanceM: number;
+  traveledCoords: [number, number][];
+  remainingCoords: [number, number][];
+  traveledRatio: number;
+}
+
+/**
+ * Projects a GPS point onto the closest segment of a route polyline using a local tangent plane (meters).
+ * Returns perpendicular distance, split traveled/remaining polylines, and progress ratio (0..1).
+ */
+export function projectPointOntoPolyline(
+  lat: number,
+  lng: number,
+  polyline: [number, number][]
+): PolylineProjection | null {
+  if (!polyline || polyline.length === 0) return null;
+  if (polyline.length === 1) {
+    const dM = getDistanceKm(lat, lng, polyline[0][0], polyline[0][1]) * 1000;
+    return {
+      segmentIdx: 0,
+      projectedPoint: [polyline[0][0], polyline[0][1]],
+      distanceM: dM,
+      traveledCoords: [polyline[0]],
+      remainingCoords: [polyline[0]],
+      traveledRatio: 0
+    };
+  }
+
+  const mPerDegLat = 111320;
+  const mPerDegLng = 111320 * Math.max(0.1, Math.cos((lat * Math.PI) / 180));
+
+  let bestDistSq = Infinity;
+  let bestSegIdx = 0;
+  let bestT = 0;
+  let bestProjLat = polyline[0][0];
+  let bestProjLng = polyline[0][1];
+
+  for (let i = 0; i < polyline.length - 1; i++) {
+    const aLat = polyline[i][0];
+    const aLng = polyline[i][1];
+    const bLat = polyline[i + 1][0];
+    const bLng = polyline[i + 1][1];
+
+    const ax = (aLng - lng) * mPerDegLng;
+    const ay = (aLat - lat) * mPerDegLat;
+    const bx = (bLng - lng) * mPerDegLng;
+    const by = (bLat - lat) * mPerDegLat;
+
+    const abx = bx - ax;
+    const aby = by - ay;
+    const lenSq = abx * abx + aby * aby;
+
+    let t = 0;
+    if (lenSq > 1e-6) {
+      t = (-ax * abx - ay * aby) / lenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+    }
+
+    const px = ax + abx * t;
+    const py = ay + aby * t;
+    const distSq = px * px + py * py;
+
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestSegIdx = i;
+      bestT = t;
+      bestProjLat = aLat + (bLat - aLat) * t;
+      bestProjLng = aLng + (bLng - aLng) * t;
+    }
+  }
+
+  const projectedPoint: [number, number] = [bestProjLat, bestProjLng];
+  const traveledCoords: [number, number][] = polyline.slice(0, bestSegIdx + 1);
+  const lastTraveled = traveledCoords[traveledCoords.length - 1];
+  if (!lastTraveled || Math.abs(lastTraveled[0] - bestProjLat) > 1e-7 || Math.abs(lastTraveled[1] - bestProjLng) > 1e-7) {
+    traveledCoords.push(projectedPoint);
+  }
+
+  const remainingCoords: [number, number][] = [projectedPoint];
+  const firstRemaining = polyline[bestSegIdx + 1];
+  if (firstRemaining && (Math.abs(firstRemaining[0] - bestProjLat) > 1e-7 || Math.abs(firstRemaining[1] - bestProjLng) > 1e-7)) {
+    remainingCoords.push(...polyline.slice(bestSegIdx + 1));
+  } else {
+    remainingCoords.push(...polyline.slice(bestSegIdx + 2));
+  }
+
+  const traveledRatio = Math.min(1, Math.max(0, (bestSegIdx + bestT) / Math.max(1, polyline.length - 1)));
+
+  return {
+    segmentIdx: bestSegIdx,
+    projectedPoint,
+    distanceM: Math.sqrt(bestDistSq),
+    traveledCoords,
+    remainingCoords,
+    traveledRatio
+  };
+}
+
+/** Computes minimum distance in meters from point (lat, lng) to a route polyline (segment-accurate). */
 export function minDistanceToPolylineMeters(
   lat: number,
   lng: number,
   polyline: [number, number][]
 ): number {
-  if (!polyline || polyline.length === 0) return Infinity;
-  // Sample every vertex (or step=2 for very long polylines) for sub-millisecond performance
-  const step = polyline.length > 600 ? 2 : 1;
-  let minKm = Infinity;
-  for (let i = 0; i < polyline.length; i += step) {
-    const d = getDistanceKm(lat, lng, polyline[i][0], polyline[i][1]);
-    if (d < minKm) minKm = d;
+  const proj = projectPointOntoPolyline(lat, lng, polyline);
+  return proj ? proj.distanceM : Infinity;
+}
+
+/** Finds the closest step index near or just ahead of a given GPS point. */
+export function findClosestStepIndex(lat: number, lng: number, steps: NavigationStep[]): number {
+  if (!steps || steps.length === 0) return 0;
+  let bestIdx = 0;
+  let bestKm = Infinity;
+  for (let i = 0; i < steps.length; i++) {
+    const d = getDistanceKm(lat, lng, steps[i].lat, steps[i].lng);
+    if (d < bestKm) {
+      bestKm = d;
+      bestIdx = i;
+    }
   }
-  return minKm * 1000;
+  return Math.min(steps.length - 1, bestIdx);
+}
+
+/** Clips speed/transit segments so only the portion ahead of the projected GPS point remains colored. */
+export function sliceRemainingSpeedSegments<T extends { positions: [number, number][]; color: string }>(
+  segments: T[],
+  splitPoint: [number, number]
+): T[] {
+  if (!segments || segments.length === 0) return [];
+  const [sLat, sLng] = splitPoint;
+  const mPerDegLat = 111320;
+  const mPerDegLng = 111320 * Math.max(0.1, Math.cos((sLat * Math.PI) / 180));
+
+  let bestSegIdx = 0;
+  let bestPtIdx = 0;
+  let bestDistSq = Infinity;
+
+  for (let si = 0; si < segments.length; si++) {
+    const pts = segments[si].positions;
+    if (!pts || pts.length < 2) continue;
+    for (let pi = 0; pi < pts.length - 1; pi++) {
+      const a = pts[pi];
+      const b = pts[pi + 1];
+      const ax = (a[1] - sLng) * mPerDegLng;
+      const ay = (a[0] - sLat) * mPerDegLat;
+      const bx = (b[1] - sLng) * mPerDegLng;
+      const by = (b[0] - sLat) * mPerDegLat;
+      const abx = bx - ax;
+      const aby = by - ay;
+      const lenSq = abx * abx + aby * aby;
+      let t = 0;
+      if (lenSq > 1e-6) {
+        t = (-ax * abx - ay * aby) / lenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+      }
+      const px = ax + abx * t;
+      const py = ay + aby * t;
+      const distSq = px * px + py * py;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestSegIdx = si;
+        bestPtIdx = pi;
+      }
+    }
+  }
+
+  const result: T[] = [];
+  const hitSeg = segments[bestSegIdx];
+  if (hitSeg) {
+    const tail: [number, number][] = [splitPoint, ...hitSeg.positions.slice(bestPtIdx + 1)];
+    if (tail.length >= 2) {
+      result.push({ ...hitSeg, positions: tail });
+    }
+  }
+  for (let si = bestSegIdx + 1; si < segments.length; si++) {
+    if (segments[si].positions.length >= 2) {
+      result.push(segments[si]);
+    }
+  }
+  return result;
 }
 
 export interface NavigationStep {
