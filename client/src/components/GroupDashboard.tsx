@@ -24,7 +24,6 @@ import {
   RotateCcw,
   Map as MapIcon,
   ShieldAlert,
-  Trophy,
   ArrowLeft
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
@@ -138,7 +137,6 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   const [expandDestLoc, setExpandDestLoc] = useState(false);
   const [showTripMenu, setShowTripMenu] = useState(false);
   const [showConvoyDropdown, setShowConvoyDropdown] = useState(false);
-  const [showLeaderboardDropdown, setShowLeaderboardDropdown] = useState(false);
   const [showMembersDropdown, setShowMembersDropdown] = useState(true);
 
   useEffect(() => {
@@ -1115,108 +1113,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 </div>
               )}
 
-              {/* Dropdown Accordion 2: Live Group ETA Leaderboard */}
-              {activeTrip.dest_lat != null && activeTrip.dest_lng != null && members.length > 0 && (
-                <div className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setShowLeaderboardDropdown((v) => !v)}
-                    className="w-full px-3.5 py-3 flex items-center justify-between gap-2 hover:bg-slate-800/60 transition-colors"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shrink-0">
-                        <Trophy className="w-4 h-4" />
-                      </span>
-                      <span className="text-xs font-bold text-slate-100 truncate">Live ETA Leaderboard</span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[10px] font-semibold text-emerald-300 truncate max-w-[110px]">
-                        → {destShort}
-                      </span>
-                      {showLeaderboardDropdown ? (
-                        <ChevronUp className="w-4 h-4 text-slate-400" />
-                      ) : (
-                        <ChevronDown className="w-4 h-4 text-slate-400" />
-                      )}
-                    </div>
-                  </button>
-
-                  {showLeaderboardDropdown && (
-                    <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-800/80 space-y-1.5">
-                      {[...members]
-                        .map((m) => {
-                          const lat = m.id === currentUserId && userLocation ? userLocation.lat : m.lat;
-                          const lng = m.id === currentUserId && userLocation ? userLocation.lng : m.lng;
-                          const distKm =
-                            lat != null && lng != null
-                              ? getDistanceKm(lat, lng, activeTrip.dest_lat, activeTrip.dest_lng)
-                              : null;
-                          const arrived = distKm !== null && distKm <= 0.15;
-                          const speedKmh = m.speed && m.speed > 5 ? m.speed : 38;
-                          const etaMins =
-                            distKm !== null && !arrived ? Math.max(1, Math.round((distKm / speedKmh) * 60)) : null;
-                          return { member: m, lat, lng, distKm, arrived, etaMins };
-                        })
-                        .sort((a, b) => {
-                          if (a.arrived !== b.arrived) return a.arrived ? -1 : 1;
-                          if (a.distKm === null && b.distKm === null) return 0;
-                          if (a.distKm === null) return 1;
-                          if (b.distKm === null) return -1;
-                          return a.distKm - b.distKm;
-                        })
-                        .map((row, idx) => (
-                          <div
-                            key={row.member.id}
-                            className="flex items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-2"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-[11px] font-black text-indigo-400 w-5 text-center shrink-0">
-                                #{idx + 1}
-                              </span>
-                              <img
-                                src={row.member.avatar}
-                                alt={row.member.name}
-                                className="w-7 h-7 rounded-full object-cover bg-slate-700 shrink-0"
-                              />
-                              <span className="text-xs font-bold text-white truncate">
-                                {row.member.name}
-                                {row.member.id === currentUserId ? ' (You)' : ''}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              {row.arrived ? (
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-extrabold">
-                                  Arrived 🎉
-                                </span>
-                              ) : row.distKm !== null ? (
-                                <div className="text-right">
-                                  <span className="text-[11px] font-bold text-emerald-400 block">
-                                    {row.distKm.toFixed(1)} km
-                                  </span>
-                                  <span className="text-[10px] text-slate-400">~{row.etaMins} min</span>
-                                </div>
-                              ) : (
-                                <span className="text-[10px] text-slate-500">Waiting GPS</span>
-                              )}
-                              {onLocateMember && row.lat != null && row.lng != null && (
-                                <button
-                                  type="button"
-                                  onClick={() => onLocateMember(row.lat!, row.lng!, row.member.name)}
-                                  className="w-7 h-7 rounded-full bg-slate-800 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-slate-700 flex items-center justify-center"
-                                  title={`Locate ${row.member.name}`}
-                                >
-                                  <MapPin className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Dropdown Accordion 3: Group Members List */}
+              {/* Dropdown Accordion 2: Group Members List */}
               <div className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
                 <div className="px-3.5 py-3 flex items-center justify-between gap-2">
                   <button
