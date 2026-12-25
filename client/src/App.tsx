@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -15,6 +15,7 @@ import { ProfilePage } from './components/ProfilePage';
 import { FriendsPage } from './components/FriendsPage';
 import { LocationAlarmModal } from './components/LocationAlarmModal';
 import { LiveShareModal, ActiveLiveShareSession } from './components/LiveShareModal';
+import { GarageModal } from './components/GarageModal';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
 import { CallModal, ActiveCallSession } from './components/CallModal';
 import {
@@ -63,6 +64,12 @@ import {
   formatRadiusLabel
 } from './utils/alarmStore';
 import { getDistanceKm } from './utils/geo';
+import {
+  countUrgentReminders,
+  getGarageVehicles,
+  getPersonalExpenses,
+  savePersonalExpenses
+} from './utils/garageStore';
 import { dispatchBackAction, useBackHandler } from './utils/backNavigation';
 import { geocodeSearch } from './utils/geocode';
 import {
@@ -188,6 +195,13 @@ export function App() {
   });
   const [isLiveShareModalOpen, setIsLiveShareModalOpen] = useState(false);
   const [isGeneratingLiveShare, setIsGeneratingLiveShare] = useState(false);
+  const [showGarageModal, setShowGarageModal] = useState(false);
+  const [garageAlertCount, setGarageAlertCount] = useState<number>(() =>
+    countUrgentReminders(getGarageVehicles(user.id))
+  );
+  const [personalExpState, setPersonalExpState] = useState<{ expenses: Expense[]; settlements: any[] }>(() =>
+    getPersonalExpenses(user.id)
+  );
   const navMetricsRef = useRef<{
     headingDeg: number | null;
     etaMins: number | null;
@@ -1766,7 +1780,7 @@ export function App() {
   };
 
   const handleSaveProfileAndPreferences = async (
-    profile: { name: string; age: number | null; gender: string; avatar: string },
+    profile: { name: string; age: number | null; gender: string; avatar: string; upi_id?: string },
     nextPrefs: UserPreferences
   ) => {
     setPreferences(nextPrefs);
@@ -1775,6 +1789,7 @@ export function App() {
       name: profile.name.trim() || 'Traveler',
       age: profile.age,
       gender: profile.gender,
+      upi_id: profile.upi_id !== undefined ? profile.upi_id.trim() : user.upi_id,
       avatar:
         profile.avatar ||
         `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(profile.name.trim() || 'Traveler')}`
@@ -1790,6 +1805,7 @@ export function App() {
         userAvatar: activeUser.avatar,
         age: activeUser.age,
         gender: activeUser.gender,
+        upiId: activeUser.upi_id || '',
         travelMode: nextPrefs.travel_mode,
         avoidTolls: nextPrefs.avoid_tolls,
         avoidHighways: nextPrefs.avoid_highways,
@@ -1800,6 +1816,19 @@ export function App() {
         units: nextPrefs.units
       });
     } catch {}
+  };
+
+  const handleSaveMyUpiId = async (upiId: string) => {
+    await handleSaveProfileAndPreferences(
+      {
+        name: user.name,
+        age: user.age ?? null,
+        gender: user.gender || '',
+        avatar: user.avatar,
+        upi_id: upiId.trim()
+      },
+      preferences
+    );
   };
 
   // AI Assistant Query Handler (with rich offline fallback if server unreachable)
@@ -2381,9 +2410,79 @@ export function App() {
     } catch {}
   };
 
+  const personalSplitSummary = useMemo(() => {
+    const expList = personalExpState.expenses;
+    const total = expList.reduce((sum, e) => sum + Number(e.amount || 0), 0);
+    const bMap: Record<string, { userId: string; name: string; paid: number; owed: number; net: number }> = {};
+
+    expList.forEach((e: any) => {
+      if (!bMap[e.payer_id]) {
+        bMap[e.payer_id] = { userId: e.payer_id, name: e.payer_name, paid: 0, owed: 0, net: 0 };
+      }
+      bMap[e.payer_id].paid += Number(e.amount || 0);
+      const pts: { id: string; name: string }[] =
+        Array.isArray(e.participants) && e.participants.length > 0
+          ? e.participants
+          : [{ id: e.payer_id, name: e.payer_name }];
+      const share = Number(e.amount || 0) / Math.max(1, pts.length);
+      pts.forEach((p) => {
+        if (!bMap[p.id]) bMap[p.id] = { userId: p.id, name: p.name, paid: 0, owed: 0, net: 0 };
+        bMap[p.id].owed += share;
+      });
+    });
+
+    (personalExpState.settlements || []).forEach((st: any) => {
+      if (!bMap[st.fromUserId]) bMap[st.fromUserId] = { userId: st.fromUserId, name: st.from, paid: 0, owed: 0, net: 0 };
+      if (!bMap[st.toUserId]) bMap[st.toUserId] = { userId: st.toUserId, name: st.to, paid: 0, owed: 0, net: 0 };
+      bMap[st.fromUserId].paid += Number(st.amount || 0);
+      bMap[st.toUserId].paid -= Number(st.amount || 0);
+    });
+
+    Object.values(bMap).forEach((b) => {
+      b.net = Math.round((b.paid - b.owed) * 100) / 100;
+    });
+
+    const debtors = Object.values(bMap).filter((b) => b.net < -0.01).map((b) => ({ ...b, net: Math.abs(b.net) }));
+    const creditors = Object.values(bMap).filter((b) => b.net > 0.01).map((b) => ({ ...b }));
+    const list: Settlement[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < debtors.length && j < creditors.length) {
+      const amt = Math.min(debtors[i].net, creditors[j].net);
+      list.push({
+        from: debtors[i].name,
+        fromUserId: debtors[i].userId,
+        to: creditors[j].name,
+        toUserId: creditors[j].userId,
+        amount: Math.round(amt * 100) / 100
+      });
+      debtors[i].net -= amt;
+      creditors[j].net -= amt;
+      if (debtors[i].net < 0.01) i++;
+      if (creditors[j].net < 0.01) j++;
+    }
+    return { total, settlements: list };
+  }, [personalExpState]);
+
   const handleAddExpense = async (expData: any) => {
     if (!activeTrip) {
-      alert('Please create or join a trip first to log shared expenses.');
+      const newPersonal: any = {
+        id: 'pexp-' + Date.now(),
+        trip_id: 'personal',
+        payer_id: expData.payerId,
+        payer_name: expData.payerName,
+        amount: parseFloat(expData.amount),
+        category: expData.category,
+        description: expData.description,
+        receipt_data: expData.receiptData || undefined,
+        participants: expData.participants || [{ id: user.id, name: user.name }],
+        created_at: new Date().toISOString()
+      };
+      setPersonalExpState((prev) => {
+        const nextExp = [newPersonal, ...prev.expenses];
+        savePersonalExpenses(user.id, nextExp, prev.settlements);
+        return { ...prev, expenses: nextExp };
+      });
       return;
     }
     try {
@@ -2393,7 +2492,8 @@ export function App() {
         payerName: expData.payerName,
         amount: parseFloat(expData.amount),
         category: expData.category,
-        description: expData.description
+        description: expData.description,
+        receiptData: expData.receiptData || ''
       });
       await refreshExpenses(activeTrip.id);
     } catch {
@@ -2405,6 +2505,7 @@ export function App() {
         amount: parseFloat(expData.amount),
         category: expData.category,
         description: expData.description,
+        receipt_data: expData.receiptData || undefined,
         created_at: new Date().toISOString()
       };
       const updatedExpenses = [newExp, ...expenses];
@@ -2417,7 +2518,14 @@ export function App() {
   };
 
   const handleSettleExpense = async (s: Settlement) => {
-    if (!activeTrip) return;
+    if (!activeTrip) {
+      setPersonalExpState((prev) => {
+        const nextSettle = [...(prev.settlements || []), s];
+        savePersonalExpenses(user.id, prev.expenses, nextSettle);
+        return { ...prev, settlements: nextSettle };
+      });
+      return;
+    }
     try {
       await api.post('/expenses/settle', {
         tripId: activeTrip.id,
@@ -3054,11 +3162,16 @@ export function App() {
 
         {!showAnalyticsModal && activeTab === 'expenses' && (
           <ExpenseManager
-            expenses={expenses}
-            settlements={settlements}
-            totalExpense={totalExpense}
+            expenses={activeTrip ? expenses : personalExpState.expenses}
+            settlements={activeTrip ? settlements : personalSplitSummary.settlements}
+            totalExpense={activeTrip ? totalExpense : personalSplitSummary.total}
             members={groupMembers}
+            friends={friends}
+            hasActiveTrip={Boolean(activeTrip)}
             currentUser={user}
+            garageAlertCount={garageAlertCount}
+            onOpenGarage={() => setShowGarageModal(true)}
+            onSaveMyUpiId={handleSaveMyUpiId}
             onAddExpense={handleAddExpense}
             onSettle={handleSettleExpense}
           />
@@ -3129,6 +3242,8 @@ export function App() {
           <ProfilePage
             user={user}
             preferences={preferences}
+            garageAlertCount={garageAlertCount}
+            onOpenGarage={() => setShowGarageModal(true)}
             onSaveProfile={handleSaveProfileAndPreferences}
             onBack={() => setActiveTab(previousTab === 'profile' ? 'map' : previousTab)}
           />
@@ -3172,6 +3287,13 @@ export function App() {
         onStartShare={handleStartLiveShare}
         onStopShare={handleStopLiveShare}
         onClose={() => setIsLiveShareModalOpen(false)}
+      />
+
+      <GarageModal
+        isOpen={showGarageModal}
+        userId={user.id}
+        onVehiclesChanged={(vs) => setGarageAlertCount(countUrgentReminders(vs))}
+        onClose={() => setShowGarageModal(false)}
       />
 
       {/* Full-Screen Ringing Travel Wake-Up Alarm Overlay */}

@@ -4,6 +4,7 @@ export interface User {
   email: string;
   avatar: string;
   friend_code?: string;
+  upi_id?: string;
   age?: number | null;
   gender?: string;
 }
@@ -61,6 +62,7 @@ export interface TripMember {
   is_online?: boolean;
   sharing_active?: boolean;
   last_updated?: string;
+  upi_id?: string;
   selected_route?: MemberSelectedRoute | null;
 }
 
@@ -155,6 +157,7 @@ export interface Expense {
   amount: number;
   category: string;
   description?: string;
+  receipt_data?: string;
   created_at: string;
 }
 
@@ -163,6 +166,7 @@ export interface Settlement {
   fromUserId: string;
   to: string;
   toUserId: string;
+  toUpiId?: string;
   amount: number;
 }
 
@@ -337,4 +341,29 @@ export interface RoadAlert {
   clearedVotes: number;
   createdAt: string;
   expiresAt: string;
+}
+
+export interface GarageVehicle {
+  id: string;
+  name: string;
+  vehicleKind: 'bike' | 'car' | 'ev';
+  fuelType: 'petrol' | 'diesel' | 'ev';
+  plateNo?: string;
+  odometerKm: number;
+  insuranceDue?: string;
+  pucDue?: string;
+  nextServiceKm?: number;
+  nextServiceDate?: string;
+  createdAt: string;
+}
+
+export interface FuelLogEntry {
+  id: string;
+  vehicleId: string;
+  odometerKm: number;
+  litresOrKwh: number;
+  costRs: number;
+  fullTank: boolean;
+  date: string;
+  note?: string;
 }

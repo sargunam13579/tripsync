@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Camera, Save, Check, User as UserIcon } from 'lucide-react';
+import { Camera, Save, Check, User as UserIcon, Wrench, AlertTriangle, Smartphone } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { User, UserPreferences } from '../types';
@@ -7,8 +7,10 @@ import { User, UserPreferences } from '../types';
 interface ProfilePageProps {
   user: User;
   preferences: UserPreferences;
+  garageAlertCount?: number;
+  onOpenGarage?: () => void;
   onSaveProfile: (
-    profile: { name: string; age: number | null; gender: string; avatar: string },
+    profile: { name: string; age: number | null; gender: string; avatar: string; upi_id?: string },
     prefs: UserPreferences
   ) => Promise<void> | void;
   onBack?: () => void;
@@ -39,11 +41,14 @@ function resizeDataUrlToAvatar(srcUrl: string): Promise<string> {
 export const ProfilePage: React.FC<ProfilePageProps> = ({
   user,
   preferences,
+  garageAlertCount = 0,
+  onOpenGarage,
   onSaveProfile
 }) => {
   const [name, setName] = useState(user.name || 'Traveler');
   const [age, setAge] = useState<string>(user.age ? String(user.age) : '');
   const [gender, setGender] = useState<string>(user.gender || '');
+  const [upiId, setUpiId] = useState<string>(user.upi_id || '');
   const [avatar, setAvatar] = useState<string>(user.avatar || '');
   const [savedMsg, setSavedMsg] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -98,6 +103,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           name: cleanName,
           age: parsedAge && Number.isFinite(parsedAge) && parsedAge > 0 ? parsedAge : null,
           gender: gender.trim(),
+          upi_id: upiId.trim(),
           avatar: nextAvatar
         },
         preferences
@@ -200,8 +206,53 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 </select>
               </div>
             </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-400 flex items-center gap-1.5 mb-1.5">
+                <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
+                <span>UPI ID for Instant Split Payments (Optional)</span>
+              </label>
+              <input
+                type="text"
+                value={upiId}
+                onChange={(e) => setUpiId(e.target.value)}
+                placeholder="e.g., name@okaxis or 9876543210@ybl"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
           </div>
         </div>
+
+        {/* My Garage, Fuel Logbook & Service Reminders Quick Access */}
+        {onOpenGarage && (
+          <button
+            type="button"
+            onClick={onOpenGarage}
+            className="w-full bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-xl transition-all active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
+                <Wrench className="w-5 h-5" />
+              </div>
+              <div className="text-left min-w-0">
+                <h3 className="text-sm font-extrabold text-white truncate">My Garage &amp; Fuel Logbook</h3>
+                <p className="text-[11px] text-slate-400 truncate">
+                  Track mileage, petrol/EV refills &amp; Insurance / PUC / Service due dates
+                </p>
+              </div>
+            </div>
+            {garageAlertCount > 0 ? (
+              <span className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[11px] font-black flex items-center gap-1 shrink-0">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>{garageAlertCount} Due</span>
+              </span>
+            ) : (
+              <span className="px-3 py-1 rounded-full bg-slate-800 text-xs font-bold text-cyan-300 shrink-0">
+                Open
+              </span>
+            )}
+          </button>
+        )}
 
         {/* Save Action Bar */}
         <div className="flex items-center gap-3">

@@ -843,4 +843,30 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
             call.reject(e.getMessage() != null ? e.getMessage() : "Failed to save QR image.");
         }
     }
+
+    @PluginMethod
+    public void openExternalUri(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        String title = call.getString("chooserTitle", "Pay with UPI");
+        if (uriStr == null || uriStr.trim().isEmpty()) {
+            call.reject("URI is required.");
+            return;
+        }
+        try {
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(uriStr.trim()));
+            viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(viewIntent, title);
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+
+            JSObject ret = new JSObject();
+            ret.put("launched", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("launched", false);
+            ret.put("error", e.getMessage() != null ? e.getMessage() : "No compatible UPI app found.");
+            call.resolve(ret);
+        }
+    }
 }

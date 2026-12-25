@@ -6,18 +6,21 @@ const router = express.Router();
 // Add Trip Expense
 router.post('/add', (req, res) => {
   try {
-    const { tripId, payerId, payerName, amount, category, description, participantIds } = req.body;
+    const { tripId, payerId, payerName, amount, category, description, participantIds, receiptData } = req.body;
     if (!tripId || !payerId || !amount) {
       return res.status(400).json({ error: 'tripId, payerId, and amount are required.' });
     }
 
     const expenseId = 'exp-' + Date.now();
     const numericAmount = parseFloat(amount);
+    const cleanReceipt = typeof receiptData === 'string' && receiptData.startsWith('data:image/')
+      ? receiptData.slice(0, 450000)
+      : '';
 
     db.prepare(`
-      INSERT INTO expenses (id, trip_id, payer_id, payer_name, amount, category, description)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(expenseId, tripId, payerId, payerName || 'Payer', numericAmount, category || 'food', description || '');
+      INSERT INTO expenses (id, trip_id, payer_id, payer_name, amount, category, description, receipt_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(expenseId, tripId, payerId, payerName || 'Payer', numericAmount, category || 'food', description || '', cleanReceipt);
 
     // Split equally among participants (or all group members)
     let participants = participantIds && participantIds.length > 0 ? participantIds : [];
@@ -62,10 +65,10 @@ router.get('/balances/:tripId', (req, res) => {
 
     // Calculate net balances for each member
     const balancesMap = {};
-    const members = db.prepare('SELECT tm.user_id, u.name FROM trip_members tm JOIN users u ON tm.user_id = u.id WHERE tm.trip_id = ?').all(tripId);
+    const members = db.prepare('SELECT tm.user_id, u.name, u.upi_id FROM trip_members tm JOIN users u ON tm.user_id = u.id WHERE tm.trip_id = ?').all(tripId);
 
     members.forEach(m => {
-      balancesMap[m.user_id] = { userId: m.user_id, name: m.name, paid: 0, owed: 0, net: 0 };
+      balancesMap[m.user_id] = { userId: m.user_id, name: m.name, upiId: m.upi_id || '', paid: 0, owed: 0, net: 0 };
     });
 
     paid.forEach(p => {
@@ -107,6 +110,7 @@ router.get('/balances/:tripId', (req, res) => {
         fromUserId: debtors[i].userId,
         to: creditors[j].name,
         toUserId: creditors[j].userId,
+        toUpiId: creditors[j].upiId || '',
         amount: Math.round(amount * 100) / 100
       });
 

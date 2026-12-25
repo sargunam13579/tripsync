@@ -22,6 +22,7 @@ interface DeviceLocationPlugin {
   startAlarmSound(): Promise<{ started: boolean }>;
   stopAlarmSound(): Promise<{ stopped: boolean }>;
   saveQrImage(options: { dataUrl: string; fileName: string }): Promise<{ saved: boolean; location?: string }>;
+  openExternalUri(options: { uri: string; chooserTitle?: string }): Promise<{ launched: boolean; error?: string }>;
   addListener(
     eventName: 'compassHeading',
     listenerFunc: (data: { heading: number }) => void
@@ -951,4 +952,20 @@ export function watchCompassHeading(onHeading: (deg: number) => void): () => voi
     cancelled = true;
     detachWebFallback();
   };
+}
+
+export async function launchExternalUpiUri(uri: string, chooserTitle = 'Pay via UPI'): Promise<boolean> {
+  if (!uri) return false;
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await DeviceLocation.openExternalUri({ uri, chooserTitle });
+      if (res?.launched) return true;
+    } catch {}
+  }
+  try {
+    window.location.href = uri;
+    return true;
+  } catch {
+    return false;
+  }
 }
