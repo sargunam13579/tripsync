@@ -16,7 +16,7 @@ function generateTripCode() {
 
 function getTripMembers(tripId, io = null) {
   const rows = db.prepare(`
-    SELECT tm.role, tm.joined_at, u.id, u.name, u.avatar, u.age, u.gender, ls.lat, ls.lng, ls.speed, ls.battery_level, ls.is_online, ls.sharing_active, ls.last_updated
+    SELECT tm.role, tm.joined_at, u.id, u.name, u.avatar, u.age, u.gender, ls.lat, ls.lng, ls.speed, ls.battery_level, ls.is_online, ls.sharing_active, ls.last_updated, ls.route_json, ls.route_updated_at
     FROM trip_members tm
     JOIN users u ON tm.user_id = u.id
     LEFT JOIN location_sessions ls ON (ls.trip_id = tm.trip_id AND ls.user_id = u.id)
@@ -24,11 +24,19 @@ function getTripMembers(tripId, io = null) {
     ORDER BY CASE WHEN tm.role = 'admin' THEN 0 ELSE 1 END, tm.joined_at ASC, tm.rowid ASC
   `).all(tripId);
 
-  if (!io) return rows;
   return rows.map((m) => {
-    const liveRoom = io.sockets.adapter.rooms.get(`user-${m.id}`);
-    const isLive = Boolean(liveRoom && liveRoom.size > 0);
-    return { ...m, is_online: isLive ? 1 : 0 };
+    let selectedRoute = null;
+    if (m.route_json) {
+      try {
+        const parsed = JSON.parse(m.route_json);
+        if (parsed && Array.isArray(parsed.coords) && parsed.coords.length >= 2) {
+          selectedRoute = parsed;
+        }
+      } catch {}
+    }
+    const { route_json: _ignored, route_updated_at: _ignoredAt, ...rest } = m;
+    const isLive = io ? Boolean(io.sockets.adapter.rooms.get(`user-${m.id}`)?.size > 0) : m.is_online;
+    return { ...rest, is_online: isLive ? 1 : 0, selected_route: selectedRoute };
   });
 }
 

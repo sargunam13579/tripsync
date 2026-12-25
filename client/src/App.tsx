@@ -31,7 +31,8 @@ import {
   GroupNotification,
   TripHistoryItem,
   PitStopAlert,
-  PitStopType
+  PitStopType,
+  MemberSelectedRoute
 } from './types';
 import { api, getSocket } from './services/api';
 import { watchAccurateLocation, getAccurateCurrentLocation, getLastKnownLocation } from './utils/gps';
@@ -752,6 +753,13 @@ export function App() {
       setGroupMembers((prev) => prev.map((m) => (m.id === payload.userId ? { ...m, is_online: false } : m)));
     };
 
+    const onMemberRouteBroadcast = (payload: { userId: string; selected_route: MemberSelectedRoute | null }) => {
+      if (!payload?.userId) return;
+      setGroupMembers((prev) =>
+        prev.map((m) => (m.id === payload.userId ? { ...m, selected_route: payload.selected_route } : m))
+      );
+    };
+
     const onPitStopReceived = (alert: PitStopAlert) => {
       setActivePitStop(alert);
       const label =
@@ -784,6 +792,7 @@ export function App() {
     socket.on('member-left', onMemberLeft);
     socket.on('member-online', onMemberOnline);
     socket.on('member-offline', onMemberOffline);
+    socket.on('member-route-broadcast', onMemberRouteBroadcast);
     socket.on('pitstop-alert-received', onPitStopReceived);
     socket.on('pitstop-alert-cleared', onPitStopCleared);
 
@@ -832,6 +841,7 @@ export function App() {
       socket.off('member-left', onMemberLeft);
       socket.off('member-online', onMemberOnline);
       socket.off('member-offline', onMemberOffline);
+      socket.off('member-route-broadcast', onMemberRouteBroadcast);
       socket.off('pitstop-alert-received', onPitStopReceived);
       socket.off('pitstop-alert-cleared', onPitStopCleared);
     };
@@ -2008,6 +2018,25 @@ export function App() {
     setActiveTab('map');
   };
 
+  const handleShareSelectedRoute = useCallback(
+    (route: MemberSelectedRoute | null) => {
+      if (!activeTrip?.id) return;
+      setGroupMembers((prev) =>
+        prev.map((m) => (m.id === user.id ? { ...m, selected_route: route } : m))
+      );
+      const socket = getSocket();
+      socket.emit('member-route-update', {
+        tripId: activeTrip.id,
+        userId: user.id,
+        coords: route?.coords || null,
+        travelMode: route?.travelMode,
+        distanceKm: route?.distanceKm,
+        durationMins: route?.durationMins
+      });
+    },
+    [activeTrip?.id, user.id]
+  );
+
   const handleViewTripRoute = (trip: Trip) => {
     const destination = {
       lat: trip.dest_lat || 11.9416,
@@ -2229,6 +2258,7 @@ export function App() {
             externalStopRequest={mapStopRequest}
             externalDirectionsRequest={mapDirectionsRequest}
             onSendPitStop={handleSendPitStop}
+            onShareSelectedRoute={handleShareSelectedRoute}
             onSelectPlaceToNavigate={() => {}}
             onUpdateUserLocation={(loc) => setUserLocation(loc)}
             onAddStop={handleAddStop}

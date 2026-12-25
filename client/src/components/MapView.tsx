@@ -20,7 +20,7 @@ import {
   Mic,
   MicOff
 } from 'lucide-react';
-import { Place, TripMember, TripStop, MeetingPoint, User, PitStopAlert, PitStopType } from '../types';
+import { Place, TripMember, TripStop, MeetingPoint, User, PitStopAlert, PitStopType, MemberSelectedRoute } from '../types';
 import { DirectionModal, MapTravelMode } from './DirectionModal';
 import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
@@ -920,6 +920,34 @@ const createAltRouteLabelIcon = (durationMins: number, distanceKm: number) => {
   });
 };
 
+const MEMBER_ROUTE_COLORS = ['#10b981', '#a855f7', '#f59e0b', '#ec4899', '#06b6d4', '#84cc16'];
+
+const createMemberRouteLabelIcon = (memberName: string, durationMins: number | undefined, color: string) => {
+  const safeName = memberName.replace(/[<>&"']/g, '').trim().split(' ')[0].slice(0, 14) || 'Member';
+  const dur = durationMins ? ` • ${formatRoutePillDuration(durationMins)}` : '';
+  return L.divIcon({
+    className: 'member-route-pill-marker',
+    html: `
+      <div style="transform: translate(-50%, -50%) rotate(var(--map-counter-rot, 0deg)); transition: var(--map-counter-trans, none); width: max-content; background: rgba(15,23,42,0.92); color: #ffffff; border: 2px solid ${color}; border-radius: 999px; padding: 2px 8px; font-size: 10.5px; font-weight: 800; line-height: 1.2; white-space: nowrap; box-shadow: 0 3px 10px rgba(0,0,0,0.45); pointer-events: auto;">
+        <span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${color};margin-right:5px;vertical-align:middle;"></span>
+        <span>${safeName}${dur}</span>
+      </div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0]
+  });
+};
+
+const downsampleRouteCoords = (coords: [number, number][], maxPts = 100): [number, number][] => {
+  if (coords.length <= maxPts) return coords;
+  const out: [number, number][] = [];
+  const step = (coords.length - 1) / (maxPts - 1);
+  for (let i = 0; i < maxPts; i++) {
+    out.push(coords[Math.round(i * step)]);
+  }
+  return out;
+};
+
 /** Pick the point on an alternate route furthest from the selected route so ETA pills never overlap. */
 const findDivergentRoutePoint = (
   altCoords: [number, number][],
@@ -1339,6 +1367,7 @@ interface MapViewProps {
     isGroupTrip?: boolean;
   } | null;
   onSendPitStop?: (type: PitStopType) => void;
+  onShareSelectedRoute?: (route: MemberSelectedRoute | null) => void;
   isVisible?: boolean;
   onDirectionsModeChange?: (active: boolean) => void;
   onNavigationModeChange?: (navigating: boolean) => void;
@@ -1368,6 +1397,7 @@ export const MapView: React.FC<MapViewProps> = ({
   externalStopRequest = null,
   externalDirectionsRequest = null,
   onSendPitStop,
+  onShareSelectedRoute,
   isVisible = true,
   onDirectionsModeChange,
   onNavigationModeChange,
@@ -1824,6 +1854,7 @@ export const MapView: React.FC<MapViewProps> = ({
   const exitDirectionsMode = () => {
     setIsDirectionsMode(false);
     setIsGroupTripRoute(false);
+    lastSharedRouteSigRef.current = '';
     setIsNavigating(false);
     setCompassFollow(false);
     setRouteStops([]);
@@ -2324,6 +2355,25 @@ export const MapView: React.FC<MapViewProps> = ({
       prev[travelMode] === activeRoute.durationMins ? prev : { ...prev, [travelMode]: activeRoute.durationMins }
     );
   }, [isDirectionsMode, travelMode, activeRoute?.durationMins]);
+
+  // Broadcast your selected Group Trip route to all group members whenever route or mode updates
+  const lastSharedRouteSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!hasActiveTrip || !isGroupTripRoute || !activeRoute || activeRoute.coords.length < 2) return;
+    const pts = activeRoute.coords;
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    const sig = `${selectedRouteIdx}|${travelMode}|${activeRoute.distanceKm}|${activeRoute.durationMins}|${pts.length}|${first[0].toFixed(4)},${first[1].toFixed(4)}|${last[0].toFixed(4)},${last[1].toFixed(4)}`;
+    if (sig === lastSharedRouteSigRef.current) return;
+    lastSharedRouteSigRef.current = sig;
+
+    onShareSelectedRoute?.({
+      coords: downsampleRouteCoords(pts, 100),
+      travelMode,
+      distanceKm: activeRoute.distanceKm,
+      durationMins: activeRoute.durationMins
+    });
+  }, [hasActiveTrip, isGroupTripRoute, activeRoute, selectedRouteIdx, travelMode, onShareSelectedRoute]);
 
   // Fetch real per-mode ETAs (Car / Motorcycle / Walk / Transit) from backend multi-engine router
   useEffect(() => {
@@ -3414,6 +3464,60 @@ export const MapView: React.FC<MapViewProps> = ({
                 </Polygon>
               </React.Fragment>
             ))}
+
+          {/* Other Group Members' Selected Routes (visible when viewing a Group Trip route) */}
+          {hasActiveTrip &&
+            isGroupTripRoute &&
+            groupMembers
+              .filter(
+                (m) =>
+                  m.id !== currentUser?.id &&
+                  m.selected_route &&
+                  Array.isArray(m.selected_route.coords) &&
+                  m.selected_route.coords.length >= 2
+              )
+              .map((m, idx) => {
+                const routeColor = MEMBER_ROUTE_COLORS[idx % MEMBER_ROUTE_COLORS.length];
+                const memberCoords = m.selected_route!.coords;
+                const labelPt = findDivergentRoutePoint(memberCoords, routePoints);
+                return (
+                  <React.Fragment key={`member-route-${m.id}`}>
+                    <Polyline
+                      positions={memberCoords}
+                      color="#0f172a"
+                      weight={7}
+                      opacity={0.45}
+                      lineCap="round"
+                      lineJoin="round"
+                    />
+                    <Polyline
+                      positions={memberCoords}
+                      color={routeColor}
+                      weight={4.5}
+                      opacity={0.92}
+                      dashArray="10, 6"
+                      lineCap="round"
+                      lineJoin="round"
+                    />
+                    <Marker
+                      position={labelPt}
+                      icon={createMemberRouteLabelIcon(m.name, m.selected_route?.durationMins, routeColor)}
+                      zIndexOffset={380}
+                    >
+                      <Popup>
+                        <div className="p-1 text-slate-900 text-xs font-sans space-y-0.5">
+                          <strong className="block">{m.name}&apos;s Selected Route</strong>
+                          <p className="text-slate-600 capitalize">
+                            Mode: {(m.selected_route?.travelMode || 'driving').replace('_', ' ')}
+                            {m.selected_route?.durationMins ? ` • ${m.selected_route.durationMins} min` : ''}
+                            {m.selected_route?.distanceKm ? ` • ${m.selected_route.distanceKm} km` : ''}
+                          </p>
+                        </div>
+                      </Popup>
+                    </Marker>
+                  </React.Fragment>
+                );
+              })}
 
           {/* Unselected Alternate Routes with Google-Maps-style clickable ETA pills */}
           {allRoutes.map((rt, idx) => {

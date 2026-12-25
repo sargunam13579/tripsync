@@ -210,6 +210,61 @@ function setupSockets(io) {
       }
     });
 
+    // Handle live member selected route update (for Group Trip map view)
+    socket.on('member-route-update', (data) => {
+      const { tripId, userId, coords, travelMode, distanceKm, durationMins } = data || {};
+      if (!tripId || !userId) return;
+
+      let cleanRoute = null;
+      if (Array.isArray(coords) && coords.length >= 2) {
+        const maxPts = 120;
+        const sampled = [];
+        if (coords.length <= maxPts) {
+          for (const pt of coords) {
+            if (Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]))) {
+              sampled.push([Math.round(Number(pt[0]) * 1e5) / 1e5, Math.round(Number(pt[1]) * 1e5) / 1e5]);
+            }
+          }
+        } else {
+          const step = (coords.length - 1) / (maxPts - 1);
+          for (let i = 0; i < maxPts; i++) {
+            const pt = coords[Math.round(i * step)];
+            if (Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]))) {
+              sampled.push([Math.round(Number(pt[0]) * 1e5) / 1e5, Math.round(Number(pt[1]) * 1e5) / 1e5]);
+            }
+          }
+        }
+        if (sampled.length >= 2) {
+          cleanRoute = {
+            coords: sampled,
+            travelMode: typeof travelMode === 'string' ? travelMode : 'driving',
+            distanceKm: Number.isFinite(Number(distanceKm)) ? Number(distanceKm) : undefined,
+            durationMins: Number.isFinite(Number(durationMins)) ? Math.round(Number(durationMins)) : undefined,
+            updatedAt: new Date().toISOString()
+          };
+        }
+      }
+
+      try {
+        const serialized = cleanRoute ? JSON.stringify(cleanRoute) : null;
+        db.prepare(`
+          INSERT INTO location_sessions (trip_id, user_id, is_online, sharing_active, route_json, route_updated_at, last_updated)
+          VALUES (?, ?, 1, 1, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+          ON CONFLICT(trip_id, user_id) DO UPDATE SET
+            route_json = excluded.route_json,
+            route_updated_at = CURRENT_TIMESTAMP,
+            is_online = 1
+        `).run(tripId, userId, serialized);
+
+        io.to(`trip-${tripId}`).emit('member-route-broadcast', {
+          userId,
+          selected_route: cleanRoute
+        });
+      } catch (err) {
+        console.error('Member route update error:', err);
+      }
+    });
+
     // Handle real-time chat message
     socket.on('send-message', (data) => {
       const { tripId, senderId, senderName, text, attachmentType, attachmentData, replyTo } = data;

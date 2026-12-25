@@ -37,6 +37,14 @@ export interface Trip {
   status: string;
 }
 
+export interface MemberSelectedRoute {
+  coords: [number, number][];
+  travelMode?: string;
+  distanceKm?: number;
+  durationMins?: number;
+  updatedAt?: string;
+}
+
 export interface TripMember {
   id: string;
   name: string;
@@ -52,6 +60,7 @@ export interface TripMember {
   is_online?: boolean;
   sharing_active?: boolean;
   last_updated?: string;
+  selected_route?: MemberSelectedRoute | null;
 }
 
 export interface TripStop {

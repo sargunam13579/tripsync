@@ -304,6 +304,8 @@ try { db.exec('ALTER TABLE messages ADD COLUMN is_deleted INTEGER DEFAULT 0'); }
 try { db.exec('ALTER TABLE messages ADD COLUMN reply_to_json TEXT'); } catch {}
 try { db.exec('ALTER TABLE messages ADD COLUMN is_pinned INTEGER DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE messages ADD COLUMN pinned_by TEXT'); } catch {}
+try { db.exec('ALTER TABLE location_sessions ADD COLUMN route_json TEXT'); } catch {}
+try { db.exec('ALTER TABLE location_sessions ADD COLUMN route_updated_at TEXT'); } catch {}
 
 db.ensureGuestUser = function ensureGuestUser(userId, userName, userAvatar, userAge, userGender) {
   if (!userId) return;
