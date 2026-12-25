@@ -40,6 +40,236 @@ import { useBackHandler } from '../utils/backNavigation';
 import { sortTripMembers } from '../utils/memberOrder';
 import { saveQrImageToDevice } from '../utils/gps';
 
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  const words = clean.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+
+  for (let i = 0; i < words.length; i++) {
+    const test = current ? `${current} ${words[i]}` : words[i];
+    if (ctx.measureText(test).width <= maxWidth) {
+      current = test;
+    } else if (!current) {
+      let clipped = words[i];
+      while (clipped.length > 1 && ctx.measureText(`${clipped}...`).width > maxWidth) {
+        clipped = clipped.slice(0, -1);
+      }
+      lines.push(`${clipped}...`);
+      if (lines.length >= maxLines) return lines;
+      current = '';
+    } else {
+      lines.push(current);
+      if (lines.length >= maxLines) {
+        let last = lines[lines.length - 1];
+        while (last.length > 1 && ctx.measureText(`${last}...`).width > maxWidth) {
+          last = last.slice(0, -1);
+        }
+        lines[lines.length - 1] = `${last}...`;
+        return lines;
+      }
+      current = words[i];
+    }
+  }
+  if (current) lines.push(current);
+  return lines.slice(0, maxLines);
+}
+
+/** Composes a crisp downloadable PNG card containing Trip Name + Short Detail above the scannable QR code. */
+async function buildTripQrPosterDataUrl(
+  trip: Trip,
+  memberCount: number,
+  qrSrc: string
+): Promise<string> {
+  const qrImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = qrSrc;
+  });
+
+  const width = 900;
+  const padX = 56;
+  const innerW = width - padX * 2;
+  const measureCanvas = document.createElement('canvas');
+  const mCtx = measureCanvas.getContext('2d');
+  if (!mCtx) return qrSrc;
+
+  mCtx.font = '800 42px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const titleLines = wrapCanvasText(mCtx, trip.name || 'Group Trip', innerW - 210, 2);
+
+  const cleanStart = (trip.start_location || '').trim();
+  const cleanDest = (trip.destination || '').trim();
+  const routeSummary =
+    cleanStart &&
+    cleanDest &&
+    cleanStart.toLowerCase() !== cleanDest.toLowerCase() &&
+    cleanStart.toLowerCase() !== 'current location'
+      ? `${cleanStart}  ->  ${cleanDest}`
+      : cleanDest || cleanStart || 'Group Route';
+
+  mCtx.font = '600 25px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const routeLines = wrapCanvasText(mCtx, routeSummary, innerW - 36, 2);
+
+  const cleanDesc = (trip.description || '').trim();
+  mCtx.font = '500 21px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const descLines = cleanDesc ? wrapCanvasText(mCtx, cleanDesc, innerW - 36, 1) : [];
+
+  const titleH = Math.max(1, titleLines.length) * 50;
+  const routeH = Math.max(1, routeLines.length) * 34;
+  const descH = descLines.length > 0 ? descLines.length * 30 + 6 : 0;
+  const qrBoxSize = 540;
+  const height = 56 + 52 + 22 + titleH + 16 + routeH + 34 + descH + 30 + qrBoxSize + 106;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return qrSrc;
+
+  // Background gradient
+  const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+  bgGrad.addColorStop(0, '#0f172a');
+  bgGrad.addColorStop(0.55, '#1e1b4b');
+  bgGrad.addColorStop(1, '#0f172a');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Outer subtle border card
+  drawRoundedRect(ctx, 20, 20, width - 40, height - 40, 38);
+  ctx.strokeStyle = 'rgba(129, 140, 248, 0.35)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  let y = 58;
+
+  // Top brand pill + CODE badge
+  ctx.fillStyle = 'rgba(99, 102, 241, 0.22)';
+  drawRoundedRect(ctx, padX, y, 250, 42, 21);
+  ctx.fill();
+  ctx.font = '800 17px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillStyle = '#a5b4fc';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('TRIPSYNC  •  GROUP INVITE', padX + 18, y + 22);
+
+  // Code box on right
+  const codeBoxW = 176;
+  const codeBoxH = 74;
+  const codeBoxX = width - padX - codeBoxW;
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+  drawRoundedRect(ctx, codeBoxX, y - 2, codeBoxW, codeBoxH, 20);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(99, 102, 241, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.font = '800 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText('TRIP CODE', codeBoxX + codeBoxW / 2, y + 20);
+  ctx.font = '900 28px monospace';
+  ctx.fillStyle = '#a5b4fc';
+  ctx.fillText((trip.trip_code || '').toUpperCase(), codeBoxX + codeBoxW / 2, y + 48);
+  ctx.textAlign = 'left';
+
+  y += 66;
+
+  // Trip Name
+  ctx.font = '800 42px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.textBaseline = 'top';
+  for (const line of titleLines) {
+    ctx.fillText(line, padX, y);
+    y += 50;
+  }
+
+  y += 14;
+
+  // Trip Short Detail box (Destination / Route + Members + optional note)
+  const detailBoxH = 22 + routeH + 34 + descH;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+  drawRoundedRect(ctx, padX, y, innerW, detailBoxH, 20);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.65)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  let dy = y + 14;
+  ctx.font = '600 25px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillStyle = '#e0e7ff';
+  for (const line of routeLines) {
+    ctx.fillText(line, padX + 18, dy);
+    dy += 34;
+  }
+
+  dy += 4;
+  ctx.font = '700 20px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillStyle = '#34d399';
+  const countLabel = `${Math.max(1, memberCount)} ${memberCount === 1 ? 'Member' : 'Members'}`;
+  ctx.fillText(`${countLabel}   •   Max ${trip.max_members || 15}   •   Tap Scan & Join in TripSync`, padX + 18, dy);
+  dy += 30;
+
+  if (descLines.length > 0) {
+    ctx.font = '500 20px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = '#cbd5e1';
+    for (const line of descLines) {
+      ctx.fillText(line, padX + 18, dy);
+      dy += 28;
+    }
+  }
+
+  y += detailBoxH + 30;
+
+  // Centered white high-contrast QR container with generous quiet zone
+  const qrBoxX = (width - qrBoxSize) / 2;
+  ctx.fillStyle = '#ffffff';
+  drawRoundedRect(ctx, qrBoxX, y, qrBoxSize, qrBoxSize, 30);
+  ctx.fill();
+
+  const qrDrawPad = 24;
+  const qrDrawSize = qrBoxSize - qrDrawPad * 2;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(qrImg, qrBoxX + qrDrawPad, y + qrDrawPad, qrDrawSize, qrDrawSize);
+
+  y += qrBoxSize + 24;
+
+  // Bottom instruction line
+  ctx.textAlign = 'center';
+  ctx.font = '600 21px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText('Scan with TripSync or upload this image to join automatically', width / 2, y);
+
+  return canvas.toDataURL('image/png');
+}
+
 interface GroupDashboardProps {
   activeTrip: Trip | null;
   userTrips?: (Trip & { role?: string; member_count?: number })[];
@@ -539,8 +769,16 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
       if (!qrDataUrl) return;
       const fileName = `TripSync-${activeTrip.trip_code}-QR.png`;
       try {
+        const highResQr = await QRCode.toDataURL(getTripDeepLink(activeTrip), {
+          width: 520,
+          margin: 2
+        }).catch(() => qrDataUrl);
+        const posterDataUrl = await buildTripQrPosterDataUrl(activeTrip, members.length, highResQr).catch(
+          () => highResQr
+        );
+
         if (Capacitor.isNativePlatform()) {
-          const saved = await saveQrImageToDevice(qrDataUrl, fileName);
+          const saved = await saveQrImageToDevice(posterDataUrl, fileName);
           if (saved?.saved) {
             setQrSavedNote('Saved to Gallery (Pictures/TripSync)');
             setTimeout(() => setQrSavedNote(''), 3000);
@@ -548,7 +786,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           }
         }
 
-        const res = await fetch(qrDataUrl);
+        const res = await fetch(posterDataUrl);
         const blob = await res.blob();
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -594,6 +832,12 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           <div className="flex items-center justify-between gap-3 text-left">
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-white truncate">{activeTrip.name}</p>
+              {(activeTrip.destination || activeTrip.start_location) && (
+                <p className="text-[11px] font-medium text-indigo-300 truncate mt-0.5">
+                  {activeTrip.destination || activeTrip.start_location} • {members.length}{' '}
+                  {members.length === 1 ? 'Member' : 'Members'}
+                </p>
+              )}
               <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
                 Scan to open TripSync &amp; join automatically.
               </p>
