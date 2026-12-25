@@ -424,12 +424,7 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
     return <ArrowUp className="w-4 h-4 text-emerald-400" />;
   };
 
-  const searchPlaceholder =
-    searchTarget === 'origin'
-      ? 'Choose start location...'
-      : searchTarget === 'add_stop'
-        ? 'Search a stop to add...'
-        : 'Choose destination...';
+  const searchPlaceholder = 'Search place';
 
   const activeModeObj = MODE_TABS.find((t) => t.id === travelMode) || MODE_TABS[0];
   const ActiveModeIcon = activeModeObj.icon;

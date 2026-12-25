@@ -3568,7 +3568,7 @@ export const MapView: React.FC<MapViewProps> = ({
               ref={searchInputRef}
               type="text"
               enterKeyHint="search"
-              placeholder="Search place (e.g. Madurai, ECR)..."
+              placeholder="Search place"
               value={searchQuery}
               onChange={(e) => handleSearchInputChange(e.target.value)}
               className="w-full min-w-0 bg-transparent text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none px-1.5"

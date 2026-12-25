@@ -232,7 +232,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
               type="text"
               value={searchText}
               onChange={(e) => runDebouncedSearch(e.target.value)}
-              placeholder="Search town or place to move pin..."
+              placeholder="Search place"
               className="w-full bg-transparent text-sm text-white placeholder-slate-400 focus:outline-none py-1"
             />
             {searchText && (

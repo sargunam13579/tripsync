@@ -21,6 +21,7 @@ import {
 import QRCode from 'qrcode';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Capacitor } from '@capacitor/core';
+import { Camera } from '@capacitor/camera';
 import { Share } from '@capacitor/share';
 import { FriendRequestItem, LiveFriend, User } from '../types';
 import { getDistanceKm } from '../utils/geo';
@@ -93,12 +94,58 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
   const [showScanner, setShowScanner] = useState(false);
   const [scanError, setScanError] = useState('');
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const scannerHostRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const scannerRegionId = 'tripsync-friend-qr-reader';
   const fileScannerRegionId = 'tripsync-friend-qr-file-reader';
 
-  useBackHandler(showScanner, () => setShowScanner(false), 91);
+  const stopCameraScanner = async () => {
+    const active = scannerRef.current;
+    scannerRef.current = null;
+    if (active) {
+      try {
+        if (active.isScanning) {
+          await active.stop();
+        }
+      } catch {}
+      try {
+        active.clear();
+      } catch {}
+    }
+    if (scannerHostRef.current) {
+      try {
+        scannerHostRef.current.innerHTML = '';
+      } catch {}
+    }
+  };
+
+  const handleOpenScanner = async () => {
+    if (showScanner) {
+      await stopCameraScanner();
+      setShowScanner(false);
+      return;
+    }
+    setScanError('');
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const perm = await Camera.requestPermissions({ permissions: ['camera'] });
+        if (perm.camera === 'denied') {
+          setScanError('Camera permission denied. Allow camera in Settings or upload a QR image.');
+        }
+      } catch {}
+    }
+    setShowScanner(true);
+  };
+
+  const handleCloseScanner = () => {
+    stopCameraScanner().finally(() => {
+      setScanError('');
+      setShowScanner(false);
+    });
+  };
+
+  useBackHandler(showScanner, handleCloseScanner, 91);
   useBackHandler(showMyQr, () => setShowMyQr(false), 90);
   useBackHandler(!showScanner && !showMyQr, onBackToMap, 45);
 
@@ -122,20 +169,22 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
 
   useEffect(() => {
     if (!showScanner) {
-      if (scannerRef.current) {
-        scannerRef.current.stop().catch(() => {}).finally(() => {
-          try {
-            scannerRef.current?.clear();
-          } catch {}
-          scannerRef.current = null;
-        });
-      }
+      stopCameraScanner();
       return;
     }
 
     let cancelled = false;
     const timer = setTimeout(async () => {
+      if (cancelled || !scannerHostRef.current) return;
       try {
+        await stopCameraScanner();
+        if (cancelled || !scannerHostRef.current) return;
+
+        // Mount Html5Qrcode inside an imperative child node so React never diffs its video/canvas children on close
+        const mountEl = document.createElement('div');
+        mountEl.id = scannerRegionId;
+        scannerHostRef.current.appendChild(mountEl);
+
         const scanner = new Html5Qrcode(scannerRegionId, false);
         scannerRef.current = scanner;
         await scanner.start(
@@ -144,7 +193,7 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
           (decodedText) => {
             if (cancelled) return;
             const extracted = extractFriendCodeFromScan(decodedText);
-            setShowScanner(false);
+            handleCloseScanner();
             if (extracted) {
               setFriendCodeInput(extracted);
             }
@@ -161,14 +210,7 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
     return () => {
       cancelled = true;
       clearTimeout(timer);
-      if (scannerRef.current) {
-        scannerRef.current.stop().catch(() => {}).finally(() => {
-          try {
-            scannerRef.current?.clear();
-          } catch {}
-          scannerRef.current = null;
-        });
-      }
+      stopCameraScanner();
     };
   }, [showScanner]);
 
@@ -179,10 +221,12 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
     setScanError('');
     try {
       const fileScanner = new Html5Qrcode(fileScannerRegionId, false);
-      const decoded = await fileScanner.scanFile(file, true);
-      fileScanner.clear();
+      const decoded = await fileScanner.scanFile(file, false);
+      try {
+        fileScanner.clear();
+      } catch {}
       const extracted = extractFriendCodeFromScan(decoded);
-      setShowScanner(false);
+      handleCloseScanner();
       if (extracted) setFriendCodeInput(extracted);
     } catch {
       setScanError('Could not detect a valid Friend QR code in that image.');
@@ -263,10 +307,7 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              setScanError('');
-              setShowScanner((v) => !v);
-            }}
+            onClick={handleOpenScanner}
             className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 flex items-center justify-center transition-colors active:scale-95"
             title="Scan Friend QR"
             aria-label="Scan Friend QR"
@@ -292,13 +333,15 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
             <span className="text-xs font-bold text-emerald-300">Scan Friend&apos;s QR Code</span>
             <button
               type="button"
-              onClick={() => setShowScanner(false)}
-              className="w-7 h-7 rounded-full bg-slate-800 text-slate-300 flex items-center justify-center"
+              onClick={handleCloseScanner}
+              className="w-7 h-7 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
+              title="Close Scanner"
+              aria-label="Close Scanner"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div id={scannerRegionId} className="rounded-xl overflow-hidden bg-slate-950 min-h-[210px]" />
+          <div ref={scannerHostRef} className="rounded-xl overflow-hidden bg-slate-950 min-h-[210px]" />
           {scanError && <p className="text-xs text-rose-400">{scanError}</p>}
           <button
             type="button"

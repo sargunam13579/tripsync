@@ -702,7 +702,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           <div className="relative z-10">
             <LocationSearchField
               label="Destination"
-              placeholder="Search destination or pin on map"
+              placeholder="Search place"
               value={tripForm.destination}
               hasPinnedCoords={tripForm.destLat != null && tripForm.destLng != null}
               userLocation={userLocation}

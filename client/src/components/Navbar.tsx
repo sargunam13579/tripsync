@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Compass, Battery, Wifi, WifiOff, Users, User as UserIcon, Bell, CheckCheck, UserPlus } from 'lucide-react';
+import { Compass, Battery, Wifi, WifiOff, User as UserIcon, Bell, CheckCheck, UserPlus } from 'lucide-react';
 import { User, Trip, GroupNotification } from '../types';
 import { useBackHandler } from '../utils/backNavigation';
 
@@ -58,20 +58,6 @@ export const Navbar: React.FC<NavbarProps> = ({
           <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-white truncate">
             TripSync
           </h1>
-          {activeTrip ? (
-            <div className="flex items-center gap-1 text-[11px] text-slate-400 truncate">
-              <Users className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span className="font-semibold text-emerald-400 truncate max-w-[110px] sm:max-w-[180px]">
-                {activeTrip.name}
-              </span>
-              <span className="text-slate-600">•</span>
-              <span className="font-mono text-indigo-300 font-bold shrink-0">{activeTrip.trip_code}</span>
-            </div>
-          ) : (
-            <p className="text-[11px] text-slate-400 hidden sm:block truncate">
-              Group Trip Navigation & Smart Travel
-            </p>
-          )}
         </div>
       </div>
 

@@ -17,7 +17,7 @@ interface LocationSearchFieldProps {
 /** Input field combining live map geocoding suggestions with a manual map-pin trigger. */
 export const LocationSearchField: React.FC<LocationSearchFieldProps> = ({
   label,
-  placeholder = 'Search place or pin on map',
+  placeholder = 'Search place',
   value,
   hasPinnedCoords,
   userLocation,

@@ -774,7 +774,7 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
                 type="text"
                 value={searchText}
                 onChange={(e) => runSearch(e.target.value)}
-                placeholder="Search a stop to add along route..."
+                placeholder="Search place"
                 className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder-slate-400 focus:outline-none"
               />
               {isSearching && <Loader2 className="w-4 h-4 animate-spin text-emerald-400 shrink-0" />}

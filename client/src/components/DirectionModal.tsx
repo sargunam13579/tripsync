@@ -485,7 +485,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
                 onFocus={handleOriginFocusOrClick}
                 onClick={handleOriginFocusOrClick}
                 onChange={(e) => handleOriginChange(e.target.value)}
-                placeholder={isLocationEnabled ? 'Current Location (or type start)' : 'Choose start location'}
+                placeholder="Search place"
                 className={`w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-3 ${
                   originInput ? 'pr-24' : 'pr-16'
                 } py-2 text-xs placeholder-slate-500 focus:outline-none focus:border-indigo-500 ${
@@ -546,7 +546,7 @@ export const DirectionModal: React.FC<DirectionModalProps> = ({
                 onFocus={() => setActiveField('destination')}
                 onChange={(e) => handleDestinationChange(e.target.value)}
                 autoFocus
-                placeholder="Choose destination"
+                placeholder="Search place"
                 className={`w-full bg-slate-900 border border-slate-700 rounded-xl pl-3 ${
                   destinationInput ? 'pr-24' : 'pr-16'
                 } py-2 text-xs font-semibold text-white placeholder-slate-400 focus:outline-none focus:border-cyan-500`}
