@@ -296,3 +296,29 @@ export interface TripHistoryItem {
   created_at?: string;
   finished_at: string;
 }
+
+export interface ParkedVehicleSpot {
+  id: string;
+  lat: number;
+  lng: number;
+  vehicleType: 'car' | 'bike' | 'other';
+  label: string;
+  floorNote: string;
+  photoDataUrl?: string;
+  parkedAt: string;
+}
+
+export interface BreadcrumbPoint {
+  lat: number;
+  lng: number;
+  ts: number;
+}
+
+export interface BreadcrumbTrailState {
+  id: string;
+  name: string;
+  isRecording: boolean;
+  isReturning: boolean;
+  startedAt: string;
+  points: BreadcrumbPoint[];
+}

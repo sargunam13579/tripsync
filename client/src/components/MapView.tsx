@@ -24,7 +24,9 @@ import {
   MessageCircle,
   Navigation,
   BellRing,
-  Radio
+  Radio,
+  Car,
+  Footprints
 } from 'lucide-react';
 import {
   Place,
@@ -38,9 +40,23 @@ import {
   LiveFriend,
   FriendActivityState,
   LocationAlarm,
-  FriendZone
+  FriendZone,
+  ParkedVehicleSpot,
+  BreadcrumbTrailState
 } from '../types';
 import { formatRadiusLabel } from '../utils/alarmStore';
+import {
+  computeBacktrackTarget,
+  computeBearingDeg,
+  computeTrailTotalKm,
+  formatCardinalDirection,
+  formatDistanceShort,
+  getBreadcrumbTrail,
+  getParkedSpot,
+  saveBreadcrumbTrail,
+  saveParkedSpot
+} from '../utils/parkingTrailStore';
+import { ParkingTrailModal } from './ParkingTrailModal';
 import { DirectionModal, MapTravelMode } from './DirectionModal';
 import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
@@ -675,6 +691,33 @@ const createPitStopIcon = (type: PitStopType) => {
     `,
     iconSize: [40, 40],
     iconAnchor: [20, 20]
+  });
+};
+
+const createParkedVehicleIcon = (vehicleType: 'car' | 'bike' | 'other') => {
+  const emoji = vehicleType === 'bike' ? '🏍️' : vehicleType === 'car' ? '🚗' : '📍';
+  return L.divIcon({
+    className: 'parked-vehicle-marker',
+    html: `
+      <div style="display:flex;align-items:center;gap:3px;background:#312e81;color:#ffffff;border:2.5px solid #a5b4fc;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 4px 14px rgba(49,46,129,0.65);">
+        <span>P</span><span style="font-size:12px;">${emoji}</span>
+      </div>
+    `,
+    iconSize: [52, 28],
+    iconAnchor: [26, 14]
+  });
+};
+
+const createTrailStartIcon = () => {
+  return L.divIcon({
+    className: 'trail-start-marker',
+    html: `
+      <div style="background:#059669;color:#ffffff;width:28px;height:28px;border-radius:50%;border:2.5px solid #a7f3d0;box-shadow:0 4px 12px rgba(5,150,105,0.6);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:11px;">
+        START
+      </div>
+    `,
+    iconSize: [44, 28],
+    iconAnchor: [22, 14]
   });
 };
 
@@ -1774,6 +1817,52 @@ export const MapView: React.FC<MapViewProps> = ({
   const [showMapLayerMenu, setShowMapLayerMenu] = useState(false);
   const layerMenuRef = useRef<HTMLDivElement | null>(null);
 
+  const storageUserId = currentUser?.id || 'guest';
+  const [parkedSpot, setParkedSpot] = useState<ParkedVehicleSpot | null>(() => getParkedSpot(storageUserId));
+  const [breadcrumbTrail, setBreadcrumbTrail] = useState<BreadcrumbTrailState | null>(() =>
+    getBreadcrumbTrail(storageUserId)
+  );
+  const [parkingModalState, setParkingModalState] = useState<{ open: boolean; tab: 'parking' | 'trail' }>({
+    open: false,
+    tab: 'parking'
+  });
+  const [offlineCompassTarget, setOfflineCompassTarget] = useState<{
+    name: string;
+    lat: number;
+    lng: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setParkedSpot(getParkedSpot(storageUserId));
+    setBreadcrumbTrail(getBreadcrumbTrail(storageUserId));
+  }, [storageUserId]);
+
+  useEffect(() => {
+    saveParkedSpot(storageUserId, parkedSpot);
+  }, [storageUserId, parkedSpot]);
+
+  useEffect(() => {
+    saveBreadcrumbTrail(storageUserId, breadcrumbTrail);
+  }, [storageUserId, breadcrumbTrail]);
+
+  // Offline GPS Breadcrumb Recorder: logs a point every >= 12m movement (zero internet needed)
+  useEffect(() => {
+    if (!userLocation) return;
+    setBreadcrumbTrail((prev) => {
+      if (!prev || !prev.isRecording) return prev;
+      const lastPt = prev.points[prev.points.length - 1];
+      if (lastPt) {
+        const movedM = getDistanceKm(lastPt.lat, lastPt.lng, userLocation.lat, userLocation.lng) * 1000;
+        if (movedM < 12) return prev;
+      }
+      const nextPoints = [
+        ...prev.points.slice(-2499),
+        { lat: userLocation.lat, lng: userLocation.lng, ts: Date.now() }
+      ];
+      return { ...prev, points: nextPoints };
+    });
+  }, [userLocation?.lat, userLocation?.lng]);
+
   useEffect(() => {
     try {
       localStorage.setItem('tripsync_map_layer', mapLayer);
@@ -2440,6 +2529,63 @@ export const MapView: React.FC<MapViewProps> = ({
     isNavigating && userSpeed >= 8 && userHeading != null && Number.isFinite(userHeading)
       ? userHeading
       : deviceCompass ?? userHeading ?? null;
+
+  const backtrackInfo = useMemo(() => {
+    if (!breadcrumbTrail?.isReturning || !userLocation || breadcrumbTrail.points.length === 0) return null;
+    return computeBacktrackTarget(userLocation, breadcrumbTrail.points);
+  }, [breadcrumbTrail, userLocation]);
+
+  const offlineGuideInfo = useMemo(() => {
+    if (!userLocation) return null;
+    if (breadcrumbTrail?.isReturning && backtrackInfo) {
+      const relDeg =
+        effectiveHeading != null
+          ? ((backtrackInfo.bearingDeg - effectiveHeading) % 360 + 360) % 360
+          : backtrackInfo.bearingDeg;
+      return {
+        mode: 'trail' as const,
+        title: `Backtrack: ${breadcrumbTrail.name}`,
+        distanceKm: backtrackInfo.distAlongTrailToStartKm,
+        bearingDeg: backtrackInfo.bearingDeg,
+        relativeDeg: relDeg,
+        arrived: backtrackInfo.arrivedAtStart,
+        targetPoint: backtrackInfo.targetPoint,
+        sublabel: backtrackInfo.arrivedAtStart
+          ? 'Reached trail start point!'
+          : `Follow arrow ${formatCardinalDirection(backtrackInfo.bearingDeg)} · Waypoint #${backtrackInfo.targetIdx + 1}`
+      };
+    }
+    if (offlineCompassTarget) {
+      const distKm = getDistanceKm(
+        userLocation.lat,
+        userLocation.lng,
+        offlineCompassTarget.lat,
+        offlineCompassTarget.lng
+      );
+      const bearingDeg = computeBearingDeg(
+        userLocation.lat,
+        userLocation.lng,
+        offlineCompassTarget.lat,
+        offlineCompassTarget.lng
+      );
+      const relDeg =
+        effectiveHeading != null ? ((bearingDeg - effectiveHeading) % 360 + 360) % 360 : bearingDeg;
+      return {
+        mode: 'parking' as const,
+        title: offlineCompassTarget.name,
+        distanceKm: distKm,
+        bearingDeg,
+        relativeDeg: relDeg,
+        arrived: distKm * 1000 <= 15,
+        targetPoint: { lat: offlineCompassTarget.lat, lng: offlineCompassTarget.lng, ts: 0 },
+        sublabel:
+          distKm * 1000 <= 15
+            ? 'You are right near your parked vehicle!'
+            : `Walk ${formatCardinalDirection(bearingDeg)} (${Math.round(bearingDeg)}°)`
+      };
+    }
+    return null;
+  }, [userLocation, breadcrumbTrail, backtrackInfo, offlineCompassTarget, effectiveHeading]);
 
   const roundedNavHeading =
     effectiveHeading != null && Number.isFinite(effectiveHeading)
@@ -3838,6 +3984,48 @@ export const MapView: React.FC<MapViewProps> = ({
               <span>Live Link Active · Share / Stop</span>
             </button>
           )}
+
+          {/* Active Parked Vehicle & Offline Breadcrumb Pills */}
+          {(parkedSpot || (breadcrumbTrail && breadcrumbTrail.points.length > 0)) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {parkedSpot && (
+                <button
+                  type="button"
+                  onClick={() => setParkingModalState({ open: true, tab: 'parking' })}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-600/95 hover:bg-indigo-500 text-white text-[11px] font-extrabold shadow-lg border border-indigo-400 transition-all active:scale-95"
+                >
+                  <Car className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate max-w-[180px]">
+                    P: {parkedSpot.floorNote || parkedSpot.label}
+                    {userLocation
+                      ? ` · ${formatDistanceShort(getDistanceKm(userLocation.lat, userLocation.lng, parkedSpot.lat, parkedSpot.lng))}`
+                      : ''}
+                  </span>
+                </button>
+              )}
+              {breadcrumbTrail && breadcrumbTrail.points.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setParkingModalState({ open: true, tab: 'trail' })}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-extrabold shadow-lg border transition-all active:scale-95 ${
+                    breadcrumbTrail.isReturning
+                      ? 'bg-amber-500/95 text-slate-950 border-amber-300'
+                      : 'bg-emerald-600/95 text-white border-emerald-400'
+                  }`}
+                >
+                  {breadcrumbTrail.isReturning ? (
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Footprints className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {breadcrumbTrail.isReturning ? 'Backtrack' : 'Trail'} ·{' '}
+                    {formatDistanceShort(computeTrailTotalKm(breadcrumbTrail.points))}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -3882,6 +4070,47 @@ export const MapView: React.FC<MapViewProps> = ({
                 : 'bottom-6'
           } right-3 z-20 flex flex-col gap-2.5 items-center transition-all`}
         >
+          {/* Dedicated 1-Tap Vehicle Parking & Offline Breadcrumb Trail Button */}
+          {!isDirectionsMode && (
+            <button
+              type="button"
+              onClick={() =>
+                setParkingModalState({
+                  open: true,
+                  tab: breadcrumbTrail?.isRecording || breadcrumbTrail?.isReturning ? 'trail' : 'parking'
+                })
+              }
+              className={`w-11 h-11 rounded-full bg-white hover:bg-slate-100 shadow-2xl flex items-center justify-center transition-all duration-200 active:scale-90 relative ${
+                breadcrumbTrail?.isReturning
+                  ? 'border-2 border-amber-500 text-amber-600 ring-2 ring-amber-300/60'
+                  : breadcrumbTrail?.isRecording
+                    ? 'border-2 border-emerald-500 text-emerald-600 ring-2 ring-emerald-300/60'
+                    : parkedSpot
+                      ? 'border-2 border-indigo-500 text-indigo-600 ring-2 ring-indigo-300/60'
+                      : 'border border-slate-200 text-slate-800'
+              }`}
+              title="1-Tap Parking Finder & Offline Trail"
+              aria-label="Vehicle Parking and Offline Breadcrumb Trail"
+            >
+              {breadcrumbTrail?.isRecording || breadcrumbTrail?.isReturning ? (
+                <Footprints className="w-5 h-5" />
+              ) : (
+                <Car className="w-5 h-5" />
+              )}
+              {(parkedSpot || breadcrumbTrail?.isRecording || breadcrumbTrail?.isReturning) && (
+                <span
+                  className={`absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                    breadcrumbTrail?.isReturning
+                      ? 'bg-amber-500 animate-pulse'
+                      : breadcrumbTrail?.isRecording
+                        ? 'bg-emerald-500 animate-pulse'
+                        : 'bg-indigo-600'
+                  }`}
+                />
+              )}
+            </button>
+          )}
+
           {/* Dedicated White / Blue Heading-Up Compass Toggle */}
           <button
             type="button"
@@ -4760,6 +4989,65 @@ export const MapView: React.FC<MapViewProps> = ({
               />
             ))}
 
+          {/* Parked Vehicle Pin Marker */}
+          {parkedSpot && (
+            <Marker
+              position={[parkedSpot.lat, parkedSpot.lng]}
+              icon={createParkedVehicleIcon(parkedSpot.vehicleType)}
+              zIndexOffset={420}
+              eventHandlers={{
+                click: (e) => {
+                  L.DomEvent.stopPropagation(e);
+                  setParkingModalState({ open: true, tab: 'parking' });
+                }
+              }}
+            />
+          )}
+
+          {/* Offline Trekking Breadcrumb Trail */}
+          {breadcrumbTrail && breadcrumbTrail.points.length >= 1 && (
+            <>
+              {breadcrumbTrail.points.length >= 2 && (
+                <Polyline
+                  positions={breadcrumbTrail.points.map((pt) => [pt.lat, pt.lng] as [number, number])}
+                  pathOptions={{
+                    color: breadcrumbTrail.isReturning ? '#f59e0b' : '#10b981',
+                    weight: 4.5,
+                    opacity: 0.9,
+                    dashArray: '6, 7'
+                  }}
+                />
+              )}
+              <Marker
+                position={[breadcrumbTrail.points[0].lat, breadcrumbTrail.points[0].lng]}
+                icon={createTrailStartIcon()}
+                zIndexOffset={410}
+                eventHandlers={{
+                  click: (e) => {
+                    L.DomEvent.stopPropagation(e);
+                    setParkingModalState({ open: true, tab: 'trail' });
+                  }
+                }}
+              />
+            </>
+          )}
+
+          {/* Direct Guide Vector Line (Backtrack Next Waypoint OR Parked Vehicle Offline Compass) */}
+          {offlineGuideInfo && userLocation && (
+            <Polyline
+              positions={[
+                [userLocation.lat, userLocation.lng],
+                [offlineGuideInfo.targetPoint.lat, offlineGuideInfo.targetPoint.lng]
+              ]}
+              pathOptions={{
+                color: offlineGuideInfo.mode === 'trail' ? '#fbbf24' : '#818cf8',
+                weight: 3.5,
+                opacity: 0.95,
+                dashArray: '4, 6'
+              }}
+            />
+          )}
+
           {/* Active Friend Arrival / Departure Zone Circles */}
           {friendZones
             .filter((z) => z.enabled)
@@ -4967,6 +5255,42 @@ export const MapView: React.FC<MapViewProps> = ({
 
       <StreetViewModal target={streetViewTarget} onClose={() => setStreetViewTarget(null)} />
 
+      {/* Offline Compass Backtrack / Find-Vehicle Guidance HUD (Works 100% Without Network) */}
+      {!isKeyboardOpen && !isNavigating && !isDirectionsMode && !selectedPlaceDetail && !activeTagData && offlineGuideInfo && (
+        <div className="absolute bottom-6 left-3 right-[4.25rem] sm:right-auto sm:w-[320px] z-30 bg-slate-900/95 backdrop-blur-md border border-amber-400/50 rounded-2xl p-3 shadow-2xl flex items-center gap-3 pointer-events-auto">
+          <div className="w-12 h-12 rounded-full bg-amber-500/20 border-2 border-amber-400 flex items-center justify-center shrink-0">
+            <ArrowUp
+              className="w-6 h-6 text-amber-300 transition-transform duration-150"
+              style={{ transform: `rotate(${Math.round(offlineGuideInfo.relativeDeg)}deg)` }}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-black text-amber-300">
+                {offlineGuideInfo.arrived ? 'Arrived!' : formatDistanceShort(offlineGuideInfo.distanceKm)}
+              </span>
+              <span className="text-[11px] font-bold text-white truncate">{offlineGuideInfo.title}</span>
+            </div>
+            <p className="text-[10.5px] text-slate-300 truncate mt-0.5">{offlineGuideInfo.sublabel}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (offlineGuideInfo.mode === 'trail') {
+                setBreadcrumbTrail((prev) => (prev ? { ...prev, isReturning: false } : prev));
+              } else {
+                setOfflineCompassTarget(null);
+              }
+            }}
+            className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center shrink-0"
+            title="Stop Offline Compass Guide"
+            aria-label="Stop offline compass guide"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       <OfflineMapModal
         isOpen={showOfflineModal}
         center={
@@ -5007,6 +5331,72 @@ export const MapView: React.FC<MapViewProps> = ({
             : undefined
         }
         onUpdateUserPin={handleUpdateUserPin}
+      />
+
+      <ParkingTrailModal
+        isOpen={parkingModalState.open}
+        initialTab={parkingModalState.tab}
+        parkedSpot={parkedSpot}
+        trail={breadcrumbTrail}
+        userLocation={userLocation}
+        onSaveParkedSpot={(spot) => {
+          setParkedSpot(spot);
+          setOfflineCompassTarget(null);
+          setRecenterTarget({ lat: spot.lat, lng: spot.lng, seq: Date.now() });
+        }}
+        onClearParkedSpot={() => {
+          setParkedSpot(null);
+          setOfflineCompassTarget(null);
+        }}
+        onWalkToParkedSpot={(spot) => {
+          setOfflineCompassTarget(null);
+          setTravelMode('walking');
+          openDirectionsForPlace({ lat: spot.lat, lng: spot.lng, name: spot.label });
+        }}
+        onStartCompassToSpot={(spot) => {
+          setOfflineCompassTarget({ name: spot.label, lat: spot.lat, lng: spot.lng });
+          setRecenterTarget({ lat: spot.lat, lng: spot.lng, seq: Date.now() });
+        }}
+        onFocusParkedSpot={(spot) => {
+          setRecenterTarget({ lat: spot.lat, lng: spot.lng, seq: Date.now() });
+        }}
+        onStartTrail={(name) => {
+          const initialPts = userLocation
+            ? [{ lat: userLocation.lat, lng: userLocation.lng, ts: Date.now() }]
+            : [];
+          setBreadcrumbTrail({
+            id: `trail-${Date.now()}`,
+            name,
+            isRecording: true,
+            isReturning: false,
+            startedAt: new Date().toISOString(),
+            points: initialPts
+          });
+          setOfflineCompassTarget(null);
+        }}
+        onToggleTrailPause={() => {
+          setBreadcrumbTrail((prev) =>
+            prev ? { ...prev, isRecording: !prev.isRecording } : prev
+          );
+        }}
+        onToggleBacktrack={() => {
+          setBreadcrumbTrail((prev) =>
+            prev ? { ...prev, isReturning: !prev.isReturning } : prev
+          );
+          if (userLocation) {
+            setRecenterTarget({ lat: userLocation.lat, lng: userLocation.lng, seq: Date.now() });
+          }
+        }}
+        onClearTrail={() => {
+          setBreadcrumbTrail(null);
+        }}
+        onFocusTrail={() => {
+          const first = breadcrumbTrail?.points?.[0];
+          if (first) {
+            setRecenterTarget({ lat: first.lat, lng: first.lng, seq: Date.now() });
+          }
+        }}
+        onClose={() => setParkingModalState((prev) => ({ ...prev, open: false }))}
       />
     </div>
   );
