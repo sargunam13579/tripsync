@@ -1,6 +1,8 @@
 package com.tripsync.app;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.Sensor;
@@ -8,12 +10,20 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.location.LocationManager;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.provider.Settings;
+import android.util.Base64;
 import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.IntentSenderRequest;
@@ -380,5 +390,78 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
         compassRequested = false;
         unregisterCompassSensors();
         super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void saveQrImage(PluginCall call) {
+        String dataUrl = call.getString("dataUrl");
+        String fileName = call.getString("fileName", "TripSync-QR.png");
+        if (dataUrl == null || dataUrl.isEmpty()) {
+            call.reject("Missing QR image data.");
+            return;
+        }
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Unavailable context.");
+            return;
+        }
+
+        try {
+            String base64Part = dataUrl.contains(",") ? dataUrl.substring(dataUrl.indexOf(',') + 1) : dataUrl;
+            byte[] pngBytes = Base64.decode(base64Part, Base64.DEFAULT);
+            if (pngBytes == null || pngBytes.length == 0) {
+                call.reject("Invalid QR image bytes.");
+                return;
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = ctx.getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/TripSync");
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    call.reject("Could not create MediaStore entry.");
+                    return;
+                }
+                try (OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null) {
+                        call.reject("Could not open MediaStore stream.");
+                        return;
+                    }
+                    out.write(pngBytes);
+                    out.flush();
+                }
+                values.clear();
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(uri, values, null, null);
+
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("location", "Pictures/TripSync/" + fileName);
+                call.resolve(ret);
+                return;
+            }
+
+            File dir = ctx.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+            if (dir == null) dir = ctx.getFilesDir();
+            if (!dir.exists()) dir.mkdirs();
+            File outFile = new File(dir, fileName);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(pngBytes);
+                fos.flush();
+            }
+            MediaScannerConnection.scanFile(ctx, new String[]{outFile.getAbsolutePath()}, new String[]{"image/png"}, null);
+
+            JSObject ret = new JSObject();
+            ret.put("saved", true);
+            ret.put("location", outFile.getAbsolutePath());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage() != null ? e.getMessage() : "Failed to save QR image.");
+        }
     }
 }

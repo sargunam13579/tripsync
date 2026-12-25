@@ -38,6 +38,7 @@ import { LocationPickerModal } from './LocationPickerModal';
 import { LocationSearchField } from './LocationSearchField';
 import { useBackHandler } from '../utils/backNavigation';
 import { sortTripMembers } from '../utils/memberOrder';
+import { saveQrImageToDevice } from '../utils/gps';
 
 interface GroupDashboardProps {
   activeTrip: Trip | null;
@@ -103,6 +104,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
 }) => {
   const [subPage, setSubPage] = useState<'main' | 'create' | 'join' | 'qr'>('main');
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrSavedNote, setQrSavedNote] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState('');
   const scannerRef = useRef<Html5Qrcode | null>(null);
@@ -537,21 +539,17 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
       if (!qrDataUrl) return;
       const fileName = `TripSync-${activeTrip.trip_code}-QR.png`;
       try {
-        const res = await fetch(qrDataUrl);
-        const blob = await res.blob();
-
-        // On native Android WebView, <a download> on data/blob URLs can be ignored; try Web Share files first
-        if (Capacitor.isNativePlatform() && typeof navigator !== 'undefined' && navigator.canShare) {
-          const file = new File([blob], fileName, { type: 'image/png' });
-          if (navigator.canShare({ files: [file] })) {
-            await navigator.share({
-              files: [file],
-              title: `${activeTrip.name} QR Code`
-            });
+        if (Capacitor.isNativePlatform()) {
+          const saved = await saveQrImageToDevice(qrDataUrl, fileName);
+          if (saved?.saved) {
+            setQrSavedNote('Saved to Gallery (Pictures/TripSync)');
+            setTimeout(() => setQrSavedNote(''), 3000);
             return;
           }
         }
 
+        const res = await fetch(qrDataUrl);
+        const blob = await res.blob();
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
@@ -560,8 +558,9 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
         a.click();
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        setQrSavedNote('QR Code downloaded');
+        setTimeout(() => setQrSavedNote(''), 3000);
       } catch {
-        // Fallback: direct data URL link trigger
         try {
           const a = document.createElement('a');
           a.href = qrDataUrl;
@@ -569,7 +568,9 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
-        } catch {}
+        } catch {
+          alert('Unable to save QR Code image.');
+        }
       }
     };
 
@@ -589,7 +590,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           </button>
         </div>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-4 space-y-3.5 shadow-2xl">
+        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-4 shadow-2xl">
           <div className="flex items-center justify-between gap-3 text-left">
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-white truncate">{activeTrip.name}</p>
@@ -606,11 +607,19 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           </div>
 
           {qrDataUrl && (
-            <img
-              src={qrDataUrl}
-              alt="Trip Join QR Code"
-              className="w-52 h-52 sm:w-56 sm:h-56 mx-auto rounded-2xl border-4 border-white shadow-xl object-contain"
-            />
+            <div className="my-5 flex justify-center">
+              <img
+                src={qrDataUrl}
+                alt="Trip Join QR Code"
+                className="w-48 h-48 sm:w-52 sm:h-52 rounded-2xl border-4 border-white shadow-xl object-contain"
+              />
+            </div>
+          )}
+
+          {qrSavedNote && (
+            <p className="mb-3 text-center text-[11px] font-bold text-emerald-400">
+              ✓ {qrSavedNote}
+            </p>
           )}
 
           <button

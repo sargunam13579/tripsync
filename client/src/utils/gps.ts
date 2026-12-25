@@ -6,6 +6,7 @@ interface DeviceLocationPlugin {
   promptEnableLocation(): Promise<{ enabled: boolean }>;
   startCompass(): Promise<{ started: boolean; sensor?: string }>;
   stopCompass(): Promise<{ stopped: boolean }>;
+  saveQrImage(options: { dataUrl: string; fileName: string }): Promise<{ saved: boolean; location?: string }>;
   addListener(
     eventName: 'compassHeading',
     listenerFunc: (data: { heading: number }) => void
@@ -13,6 +14,13 @@ interface DeviceLocationPlugin {
 }
 
 const DeviceLocation = registerPlugin<DeviceLocationPlugin>('DeviceLocation');
+
+export async function saveQrImageToDevice(dataUrl: string, fileName: string): Promise<{ saved: boolean; location?: string }> {
+  if (!Capacitor.isNativePlatform()) {
+    return { saved: false };
+  }
+  return DeviceLocation.saveQrImage({ dataUrl, fileName });
+}
 
 const LAST_GPS_FIX_KEY = 'tripsync_last_gps_fix';
 const LAST_GPS_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
