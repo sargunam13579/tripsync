@@ -13,6 +13,7 @@ import {
   Phone,
   Plus,
   QrCode,
+  Radio,
   ScanLine,
   Search,
   Send,
@@ -61,6 +62,8 @@ interface FriendsPageProps {
   onToggleFriendZone?: (id: string) => void;
   onDeleteFriendZone?: (id: string) => void;
   onLocateZone?: (lat: number, lng: number) => void;
+  hasActiveLiveShare?: boolean;
+  onOpenLiveShare?: () => void;
   onBackToMap: () => void;
 }
 
@@ -107,6 +110,8 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
   onToggleFriendZone,
   onDeleteFriendZone,
   onLocateZone,
+  hasActiveLiveShare = false,
+  onOpenLiveShare,
   onBackToMap
 }) => {
   const myCode = currentUser.friend_code || '';
@@ -340,6 +345,21 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {onOpenLiveShare && (
+            <button
+              type="button"
+              onClick={onOpenLiveShare}
+              className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors active:scale-95 ${
+                hasActiveLiveShare
+                  ? 'bg-emerald-500 text-slate-950 border-emerald-300 ring-2 ring-emerald-300/60 animate-pulse'
+                  : 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border-slate-700'
+              }`}
+              title={hasActiveLiveShare ? 'Live Browser Link Active (Share / Stop)' : 'Share Live Browser Link (No App Needed)'}
+              aria-label="Live Browser Tracking Link"
+            >
+              <Radio className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={handleOpenScanner}

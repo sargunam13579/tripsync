@@ -14,6 +14,7 @@ import { SOSModule } from './components/SOSModule';
 import { ProfilePage } from './components/ProfilePage';
 import { FriendsPage } from './components/FriendsPage';
 import { LocationAlarmModal } from './components/LocationAlarmModal';
+import { LiveShareModal, ActiveLiveShareSession } from './components/LiveShareModal';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
 import { CallModal, ActiveCallSession } from './components/CallModal';
 import {
@@ -42,7 +43,7 @@ import {
   LocationAlarm,
   FriendZone
 } from './types';
-import { api, getSocket } from './services/api';
+import { api, getSocket, getServerBaseUrl } from './services/api';
 import {
   watchAccurateLocation,
   getAccurateCurrentLocation,
@@ -174,6 +175,27 @@ export function App() {
     target?: { name: string; lat: number; lng: number } | null;
   }>({ open: false, target: null });
   const [ringingAlarm, setRingingAlarm] = useState<{ alarm: LocationAlarm; distM: number } | null>(null);
+  const [activeLiveShare, setActiveLiveShare] = useState<ActiveLiveShareSession | null>(() => {
+    try {
+      const raw = localStorage.getItem(`tripsync_live_share_${user.id}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as ActiveLiveShareSession;
+      if (parsed?.token && parsed?.expiresAt && new Date(parsed.expiresAt).getTime() > Date.now()) {
+        return parsed;
+      }
+    } catch {}
+    return null;
+  });
+  const [isLiveShareModalOpen, setIsLiveShareModalOpen] = useState(false);
+  const [isGeneratingLiveShare, setIsGeneratingLiveShare] = useState(false);
+  const navMetricsRef = useRef<{
+    headingDeg: number | null;
+    etaMins: number | null;
+    distanceKm: number | null;
+    routeCoords: [number, number][] | null;
+  }>({ headingDeg: null, etaMins: null, distanceKm: null, routeCoords: null });
+  const lastSharedRouteKeyRef = useRef<string>('');
+  const wasNavigatingRef = useRef<boolean>(false);
   const [tripHistory, setTripHistory] = useState<TripHistoryItem[]>(() => getLocalTripHistory(user.id));
   const [aiChatHistory, setAiChatHistory] = useState<AIChatMessage[]>([
     {
@@ -324,8 +346,8 @@ export function App() {
     };
   }, []);
 
-  const liveSyncRef = useRef({ user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips, friends, friendActivity });
-  liveSyncRef.current = { user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips, friends, friendActivity };
+  const liveSyncRef = useRef({ user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips, friends, friendActivity, activeLiveShare });
+  liveSyncRef.current = { user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips, friends, friendActivity, activeLiveShare };
   const removedFriendIdsRef = useRef<Set<string>>(new Set());
   const lastPresenceEmitAtRef = useRef<number>(0);
   const zonePresenceRef = useRef<Map<string, 'inside' | 'outside'>>(new Map());
@@ -609,6 +631,7 @@ export function App() {
   const parseInviteFromUrl = useCallback((rawInput: string) => {
     const trimmed = (rawInput || '').trim();
     if (!trimmed) return;
+    if (trimmed.includes('/track/')) return;
 
     try {
       const parsed = new URL(trimmed);
@@ -1146,7 +1169,7 @@ export function App() {
     const socket = getSocket();
     if (!socket.connected || !user?.id) return;
     const now = Date.now();
-    const isMovingMode = friendActivity.activityMode !== 'idle';
+    const isMovingMode = friendActivity.activityMode !== 'idle' || Boolean(activeLiveShare);
     const minIntervalMs = isMovingMode ? 1000 : 2200;
     if (now - lastPresenceEmitAtRef.current < minIntervalMs && userLocation) {
       return;
@@ -1157,6 +1180,16 @@ export function App() {
       friendActivity.destinationName ||
       (activeTrip?.destination ? activeTrip.destination : '');
     const effectiveMode = activeTrip ? 'group_trip' : friendActivity.activityMode;
+    const nm = navMetricsRef.current;
+    const routeCoords = nm.routeCoords;
+    const routeKey =
+      routeCoords && routeCoords.length >= 2
+        ? `${routeCoords.length}:${routeCoords[0][0]},${routeCoords[0][1]}:${routeCoords[routeCoords.length - 1][0]},${routeCoords[routeCoords.length - 1][1]}`
+        : '';
+    const shouldAttachRoute = Boolean(activeLiveShare && routeKey && lastSharedRouteKeyRef.current !== routeKey);
+    if (shouldAttachRoute) {
+      lastSharedRouteKeyRef.current = routeKey;
+    }
 
     socket.emit('presence-location-update', {
       userId: user.id,
@@ -1167,10 +1200,14 @@ export function App() {
       lng: userLocation?.lng ?? null,
       speed: userSpeed,
       batteryLevel,
+      heading: nm.headingDeg ?? userHeading ?? null,
       activityMode: effectiveMode,
       destinationName: effectiveDest,
       destLat: friendActivity.destLat ?? (activeTrip?.dest_lat ?? null),
       destLng: friendActivity.destLng ?? (activeTrip?.dest_lng ?? null),
+      etaMins: activeLiveShare ? nm.etaMins : null,
+      distanceKm: activeLiveShare ? nm.distanceKm : null,
+      ...(shouldAttachRoute ? { routeCoords } : {}),
       tripName: activeTrip?.name || friendActivity.tripName || ''
     });
   }, [
@@ -1191,7 +1228,8 @@ export function App() {
     friendActivity.destinationName,
     friendActivity.destLat,
     friendActivity.destLng,
-    friendActivity.tripName
+    friendActivity.tripName,
+    activeLiveShare?.token
   ]);
 
   // Global Socket User Registration, Friends Live Listeners + WebRTC Call Signaling
@@ -1205,6 +1243,7 @@ export function App() {
         friendCode: user.friend_code
       });
       const cur = liveSyncRef.current;
+      const nm = navMetricsRef.current;
       socket.emit('presence-location-update', {
         userId: user.id,
         userName: user.name,
@@ -1214,10 +1253,14 @@ export function App() {
         lng: cur.userLocation?.lng ?? null,
         speed: cur.userSpeed,
         batteryLevel: cur.batteryLevel,
+        heading: nm.headingDeg ?? null,
         activityMode: cur.activeTrip ? 'group_trip' : cur.friendActivity.activityMode,
         destinationName: cur.friendActivity.destinationName || cur.activeTrip?.destination || '',
         destLat: cur.friendActivity.destLat ?? cur.activeTrip?.dest_lat ?? null,
         destLng: cur.friendActivity.destLng ?? cur.activeTrip?.dest_lng ?? null,
+        etaMins: cur.activeLiveShare ? nm.etaMins : null,
+        distanceKm: cur.activeLiveShare ? nm.distanceKm : null,
+        ...(cur.activeLiveShare && nm.routeCoords ? { routeCoords: nm.routeCoords } : {}),
         tripName: cur.activeTrip?.name || cur.friendActivity.tripName || ''
       });
       loadFriends(user);
@@ -2019,6 +2062,9 @@ export function App() {
     const remaining = userTrips.filter((t) => t.id !== tripId);
     setUserTrips(remaining);
     if (activeTrip?.id === tripId) {
+      if (activeLiveShare?.autoExpireOnTripEnd) {
+        handleStopLiveShare();
+      }
       if (remaining.length > 0) {
         await loadTripDetails(remaining[0].id);
       } else {
@@ -2026,6 +2072,7 @@ export function App() {
       }
     }
   };
+
 
   const handleLeaveTrip = async (tripId: string) => {
     try {
@@ -2038,6 +2085,9 @@ export function App() {
     const remaining = userTrips.filter((t) => t.id !== tripId);
     setUserTrips(remaining);
     if (activeTrip?.id === tripId) {
+      if (activeLiveShare?.autoExpireOnTripEnd) {
+        handleStopLiveShare();
+      }
       if (remaining.length > 0) {
         await loadTripDetails(remaining[0].id);
       } else {
@@ -2045,6 +2095,101 @@ export function App() {
       }
     }
   };
+
+
+  useEffect(() => {
+    const key = `tripsync_live_share_${user.id}`;
+    try {
+      if (activeLiveShare) {
+        localStorage.setItem(key, JSON.stringify(activeLiveShare));
+      } else {
+        localStorage.removeItem(key);
+      }
+    } catch {}
+    if (!activeLiveShare?.expiresAt) return;
+    const msLeft = new Date(activeLiveShare.expiresAt).getTime() - Date.now();
+    if (msLeft <= 0) {
+      setActiveLiveShare(null);
+      return;
+    }
+    const timer = setTimeout(() => setActiveLiveShare(null), msLeft);
+    return () => clearTimeout(timer);
+  }, [activeLiveShare, user.id]);
+
+  const handleNavMetricsChange = useCallback(
+    (metrics: {
+      headingDeg: number | null;
+      etaMins: number | null;
+      distanceKm: number | null;
+      routeCoords: [number, number][] | null;
+    }) => {
+      navMetricsRef.current = metrics;
+    },
+    []
+  );
+
+  const handleStartLiveShare = useCallback(
+    async (durationMinutes: number, autoExpireOnTripEnd: boolean) => {
+      setIsGeneratingLiveShare(true);
+      try {
+        const nm = navMetricsRef.current;
+        const destName = friendActivity.destinationName || activeTrip?.destination || '';
+        const destLat = friendActivity.destLat ?? activeTrip?.dest_lat ?? null;
+        const destLng = friendActivity.destLng ?? activeTrip?.dest_lng ?? null;
+        const res = await api.post('/live-share/start', {
+          userId: user.id,
+          userName: user.name,
+          userAvatar: user.avatar,
+          lat: userLocation?.lat ?? null,
+          lng: userLocation?.lng ?? null,
+          speed: userSpeed,
+          batteryLevel,
+          heading: nm.headingDeg ?? userHeading ?? null,
+          destinationName: destName,
+          destLat,
+          destLng,
+          etaMins: nm.etaMins,
+          distanceKm: nm.distanceKm,
+          routeCoords: nm.routeCoords,
+          durationMinutes
+        });
+        const base = getServerBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : '');
+        const fullUrl = `${base}${res.data.path}`;
+        lastSharedRouteKeyRef.current = '';
+        setActiveLiveShare({
+          token: res.data.token,
+          url: fullUrl,
+          expiresAt: res.data.expiresAt,
+          autoExpireOnTripEnd
+        });
+      } catch (err: any) {
+        alert(err?.response?.data?.error || 'Could not generate live tracking link. Check your connection.');
+      } finally {
+        setIsGeneratingLiveShare(false);
+      }
+    },
+    [user, userLocation, userSpeed, batteryLevel, userHeading, friendActivity, activeTrip]
+  );
+
+  const handleStopLiveShare = useCallback(async () => {
+    const currentToken = activeLiveShare?.token;
+    setActiveLiveShare(null);
+    lastSharedRouteKeyRef.current = '';
+    try {
+      await api.post('/live-share/stop', {
+        userId: user.id,
+        token: currentToken
+      });
+    } catch {}
+  }, [activeLiveShare?.token, user.id]);
+
+  // Auto-expire live browser link when Solo Navigation finishes
+  useEffect(() => {
+    if (wasNavigatingRef.current && !isMapNavigating && activeLiveShare?.autoExpireOnTripEnd && !activeTrip) {
+      handleStopLiveShare();
+    }
+    wasNavigatingRef.current = isMapNavigating;
+  }, [isMapNavigating, activeLiveShare?.autoExpireOnTripEnd, activeTrip, handleStopLiveShare]);
 
   const handleFinishTrip = async (tripId: string) => {
     const targetTrip = activeTrip?.id === tripId ? activeTrip : userTrips.find((t) => t.id === tripId);
@@ -2081,6 +2226,9 @@ export function App() {
     const remaining = userTrips.filter((t) => t.id !== tripId);
     setUserTrips(remaining);
     if (activeTrip?.id === tripId) {
+      if (activeLiveShare?.autoExpireOnTripEnd) {
+        handleStopLiveShare();
+      }
       if (remaining.length > 0) {
         await loadTripDetails(remaining[0].id);
       } else {
@@ -2088,6 +2236,7 @@ export function App() {
       }
     }
   };
+
 
   const handleDeleteHistory = async (historyId: string) => {
     try {
@@ -2808,6 +2957,9 @@ export function App() {
             onDirectionsModeChange={setIsMapDirectionsActive}
             onNavigationModeChange={setIsMapNavigating}
             onActivityStatusChange={setFriendActivity}
+            hasActiveLiveShare={Boolean(activeLiveShare)}
+            onOpenLiveShare={() => setIsLiveShareModalOpen(true)}
+            onNavMetricsChange={handleNavMetricsChange}
             onOpenChat={() => setActiveTab('chat')}
             onCallMember={handleStartCall}
             userLocation={userLocation}
@@ -2880,6 +3032,8 @@ export function App() {
             }}
             onFindMeetingPoints={handleFindMeetingPoints}
             onOpenAnalytics={() => setShowAnalyticsModal(true)}
+            hasActiveLiveShare={Boolean(activeLiveShare)}
+            onOpenLiveShare={() => setIsLiveShareModalOpen(true)}
             onOpenSOS={() => {
               setPreviousTab('group');
               setActiveTab('sos');
@@ -2965,6 +3119,8 @@ export function App() {
             onToggleFriendZone={handleToggleFriendZone}
             onDeleteFriendZone={handleDeleteFriendZone}
             onLocateZone={handleLocateZone}
+            hasActiveLiveShare={Boolean(activeLiveShare)}
+            onOpenLiveShare={() => setIsLiveShareModalOpen(true)}
             onBackToMap={() => setActiveTab(previousTab === 'friends' ? 'map' : previousTab)}
           />
         )}
@@ -3005,6 +3161,17 @@ export function App() {
         onToggleAlarm={handleToggleAlarm}
         onDeleteAlarm={handleDeleteAlarm}
         onClose={() => setAlarmModalState({ open: false, target: null })}
+      />
+
+      <LiveShareModal
+        isOpen={isLiveShareModalOpen}
+        activeShare={activeLiveShare}
+        riderName={user.name}
+        destinationName={friendActivity.destinationName || activeTrip?.destination || undefined}
+        isGenerating={isGeneratingLiveShare}
+        onStartShare={handleStartLiveShare}
+        onStopShare={handleStopLiveShare}
+        onClose={() => setIsLiveShareModalOpen(false)}
       />
 
       {/* Full-Screen Ringing Travel Wake-Up Alarm Overlay */}

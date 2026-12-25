@@ -307,9 +307,32 @@ function initSchema() {
       last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS live_share_links (
+      token TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL,
+      user_avatar TEXT DEFAULT '',
+      lat REAL,
+      lng REAL,
+      speed REAL DEFAULT 0,
+      battery_level REAL DEFAULT 100,
+      heading REAL,
+      destination_name TEXT DEFAULT '',
+      dest_lat REAL,
+      dest_lng REAL,
+      eta_mins REAL,
+      distance_km REAL,
+      route_json TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      expires_at DATETIME NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_trip_code ON trips(trip_code);
     CREATE INDEX IF NOT EXISTS idx_friend_links_req ON friend_links(requester_id, status);
     CREATE INDEX IF NOT EXISTS idx_friend_links_rec ON friend_links(recipient_id, status);
+    CREATE INDEX IF NOT EXISTS idx_live_share_user ON live_share_links(user_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
     CREATE INDEX IF NOT EXISTS idx_stops_trip ON trip_stops(trip_id);
     CREATE INDEX IF NOT EXISTS idx_trip_history_user ON trip_history(user_id, finished_at);

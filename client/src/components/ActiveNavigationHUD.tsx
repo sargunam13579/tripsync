@@ -17,6 +17,7 @@ import {
   MicOff,
   RotateCcw,
   Search,
+  Share2,
   Volume2,
   VolumeX,
   Wrench,
@@ -87,7 +88,9 @@ interface ActiveNavigationHUDProps {
   userLocation?: { lat: number; lng: number } | null;
   hasActiveTrip?: boolean;
   hasActiveAlarm?: boolean;
+  hasActiveLiveShare?: boolean;
   onOpenAlarm?: () => void;
+  onOpenLiveShare?: () => void;
   onSendPitStop?: (type: PitStopType) => void;
   onOpenChat: () => void;
   onToggleCompass: () => void;
@@ -144,7 +147,9 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   userLocation,
   hasActiveTrip = false,
   hasActiveAlarm = false,
+  hasActiveLiveShare = false,
   onOpenAlarm,
+  onOpenLiveShare,
   onSendPitStop,
   onOpenChat,
   onToggleCompass,
@@ -627,6 +632,21 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
             aria-label="Wake-Me Location Alarm"
           >
             <BellRing className="w-5 h-5" />
+          </button>
+        )}
+        {onOpenLiveShare && (
+          <button
+            type="button"
+            onClick={onOpenLiveShare}
+            className={`w-11 h-11 rounded-full shadow-2xl border flex items-center justify-center active:scale-95 transition-all ${
+              hasActiveLiveShare
+                ? 'bg-emerald-500 text-white border-emerald-300 ring-2 ring-emerald-300/70 animate-pulse'
+                : 'bg-white hover:bg-emerald-50 text-emerald-600 border-slate-200'
+            }`}
+            title={hasActiveLiveShare ? 'Live Browser Link Active (Share / Stop)' : 'Share Live Browser Link'}
+            aria-label="Share Live Browser Tracking Link"
+          >
+            <Share2 className="w-5 h-5" />
           </button>
         )}
       </div>

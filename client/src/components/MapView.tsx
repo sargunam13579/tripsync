@@ -23,7 +23,8 @@ import {
   Video,
   MessageCircle,
   Navigation,
-  BellRing
+  BellRing,
+  Radio
 } from 'lucide-react';
 import {
   Place,
@@ -1705,6 +1706,14 @@ interface MapViewProps {
   onDirectionsModeChange?: (active: boolean) => void;
   onNavigationModeChange?: (navigating: boolean) => void;
   onActivityStatusChange?: (activity: FriendActivityState) => void;
+  hasActiveLiveShare?: boolean;
+  onOpenLiveShare?: () => void;
+  onNavMetricsChange?: (metrics: {
+    headingDeg: number | null;
+    etaMins: number | null;
+    distanceKm: number | null;
+    routeCoords: [number, number][] | null;
+  }) => void;
   onOpenAlarmModal?: (target?: { name: string; lat: number; lng: number } | null) => void;
   onOpenChat?: () => void;
   onCallMember?: (member: TripMember, callType: 'voice' | 'video') => void;
@@ -1741,6 +1750,9 @@ export const MapView: React.FC<MapViewProps> = ({
   onDirectionsModeChange,
   onNavigationModeChange,
   onActivityStatusChange,
+  hasActiveLiveShare = false,
+  onOpenLiveShare,
+  onNavMetricsChange,
   onOpenAlarmModal,
   onOpenChat,
   onCallMember,
@@ -2428,6 +2440,21 @@ export const MapView: React.FC<MapViewProps> = ({
     isNavigating && userSpeed >= 8 && userHeading != null && Number.isFinite(userHeading)
       ? userHeading
       : deviceCompass ?? userHeading ?? null;
+
+  const roundedNavHeading =
+    effectiveHeading != null && Number.isFinite(effectiveHeading)
+      ? Math.round(((effectiveHeading % 360) + 360) % 360)
+      : null;
+
+  useEffect(() => {
+    if (!onNavMetricsChange) return;
+    onNavMetricsChange({
+      headingDeg: roundedNavHeading,
+      etaMins: isNavigating || isDirectionsMode ? routeDurationMins : null,
+      distanceKm: isNavigating || isDirectionsMode ? routeDistanceKm : null,
+      routeCoords: (isNavigating || isDirectionsMode) && routePoints.length >= 2 ? routePoints : null
+    });
+  }, [onNavMetricsChange, roundedNavHeading, isNavigating, isDirectionsMode, routeDurationMins, routeDistanceKm, routePoints]);
   const isHeadingUpActive = isNavigating ? compassFollow : locationMode === 'compass';
   const manualMod = ((manualBearing % 360) + 360) % 360;
   const isManualRotated = !isHeadingUpActive && (isTwistingMap || (manualMod > 0.5 && manualMod < 359.5));
@@ -3552,11 +3579,13 @@ export const MapView: React.FC<MapViewProps> = ({
           userLocation={userLocation}
           hasActiveTrip={hasActiveTrip && isGroupTripRoute}
           hasActiveAlarm={hasActiveDestAlarm}
+          hasActiveLiveShare={hasActiveLiveShare}
           onOpenAlarm={
             onOpenAlarmModal && activeDestination
               ? () => onOpenAlarmModal({ name: activeDestination.name, lat: activeDestination.lat, lng: activeDestination.lng })
               : undefined
           }
+          onOpenLiveShare={onOpenLiveShare}
           onSendPitStop={onSendPitStop}
           onOpenChat={() => onOpenChat?.()}
           onToggleCompass={() => setCompassFollow((v) => !v)}
@@ -3795,6 +3824,18 @@ export const MapView: React.FC<MapViewProps> = ({
                 Alarm: {activeAlarmsList[0].name.split(',')[0]} (@ {formatRadiusLabel(activeAlarmsList[0].radiusM)})
                 {activeAlarmsList.length > 1 ? ` +${activeAlarmsList.length - 1}` : ''}
               </span>
+            </button>
+          )}
+
+          {/* Active Live Browser Tracking Link Pill */}
+          {hasActiveLiveShare && onOpenLiveShare && (
+            <button
+              type="button"
+              onClick={onOpenLiveShare}
+              className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/95 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold shadow-lg border border-emerald-300 transition-all active:scale-95"
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+              <span>Live Link Active · Share / Stop</span>
             </button>
           )}
         </div>

@@ -1,5 +1,6 @@
 const db = require('../database/db');
 const { getFriendIdsWhoCanSeeUser } = require('../services/friendsService');
+const { updateActiveShareForUser } = require('../services/liveShareService');
 
 function setupSockets(io) {
   // Temporary 25s queue for calls to briefly disconnected/reconnecting members + missed call alerts
@@ -39,6 +40,13 @@ function setupSockets(io) {
         } catch {}
       }
       deliverPendingForUser(socket, userId);
+    });
+
+    // Public browser viewer subscribes to a temporary live tracking token
+    socket.on('watch-live-track', ({ token }) => {
+      const cleanToken = String(token || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      if (!cleanToken) return;
+      socket.join(`track-${cleanToken}`);
     });
 
     // Join a specific trip room
@@ -310,6 +318,9 @@ function setupSockets(io) {
             io.to(`user-${fid}`).emit('friend-live-update', payload);
           }
         }
+
+        // Also update any active temporary browser tracking links for this user
+        updateActiveShareForUser(io, data);
       } catch (err) {
         console.error('Presence update error:', err);
       }

@@ -25,7 +25,8 @@ import {
   Map as MapIcon,
   ShieldAlert,
   ArrowLeft,
-  Download
+  Download,
+  Radio
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -299,6 +300,8 @@ interface GroupDashboardProps {
   onAcceptMeetingPoint: (mp: MeetingPoint) => void;
   onFindMeetingPoints?: () => void;
   onOpenAnalytics?: () => void;
+  hasActiveLiveShare?: boolean;
+  onOpenLiveShare?: () => void;
   onOpenSOS?: () => void;
   onPinPickerOpenChange?: (open: boolean) => void;
 }
@@ -330,6 +333,8 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onRefreshTrip,
   onCallMember,
   onOpenAnalytics,
+  hasActiveLiveShare = false,
+  onOpenLiveShare,
   onPinPickerOpenChange
 }) => {
   const [subPage, setSubPage] = useState<'main' | 'create' | 'join' | 'qr'>('main');
@@ -1111,6 +1116,19 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                           <Share2 className="w-4 h-4 text-indigo-400" />
                           <span>Share Trip Link</span>
                         </button>
+                        {onOpenLiveShare && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowTripMenu(false);
+                              onOpenLiveShare();
+                            }}
+                            className="w-full text-left px-3.5 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/15 flex items-center gap-2.5"
+                          >
+                            <Radio className={`w-4 h-4 text-emerald-400 ${hasActiveLiveShare ? 'animate-pulse' : ''}`} />
+                            <span>{hasActiveLiveShare ? 'Live Browser Link (Active)' : 'Live Browser Link'}</span>
+                          </button>
+                        )}
                         {onOpenAnalytics && (
                           <button
                             type="button"

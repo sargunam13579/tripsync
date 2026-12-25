@@ -14,6 +14,8 @@ const aiRoutes = require('./routes/ai');
 const sosRoutes = require('./routes/sos');
 const analyticsRoutes = require('./routes/analytics');
 const friendRoutes = require('./routes/friends');
+const liveShareRoutes = require('./routes/liveShare');
+const { renderLiveTrackHtml } = require('./services/liveShareService');
 const setupSockets = require('./sockets/socketHandler');
 
 const app = express();
@@ -41,6 +43,13 @@ app.use('/api/ai', aiRoutes);
 app.use('/api/sos', sosRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/friends', friendRoutes);
+app.use('/api/live-share', liveShareRoutes);
+
+// Standalone zero-install mobile browser Live Tracking Page
+app.get('/track/:token', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(renderLiveTrackHtml(req.params.token));
+});
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
