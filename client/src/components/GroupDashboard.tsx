@@ -417,8 +417,8 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
 
   const openJoinPage = () => {
     setScanError('');
-    setIsScanning(false);
     setSubPage('join');
+    void handleOpenScanner();
   };
 
   if (subPage === 'create' && showDestPicker) {
@@ -602,13 +602,13 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 handleOpenScanner();
               }
             }}
-            className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors ${
+            className={`px-3.5 py-2 rounded-full text-xs font-bold border flex items-center gap-1.5 transition-colors ${
               isScanning
-                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
                 : 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-500/40'
             }`}
           >
-            <ScanLine className="w-3.5 h-3.5" />
+            {!isScanning && <ScanLine className="w-3.5 h-3.5" />}
             <span>{isScanning ? 'Type Code' : 'Scan'}</span>
           </button>
         </div>
@@ -623,33 +623,14 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 id={scannerRegionId}
                 className="w-full min-h-[260px] rounded-xl overflow-hidden bg-black border border-slate-700"
               />
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex-1 py-3 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border border-slate-700"
-                >
-                  <Upload className="w-4 h-4" /> Scan QR Image
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsScanning(false)}
-                  className="px-4 py-3 bg-slate-800 text-slate-200 rounded-xl text-xs font-semibold"
-                >
-                  Enter Code
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsScanning(false);
-                    setScanError('');
-                    setSubPage('main');
-                  }}
-                  className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"
-                >
-                  Cancel
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full py-3.5 px-5 bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white rounded-full text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/30 border border-indigo-400/40 transition-all active:scale-95"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Upload Image</span>
+              </button>
             </div>
           ) : (
             <div className="space-y-4">
@@ -661,7 +642,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                 <label className="text-xs font-semibold text-slate-400 block mb-1.5">Trip Code</label>
                 <input
                   type="text"
-                  placeholder="A7K9P2"
+                  placeholder="- - - - - -"
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3.5 text-center text-2xl font-mono font-black text-indigo-400 tracking-widest focus:outline-none focus:border-indigo-500"
