@@ -44,6 +44,7 @@ export interface TripMember {
   age?: number | null;
   gender?: string;
   role: 'admin' | 'member';
+  joined_at?: string;
   lat?: number;
   lng?: number;
   speed?: number;

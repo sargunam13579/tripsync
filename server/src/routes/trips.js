@@ -16,7 +16,7 @@ function generateTripCode() {
 
 function getTripMembers(tripId, io = null) {
   const rows = db.prepare(`
-    SELECT tm.role, u.id, u.name, u.avatar, u.age, u.gender, ls.lat, ls.lng, ls.speed, ls.battery_level, ls.is_online, ls.sharing_active, ls.last_updated
+    SELECT tm.role, tm.joined_at, u.id, u.name, u.avatar, u.age, u.gender, ls.lat, ls.lng, ls.speed, ls.battery_level, ls.is_online, ls.sharing_active, ls.last_updated
     FROM trip_members tm
     JOIN users u ON tm.user_id = u.id
     LEFT JOIN location_sessions ls ON (ls.trip_id = tm.trip_id AND ls.user_id = u.id)

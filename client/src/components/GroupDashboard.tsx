@@ -36,6 +36,7 @@ import { getDistanceKm } from '../utils/geo';
 import { LocationPickerModal } from './LocationPickerModal';
 import { LocationSearchField } from './LocationSearchField';
 import { useBackHandler } from '../utils/backNavigation';
+import { sortTripMembers } from '../utils/memberOrder';
 
 interface GroupDashboardProps {
   activeTrip: Trip | null;
@@ -201,11 +202,12 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   useBackHandler(showTripMenu, () => setShowTripMenu(false), 91);
   useBackHandler(Boolean(openHistoryMenuId), () => setOpenHistoryMenuId(null), 90);
   useBackHandler(
-    isScanning,
+    subPage === 'join' && isScanning,
     () => {
       stopCameraScanner().finally(() => {
         setIsScanning(false);
         setScanError('');
+        setSubPage('main');
       });
     },
     86
@@ -1144,7 +1146,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {members.map((member) => {
+                        {sortTripMembers(members, currentUserId).map((member) => {
                           const { distLabel, etaLabel } = getMemberDistanceInfo(member);
                           const memberIsAdmin = member.role === 'admin';
                           return (

@@ -23,13 +23,15 @@ import {
   PinOff,
   Pencil,
   Ban,
-  Check
+  Check,
+  Search
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 import QRCode from 'qrcode';
 import { Message, MessageReply, Poll, Trip, TripMember } from '../types';
 import { useBackHandler } from '../utils/backNavigation';
+import { sortTripMembers } from '../utils/memberOrder';
 
 interface GroupChatProps {
   activeTrip: Trip | null;
@@ -123,6 +125,11 @@ export const GroupChat: React.FC<GroupChatProps> = ({
   const [showMentions, setShowMentions] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
 
+  // In-chat message search state
+  const [showChatSearch, setShowChatSearch] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -149,6 +156,14 @@ export const GroupChat: React.FC<GroupChatProps> = ({
   useBackHandler(Boolean(callPickerType), () => setCallPickerType(null), 86);
   useBackHandler(showPollModal, () => setShowPollModal(false), 85);
   useBackHandler(showStarredOnly, () => setShowStarredOnly(false), 62);
+  useBackHandler(
+    showChatSearch,
+    () => {
+      setShowChatSearch(false);
+      setChatSearchQuery('');
+    },
+    61
+  );
   useBackHandler(chatView !== 'chat', () => setChatView('chat'), 60);
 
   useEffect(() => {
@@ -159,6 +174,8 @@ export const GroupChat: React.FC<GroupChatProps> = ({
     setReplyingTo(null);
     setEditingMsg(null);
     setShowStarredOnly(false);
+    setShowChatSearch(false);
+    setChatSearchQuery('');
     if (activeTrip?.id) {
       setStarredIds(loadIdSet(`tripsync_starred_msgs_${activeTrip.id}`));
       setDeletedForMeIds(loadIdSet(`tripsync_deleted_msgs_${activeTrip.id}`));
@@ -245,11 +262,18 @@ export const GroupChat: React.FC<GroupChatProps> = ({
     : activeTrip
       ? activeTrip.owner_id === currentUser?.id
       : false;
-  const otherMembers = members.filter((m) => m.id !== currentUser?.id);
+  const orderedMembers = sortTripMembers(members, currentUser?.id);
+  const otherMembers = orderedMembers.filter((m) => m.id !== currentUser?.id);
+  const normalizedSearch = chatSearchQuery.trim().toLowerCase();
 
   const visibleMessages = messages.filter((m) => {
     if (deletedForMeIds.has(m.id)) return false;
     if (showStarredOnly && !starredIds.has(m.id)) return false;
+    if (normalizedSearch) {
+      const hayText = (m.text || '').toLowerCase();
+      const haySender = (m.sender_name || '').toLowerCase();
+      if (!hayText.includes(normalizedSearch) && !haySender.includes(normalizedSearch)) return false;
+    }
     return true;
   });
 
@@ -342,6 +366,7 @@ export const GroupChat: React.FC<GroupChatProps> = ({
       onCallMember?.(otherMembers[0], callType);
       return;
     }
+    setChatView('chat');
     setCallPickerType((cur) => (cur === callType ? null : callType));
   };
 
@@ -683,12 +708,58 @@ export const GroupChat: React.FC<GroupChatProps> = ({
           </p>
         </div>
 
+        {/* One-line Quick Actions: Voice Call, Video Call, Search */}
+        <div className="grid grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={() => handleHeaderCall('voice')}
+            className="bg-slate-900/90 hover:bg-slate-800 border border-slate-800 rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 transition-all active:scale-95"
+            title="Voice Call"
+            aria-label="Voice Call"
+          >
+            <span className="w-10 h-10 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 flex items-center justify-center">
+              <Phone className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-slate-200">Voice Call</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleHeaderCall('video')}
+            className="bg-slate-900/90 hover:bg-slate-800 border border-slate-800 rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 transition-all active:scale-95"
+            title="Video Call"
+            aria-label="Video Call"
+          >
+            <span className="w-10 h-10 rounded-full bg-indigo-600/20 border border-indigo-500/40 text-indigo-300 flex items-center justify-center">
+              <Video className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-slate-200">Video Call</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowChatSearch(true);
+              setChatView('chat');
+              setTimeout(() => searchInputRef.current?.focus(), 80);
+            }}
+            className="bg-slate-900/90 hover:bg-slate-800 border border-slate-800 rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 transition-all active:scale-95"
+            title="Search Messages"
+            aria-label="Search Messages"
+          >
+            <span className="w-10 h-10 rounded-full bg-cyan-600/20 border border-cyan-500/40 text-cyan-300 flex items-center justify-center">
+              <Search className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-slate-200">Search</span>
+          </button>
+        </div>
+
         <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3 shadow-xl">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Group Members ({members.length})
+            Group Members ({orderedMembers.length})
           </h3>
           <div className="space-y-2.5">
-            {members.map((member) => {
+            {orderedMembers.map((member) => {
               const memberIsAdmin = member.role === 'admin';
               return (
                 <div
@@ -948,6 +1019,39 @@ export const GroupChat: React.FC<GroupChatProps> = ({
           </div>
         </div>
       </div>
+
+      {/* In-Chat Message Search Bar */}
+      {showChatSearch && (
+        <div className="shrink-0 bg-slate-900/95 border-b border-slate-800 px-3 py-2 flex items-center gap-2 z-10">
+          <div className="flex-1 flex items-center gap-2 bg-slate-800/90 border border-slate-700 rounded-full px-3 py-1.5">
+            <Search className="w-4 h-4 text-cyan-400 shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={chatSearchQuery}
+              onChange={(e) => setChatSearchQuery(e.target.value)}
+              placeholder="Search messages..."
+              className="flex-1 bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none min-w-0"
+            />
+            {chatSearchQuery && (
+              <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                {visibleMessages.length}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setShowChatSearch(false);
+              setChatSearchQuery('');
+            }}
+            className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center shrink-0"
+            aria-label="Close search"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Member Picker when tapping Voice/Video Call with >1 other member */}
       {callPickerType && (
