@@ -239,6 +239,66 @@ export function sliceRemainingSpeedSegments<T extends { positions: [number, numb
   return result;
 }
 
+/**
+ * Clips a group member's selected route right where it merges onto any higher-priority (closer-to-DEST or user) route.
+ * Draws ONLY the unique unmerged branch up to the exact junction point on the ahead route (prevents overlapping line clutter).
+ */
+export function clipRouteBeforeMerge(
+  memberCoords: [number, number][],
+  aheadRoutes: [number, number][][],
+  mergeThresholdM = 45
+): [number, number][] {
+  if (!memberCoords || memberCoords.length < 2) return [];
+  const validAhead = aheadRoutes.filter((r) => Array.isArray(r) && r.length >= 2);
+  if (validAhead.length === 0) return memberCoords;
+
+  const findNearestAhead = (pt: [number, number]) => {
+    let bestDistM = Infinity;
+    let bestPoint: [number, number] | null = null;
+    for (const r of validAhead) {
+      const proj = projectPointOntoPolyline(pt[0], pt[1], r);
+      if (proj && proj.distanceM < bestDistM) {
+        bestDistM = proj.distanceM;
+        bestPoint = proj.projectedPoint;
+      }
+    }
+    return { distM: bestDistM, point: bestPoint };
+  };
+
+  let firstUnmergedIdx = -1;
+  for (let i = 0; i < memberCoords.length; i++) {
+    const { distM } = findNearestAhead(memberCoords[i]);
+    if (distM > mergeThresholdM) {
+      firstUnmergedIdx = i;
+      break;
+    }
+  }
+
+  // Entire route lies on an ahead/user route -> no redundant line needed
+  if (firstUnmergedIdx === -1) return [];
+
+  const startIdx = firstUnmergedIdx > 0 ? firstUnmergedIdx - 1 : 0;
+  const branch: [number, number][] = [];
+  if (startIdx > 0) {
+    const snapStart = findNearestAhead(memberCoords[startIdx]).point;
+    branch.push(snapStart || memberCoords[startIdx]);
+  }
+
+  for (let i = startIdx; i < memberCoords.length; i++) {
+    const pt = memberCoords[i];
+    if (i > firstUnmergedIdx) {
+      const nearest = findNearestAhead(pt);
+      if (nearest.distM <= mergeThresholdM && nearest.point) {
+        branch.push(nearest.point);
+        break;
+      }
+    }
+    branch.push(pt);
+  }
+
+  return branch.length >= 2 ? branch : [];
+}
+
 export interface NavigationStep {
   instruction: string;
   roadName: string;

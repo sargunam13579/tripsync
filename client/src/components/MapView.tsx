@@ -47,6 +47,7 @@ import {
 } from '../utils/mapCache';
 import { useBackHandler } from '../utils/backNavigation';
 import {
+  clipRouteBeforeMerge,
   findClosestStepIndex,
   formatOsrmStepInstruction,
   minDistanceToPolylineMeters,
@@ -92,11 +93,11 @@ interface TransitStop {
 
 const CACHED_ROUTE_KEY = 'tripsync_cached_route';
 
-// User Avatar + Smooth In-Place Rotating Directional Flashlight Beam
-const createUserIcon = (name: string, avatar?: string, showCone = false) => {
+// User Avatar + Smooth In-Place Rotating Directional Flashlight Beam (customizable ring accent for Group Trip)
+const createUserIcon = (name: string, avatar?: string, showCone = false, accentColor = '#2563eb') => {
   const coneHtml = showCone
     ? `<div class="user-heading-cone" style="position: absolute; inset: -18px; transform: rotate(0deg); transition: transform 140ms linear; pointer-events: none; display: flex; justify-content: center; align-items: flex-start;">
-         <div style="width: 32px; height: 26px; background: linear-gradient(to top, rgba(37, 99, 235, 0.72), rgba(56, 189, 248, 0)); clip-path: polygon(50% 100%, 5% 0%, 95% 0%);"></div>
+         <div style="width: 32px; height: 26px; background: linear-gradient(to top, ${accentColor}b8, ${accentColor}00); clip-path: polygon(50% 100%, 5% 0%, 95% 0%);"></div>
        </div>`
     : '';
 
@@ -105,8 +106,8 @@ const createUserIcon = (name: string, avatar?: string, showCone = false) => {
     html: `
       <div style="position: relative; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;">
         ${coneHtml}
-        <div style="position: absolute; width: 42px; height: 42px; background: rgba(59, 130, 246, 0.28); border-radius: 50%; animation: pulse 2s infinite;"></div>
-        <img src="${avatar || 'https://api.dicebear.com/7.x/avataaars/svg?seed=' + name}" style="position: relative; width: 34px; height: 34px; border-radius: 50%; border: 3px solid #2563eb; background: #0f172a; box-shadow: 0 4px 12px rgba(0,0,0,0.45); object-fit: cover;" />
+        <div style="position: absolute; width: 42px; height: 42px; background: ${accentColor}44; border-radius: 50%; animation: pulse 2s infinite;"></div>
+        <img src="${avatar || 'https://api.dicebear.com/7.x/avataaars/svg?seed=' + name}" style="position: relative; width: 34px; height: 34px; border-radius: 50%; border: 3px solid ${accentColor}; background: #0f172a; box-shadow: 0 4px 12px rgba(0,0,0,0.45); object-fit: cover;" />
       </div>
     `,
     iconSize: [44, 44],
@@ -114,16 +115,16 @@ const createUserIcon = (name: string, avatar?: string, showCone = false) => {
   });
 };
 
-// Google-Maps-Style Crisp Blue Navigation Arrow for Active Turn-by-Turn Driving/Riding
-const createNavArrowIcon = () => {
+// Google-Maps-Style Crisp Navigation Arrow (Blue for Solo Travel, Violet for Group Trip)
+const createNavArrowIcon = (accentColor = '#2563eb', borderColor = '#1e3a8a') => {
   return L.divIcon({
     className: 'custom-nav-arrow-marker',
     html: `
       <div style="position: relative; width: 48px; height: 48px; display: flex; align-items: center; justify-content: center;">
-        <div style="position: absolute; width: 46px; height: 46px; background: rgba(37, 99, 235, 0.22); border-radius: 50%; animation: pulse 1.8s infinite;"></div>
-        <div class="user-heading-cone" style="position: relative; width: 38px; height: 38px; border-radius: 50%; background: #ffffff; box-shadow: 0 4px 14px rgba(15,23,42,0.45); border: 2px solid rgba(37,99,235,0.28); display: flex; align-items: center; justify-content: center; transform: rotate(0deg); transition: transform 100ms linear;">
+        <div style="position: absolute; width: 46px; height: 46px; background: ${accentColor}38; border-radius: 50%; animation: pulse 1.8s infinite;"></div>
+        <div class="user-heading-cone" style="position: relative; width: 38px; height: 38px; border-radius: 50%; background: #ffffff; box-shadow: 0 4px 14px rgba(15,23,42,0.45); border: 2px solid ${accentColor}55; display: flex; align-items: center; justify-content: center; transform: rotate(0deg); transition: transform 100ms linear;">
           <svg viewBox="0 0 24 24" width="22" height="22">
-            <path d="M12 2.5L20 20.5L12 16.5L4 20.5L12 2.5Z" fill="#2563eb" stroke="#1e3a8a" stroke-width="1" stroke-linejoin="round" />
+            <path d="M12 2.5L20 20.5L12 16.5L4 20.5L12 2.5Z" fill="${accentColor}" stroke="${borderColor}" stroke-width="1" stroke-linejoin="round" />
           </svg>
         </div>
       </div>
@@ -920,7 +921,7 @@ const createAltRouteLabelIcon = (durationMins: number, distanceKm: number) => {
   });
 };
 
-const MEMBER_ROUTE_COLORS = ['#10b981', '#f59e0b', '#06b6d4', '#ec4899', '#84cc16', '#f97316'];
+const MEMBER_ROUTE_COLORS = ['#10b981', '#3b82f6', '#eab308', '#ef4444', '#06b6d4', '#ec4899'];
 
 const createMemberRouteLabelIcon = (memberName: string, durationMins: number | undefined, color: string) => {
   const safeName = memberName.replace(/[<>&"']/g, '').trim().split(' ')[0].slice(0, 14) || 'Member';
@@ -2074,11 +2075,66 @@ export const MapView: React.FC<MapViewProps> = ({
   const canvasPadX = Math.max(0, Math.round((activeCanvasW - shellSize.w) / 2));
   const canvasPadY = Math.max(0, Math.round((activeCanvasH - shellSize.h) / 2));
 
+  const isGroupViolet = hasActiveTrip && isGroupTripRoute;
+  const userAccentColor = isGroupViolet ? '#7c3aed' : '#2563eb';
+  const userBorderColor = isGroupViolet ? '#4c1d95' : '#1e3a8a';
+
   const hasHeadingCone = effectiveHeading != null && Number.isFinite(effectiveHeading);
   const currentUserMarkerIcon = useMemo(
-    () => (isNavigating ? createNavArrowIcon() : createUserIcon('You', currentUser?.avatar, hasHeadingCone)),
-    [isNavigating, currentUser?.avatar, hasHeadingCone]
+    () =>
+      isNavigating
+        ? createNavArrowIcon(userAccentColor, userBorderColor)
+        : createUserIcon('You', currentUser?.avatar, hasHeadingCone, userAccentColor),
+    [isNavigating, currentUser?.avatar, hasHeadingCone, userAccentColor, userBorderColor]
   );
+
+  // Deterministic color map per group member (shared by BOTH their route branch AND their avatar circle)
+  const memberColorMap = useMemo(() => {
+    const map = new Map<string, string>();
+    let cIdx = 0;
+    groupMembers.forEach((m) => {
+      if (m.id === currentUser?.id) return;
+      map.set(m.id, MEMBER_ROUTE_COLORS[cIdx % MEMBER_ROUTE_COLORS.length]);
+      cIdx += 1;
+    });
+    return map;
+  }, [groupMembers, currentUser?.id]);
+
+  // Compute branch-merged Group Trip route tree (each friend clips where their route joins an ahead friend or YOUR Violet trunk)
+  const memberRouteBranches = useMemo(() => {
+    if (!hasActiveTrip || !isGroupTripRoute) return [];
+    const withRoutes = groupMembers
+      .filter(
+        (m) =>
+          m.id !== currentUser?.id &&
+          m.selected_route &&
+          Array.isArray(m.selected_route.coords) &&
+          m.selected_route.coords.length >= 2
+      )
+      .map((m) => {
+        const coords = m.selected_route!.coords;
+        const startPt = coords[0];
+        const endPt = coords[coords.length - 1];
+        const remKm =
+          m.selected_route?.distanceKm ??
+          getDistanceKm(startPt[0], startPt[1], endPt[0], endPt[1]);
+        return { member: m, coords, remKm };
+      })
+      .sort((a, b) => a.remKm - b.remKm); // Closest to destination first so farther members clip into closer members' paths
+
+    const aheadRoutes: [number, number][][] = routePoints.length >= 2 ? [routePoints] : [];
+    const result: { member: TripMember; branchCoords: [number, number][]; color: string }[] = [];
+
+    for (const item of withRoutes) {
+      const color = memberColorMap.get(item.member.id) || MEMBER_ROUTE_COLORS[0];
+      const branchCoords = clipRouteBeforeMerge(item.coords, aheadRoutes, 45);
+      if (branchCoords.length >= 2) {
+        result.push({ member: item.member, branchCoords, color });
+      }
+      aheadRoutes.push(item.coords);
+    }
+    return result;
+  }, [hasActiveTrip, isGroupTripRoute, groupMembers, currentUser?.id, routePoints, memberColorMap]);
 
   useEffect(() => {
     if (activeDestination && !userLocation) {
@@ -3465,59 +3521,46 @@ export const MapView: React.FC<MapViewProps> = ({
               </React.Fragment>
             ))}
 
-          {/* Other Group Members' Selected Routes (visible when viewing a Group Trip route) */}
-          {hasActiveTrip &&
-            isGroupTripRoute &&
-            groupMembers
-              .filter(
-                (m) =>
-                  m.id !== currentUser?.id &&
-                  m.selected_route &&
-                  Array.isArray(m.selected_route.coords) &&
-                  m.selected_route.coords.length >= 2
-              )
-              .map((m, idx) => {
-                const routeColor = MEMBER_ROUTE_COLORS[idx % MEMBER_ROUTE_COLORS.length];
-                const memberCoords = m.selected_route!.coords;
-                const labelPt = findDivergentRoutePoint(memberCoords, routePoints);
-                return (
-                  <React.Fragment key={`member-route-${m.id}`}>
-                    <Polyline
-                      positions={memberCoords}
-                      color="#0f172a"
-                      weight={7}
-                      opacity={0.45}
-                      lineCap="round"
-                      lineJoin="round"
-                    />
-                    <Polyline
-                      positions={memberCoords}
-                      color={routeColor}
-                      weight={4.5}
-                      opacity={0.92}
-                      dashArray="10, 6"
-                      lineCap="round"
-                      lineJoin="round"
-                    />
-                    <Marker
-                      position={labelPt}
-                      icon={createMemberRouteLabelIcon(m.name, m.selected_route?.durationMins, routeColor)}
-                      zIndexOffset={380}
-                    >
-                      <Popup>
-                        <div className="p-1 text-slate-900 text-xs font-sans space-y-0.5">
-                          <strong className="block">{m.name}&apos;s Selected Route</strong>
-                          <p className="text-slate-600 capitalize">
-                            Mode: {(m.selected_route?.travelMode || 'driving').replace('_', ' ')}
-                            {m.selected_route?.durationMins ? ` • ${m.selected_route.durationMins} min` : ''}
-                            {m.selected_route?.distanceKm ? ` • ${m.selected_route.distanceKm} km` : ''}
-                          </p>
-                        </div>
-                      </Popup>
-                    </Marker>
-                  </React.Fragment>
-                );
-              })}
+          {/* Other Group Members' Unique Unmerged Route Branches (stops cleanly where merging into an ahead member or YOUR Violet trunk) */}
+          {memberRouteBranches.map(({ member: m, branchCoords, color: routeColor }) => {
+            const labelPt = branchCoords[Math.floor(branchCoords.length / 2)];
+            return (
+              <React.Fragment key={`member-route-${m.id}`}>
+                <Polyline
+                  positions={branchCoords}
+                  color="#0f172a"
+                  weight={7.5}
+                  opacity={0.5}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+                <Polyline
+                  positions={branchCoords}
+                  color={routeColor}
+                  weight={4.5}
+                  opacity={0.96}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+                <Marker
+                  position={labelPt}
+                  icon={createMemberRouteLabelIcon(m.name, m.selected_route?.durationMins, routeColor)}
+                  zIndexOffset={380}
+                >
+                  <Popup>
+                    <div className="p-1 text-slate-900 text-xs font-sans space-y-0.5">
+                      <strong className="block">{m.name}&apos;s Route Branch</strong>
+                      <p className="text-slate-600 capitalize">
+                        Mode: {(m.selected_route?.travelMode || 'driving').replace('_', ' ')}
+                        {m.selected_route?.durationMins ? ` • ${m.selected_route.durationMins} min` : ''}
+                        {m.selected_route?.distanceKm ? ` • ${m.selected_route.distanceKm} km` : ''}
+                      </p>
+                    </div>
+                  </Popup>
+                </Marker>
+              </React.Fragment>
+            );
+          })}
 
           {/* Unselected Alternate Routes with Google-Maps-style clickable ETA pills */}
           {allRoutes.map((rt, idx) => {
@@ -3809,10 +3852,10 @@ export const MapView: React.FC<MapViewProps> = ({
                     center={displayPos}
                     radius={accRadius}
                     pathOptions={{
-                      color: '#2563eb',
+                      color: isGroupViolet ? '#7c3aed' : '#2563eb',
                       weight: 1.2,
                       opacity: 0.42,
-                      fillColor: '#38bdf8',
+                      fillColor: isGroupViolet ? '#a78bfa' : '#38bdf8',
                       fillOpacity: 0.14
                     }}
                     interactive={false}
@@ -3828,12 +3871,18 @@ export const MapView: React.FC<MapViewProps> = ({
             );
           })()}
 
-          {/* Live Group Members Markers */}
+          {/* Live Group Members Markers (each circle matches its exact route branch color) */}
           {hasActiveTrip &&
             groupMembers
-              .filter((m) => m.lat != null && m.lng != null)
-              .map((m) => (
-                <Marker key={m.id} position={[m.lat!, m.lng!]} icon={createUserIcon(m.name, m.avatar)}>
+              .filter((m) => m.lat != null && m.lng != null && (!userLocation || m.id !== currentUser?.id))
+              .map((m) => {
+                const memberRingColor = memberColorMap.get(m.id) || '#10b981';
+                return (
+                <Marker
+                  key={m.id}
+                  position={[m.lat!, m.lng!]}
+                  icon={createUserIcon(m.name, m.avatar, false, memberRingColor)}
+                >
                   <Popup>
                     <div className="p-1 text-slate-900 font-sans space-y-0.5">
                       <strong className="text-sm flex items-center gap-1">
@@ -3852,7 +3901,8 @@ export const MapView: React.FC<MapViewProps> = ({
                     </div>
                   </Popup>
                 </Marker>
-              ))}
+                );
+              })}
 
           {/* Meeting Point Marker */}
           {hasActiveTrip && meetingPointSuggestion && (
