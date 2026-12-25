@@ -483,18 +483,20 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
         </div>
       </div>
 
-      {/* Right-Side White Circular Controls Stack: Chat, Compass, Search, Speaker, Current Location */}
+      {/* Right-Side White Circular Controls Stack: Chat (Group Trip only), Compass, Search, Speaker, Current Location */}
       <div className="absolute right-3 bottom-28 z-30 flex flex-col gap-2.5 items-center pointer-events-auto">
-        {/* Chat Shortcut */}
-        <button
-          type="button"
-          onClick={onOpenChat}
-          className="w-11 h-11 rounded-full bg-white hover:bg-slate-100 text-indigo-600 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-transform"
-          title="Open Group Chat"
-          aria-label="Open Group Chat"
-        >
-          <MessageCircle className="w-5 h-5" />
-        </button>
+        {/* Chat Shortcut (Group Trip navigation only) */}
+        {hasActiveTrip && (
+          <button
+            type="button"
+            onClick={onOpenChat}
+            className="w-11 h-11 rounded-full bg-white hover:bg-slate-100 text-indigo-600 shadow-2xl border border-slate-200 flex items-center justify-center active:scale-95 transition-transform"
+            title="Open Group Chat"
+            aria-label="Open Group Chat"
+          >
+            <MessageCircle className="w-5 h-5" />
+          </button>
+        )}
 
         {/* Compass Toggle */}
         <button

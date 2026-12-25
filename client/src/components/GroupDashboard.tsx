@@ -24,7 +24,8 @@ import {
   RotateCcw,
   Map as MapIcon,
   ShieldAlert,
-  ArrowLeft
+  ArrowLeft,
+  Download
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -532,46 +533,90 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   }
 
   if (subPage === 'qr' && activeTrip) {
+    const handleDownloadQr = async () => {
+      if (!qrDataUrl) return;
+      const fileName = `TripSync-${activeTrip.trip_code}-QR.png`;
+      try {
+        const res = await fetch(qrDataUrl);
+        const blob = await res.blob();
+
+        // On native Android WebView, <a download> on data/blob URLs can be ignored; try Web Share files first
+        if (Capacitor.isNativePlatform() && typeof navigator !== 'undefined' && navigator.canShare) {
+          const file = new File([blob], fileName, { type: 'image/png' });
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({
+              files: [file],
+              title: `${activeTrip.name} QR Code`
+            });
+            return;
+          }
+        }
+
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      } catch {
+        // Fallback: direct data URL link trigger
+        try {
+          const a = document.createElement('a');
+          a.href = qrDataUrl;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        } catch {}
+      }
+    };
+
     return (
-      <div className="p-4 pb-24 max-w-md mx-auto space-y-6">
+      <div className="p-3.5 max-w-md mx-auto flex flex-col gap-3">
         <div className="flex items-center justify-between gap-3">
+          <h2 className="text-base font-extrabold text-white truncate">Scan QR to Join Trip</h2>
           <button
             type="button"
-            onClick={() => setSubPage('main')}
-            className="w-9 h-9 rounded-full bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center justify-center transition-all active:scale-95 shrink-0"
-            title="Back"
-            aria-label="Back"
+            onClick={handleDownloadQr}
+            disabled={!qrDataUrl}
+            className="w-9 h-9 rounded-full bg-slate-800/90 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-slate-700 flex items-center justify-center transition-all active:scale-95 shrink-0 disabled:opacity-40"
+            title="Download QR Code"
+            aria-label="Download QR Code"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <Download className="w-4 h-4" />
           </button>
-          <h2 className="text-lg font-extrabold text-white truncate">Scan QR to Join Trip</h2>
-          <div className="w-9 shrink-0" />
         </div>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 text-center space-y-5 shadow-2xl">
-          <div>
-            <p className="text-sm font-bold text-white">{activeTrip.name}</p>
-            <p className="text-xs text-slate-400 mt-1">
-              Scan to open TripSync &amp; join automatically, or enter the code below.
-            </p>
+        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-4 space-y-3.5 shadow-2xl">
+          <div className="flex items-center justify-between gap-3 text-left">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-white truncate">{activeTrip.name}</p>
+              <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                Scan to open TripSync &amp; join automatically.
+              </p>
+            </div>
+            <div className="bg-slate-950/80 border border-indigo-500/35 rounded-xl px-3 py-1.5 text-center shrink-0">
+              <span className="text-[9px] text-slate-400 block font-bold tracking-widest leading-none">CODE</span>
+              <span className="text-sm font-mono font-black text-indigo-300 tracking-wider leading-tight block mt-0.5">
+                {activeTrip.trip_code}
+              </span>
+            </div>
           </div>
+
           {qrDataUrl && (
             <img
               src={qrDataUrl}
               alt="Trip Join QR Code"
-              className="mx-auto rounded-2xl border-4 border-white shadow-xl"
+              className="w-52 h-52 sm:w-56 sm:h-56 mx-auto rounded-2xl border-4 border-white shadow-xl object-contain"
             />
           )}
-          <div className="bg-slate-950/80 border border-indigo-500/35 rounded-2xl py-3 px-6 inline-block">
-            <span className="text-[10px] text-slate-400 block font-bold tracking-widest">TRIP CODE</span>
-            <span className="text-2xl font-mono font-black text-indigo-300 tracking-widest">
-              {activeTrip.trip_code}
-            </span>
-          </div>
+
           <button
             type="button"
             onClick={handleShareTrip}
-            className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-full text-sm flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95"
+            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-full text-sm flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95"
           >
             <Share2 className="w-4 h-4" />
             <span>Share</span>
