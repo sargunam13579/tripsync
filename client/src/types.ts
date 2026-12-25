@@ -202,11 +202,34 @@ export interface PitStopAlert {
 
 export interface GroupNotification {
   id: string;
-  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call' | 'arrived' | 'pitstop' | 'convoy' | 'friend';
+  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call' | 'arrived' | 'pitstop' | 'convoy' | 'friend' | 'zone';
   userName: string;
   message: string;
   timestamp: string;
   read: boolean;
+}
+
+export interface LocationAlarm {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  radiusM: number; // e.g. 500, 1000, 2000, 5000
+  enabled: boolean;
+  triggered: boolean;
+  createdAt: string;
+}
+
+export interface FriendZone {
+  id: string;
+  name: string; // e.g. Home, College, Office
+  friendId: string | 'all'; // 'all' = any accepted friend, or specific friendId
+  lat: number;
+  lng: number;
+  radiusM: number; // e.g. 150, 300, 500, 1000
+  triggerOn: 'enter' | 'exit' | 'both';
+  enabled: boolean;
+  createdAt: string;
 }
 
 export interface FriendActivityState {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BellRing,
   BookOpen,
   Bookmark,
   Camera,
@@ -95,6 +96,7 @@ interface PlaceDetailSheetProps {
   onNavigate: (place: RichPlace) => void;
   onOpenStreetView: (place: RichPlace) => void;
   onAddStop?: (place: Place) => void;
+  onSetAlarm?: (place: RichPlace) => void;
   onUpdateUserPin?: (pin: UserPlacePin) => void;
 }
 
@@ -110,6 +112,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   onNavigate,
   onOpenStreetView,
   onAddStop,
+  onSetAlarm,
   onUpdateUserPin
 }) => {
   const [activeTab, setActiveTab] = useState<SheetTab>('overview');
@@ -633,6 +636,16 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-amber-300' : ''}`} />
                   {isSaved ? 'Saved' : 'Save'}
                 </button>
+
+                {onSetAlarm && (
+                  <button
+                    type="button"
+                    onClick={() => onSetAlarm(place)}
+                    className="px-3.5 py-2 bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/50 text-amber-300 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
+                  >
+                    <BellRing className="w-3.5 h-3.5" /> Alarm
+                  </button>
+                )}
 
                 <button
                   type="button"

@@ -19,6 +19,8 @@ interface DeviceLocationPlugin {
   setKeepScreenOn(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
   startCompass(): Promise<{ started: boolean; sensor?: string }>;
   stopCompass(): Promise<{ stopped: boolean }>;
+  startAlarmSound(): Promise<{ started: boolean }>;
+  stopAlarmSound(): Promise<{ stopped: boolean }>;
   saveQrImage(options: { dataUrl: string; fileName: string }): Promise<{ saved: boolean; location?: string }>;
   addListener(
     eventName: 'compassHeading',
@@ -46,6 +48,113 @@ export async function setKeepScreenOn(enabled: boolean): Promise<void> {
   try {
     await DeviceLocation.setKeepScreenOn({ enabled });
   } catch {}
+}
+
+let alarmPulseTimer: ReturnType<typeof setInterval> | null = null;
+let alarmSpeechTimer: ReturnType<typeof setInterval> | null = null;
+let alarmAudioCtx: AudioContext | null = null;
+
+function playDualToneBeep(freqA = 880, freqB = 1174, gainPeak = 0.28) {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!alarmAudioCtx || alarmAudioCtx.state === 'closed') {
+      alarmAudioCtx = new AudioCtx();
+    }
+    const ctx = alarmAudioCtx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const playTone = (freq: number, start: number, dur: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(gainPeak, start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + dur);
+    };
+    playTone(freqA, now, 0.22);
+    playTone(freqB, now + 0.25, 0.28);
+  } catch {}
+}
+
+export function stopTravelAlarmRinging(): void {
+  if (alarmPulseTimer) {
+    clearInterval(alarmPulseTimer);
+    alarmPulseTimer = null;
+  }
+  if (alarmSpeechTimer) {
+    clearInterval(alarmSpeechTimer);
+    alarmSpeechTimer = null;
+  }
+  if (alarmAudioCtx && alarmAudioCtx.state !== 'closed') {
+    alarmAudioCtx.close().catch(() => {});
+    alarmAudioCtx = null;
+  }
+  try {
+    navigator.vibrate?.(0);
+  } catch {}
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {}
+  if (Capacitor.isNativePlatform()) {
+    DeviceLocation.stopAlarmSound().catch(() => {});
+  }
+}
+
+export async function startTravelAlarmRinging(placeName: string): Promise<void> {
+  stopTravelAlarmRinging();
+
+  let nativeStarted = false;
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await DeviceLocation.startAlarmSound();
+      nativeStarted = Boolean(res?.started);
+    } catch {}
+  }
+
+  if (!nativeStarted) {
+    playDualToneBeep(880, 1174, 0.32);
+    alarmPulseTimer = setInterval(() => {
+      playDualToneBeep(880, 1174, 0.32);
+      try {
+        navigator.vibrate?.([450, 200, 450]);
+      } catch {}
+    }, 1300);
+  }
+
+  const speakAlert = () => {
+    try {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(`Wake up! Approaching ${placeName.split(',')[0]}.`);
+        u.rate = 0.98;
+        window.speechSynthesis.speak(u);
+      }
+    } catch {}
+  };
+  speakAlert();
+  alarmSpeechTimer = setInterval(speakAlert, 7500);
+}
+
+export function playSoftZoneChime(spokenMsg?: string): void {
+  playDualToneBeep(659, 988, 0.16);
+  try {
+    navigator.vibrate?.([180, 90, 180]);
+  } catch {}
+  if (spokenMsg && 'speechSynthesis' in window) {
+    try {
+      const u = new SpeechSynthesisUtterance(spokenMsg);
+      u.rate = 1.02;
+      window.speechSynthesis.speak(u);
+    } catch {}
+  }
 }
 
 export async function saveQrImageToDevice(dataUrl: string, fileName: string): Promise<{ saved: boolean; location?: string }> {

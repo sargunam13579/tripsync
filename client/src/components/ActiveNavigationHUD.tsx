@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BellRing,
   Check,
   Flag,
   GitFork,
@@ -85,6 +86,8 @@ interface ActiveNavigationHUDProps {
   selectedRouteIdx: number;
   userLocation?: { lat: number; lng: number } | null;
   hasActiveTrip?: boolean;
+  hasActiveAlarm?: boolean;
+  onOpenAlarm?: () => void;
   onSendPitStop?: (type: PitStopType) => void;
   onOpenChat: () => void;
   onToggleCompass: () => void;
@@ -140,6 +143,8 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   selectedRouteIdx,
   userLocation,
   hasActiveTrip = false,
+  hasActiveAlarm = false,
+  onOpenAlarm,
   onSendPitStop,
   onOpenChat,
   onToggleCompass,
@@ -603,12 +608,27 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
         </div>
       )}
 
-      {/* Bottom-Left Live Speedometer Circle */}
-      <div className="absolute left-3 bottom-32 z-30 pointer-events-none">
-        <div className="w-14 h-14 rounded-full bg-white text-slate-900 shadow-2xl border border-slate-200 flex flex-col items-center justify-center">
+      {/* Bottom-Left Live Speedometer Circle + Quick Wake-Me Alarm Circle */}
+      <div className="absolute left-3 bottom-32 z-30 flex items-center gap-2 pointer-events-auto">
+        <div className="w-14 h-14 rounded-full bg-white text-slate-900 shadow-2xl border border-slate-200 flex flex-col items-center justify-center pointer-events-none">
           <span className="text-lg font-black leading-none">{Math.max(0, Math.round(userSpeed || 0))}</span>
           <span className="text-[10px] font-bold text-slate-500 mt-0.5 leading-none">km/h</span>
         </div>
+        {onOpenAlarm && (
+          <button
+            type="button"
+            onClick={onOpenAlarm}
+            className={`w-11 h-11 rounded-full shadow-2xl border flex items-center justify-center active:scale-95 transition-all ${
+              hasActiveAlarm
+                ? 'bg-amber-500 text-slate-950 border-amber-300 ring-2 ring-amber-300/60'
+                : 'bg-white hover:bg-amber-50 text-amber-600 border-slate-200'
+            }`}
+            title={hasActiveAlarm ? 'Wake-Me Alarm Active (Tap to edit)' : 'Set Wake-Me Location Alarm'}
+            aria-label="Wake-Me Location Alarm"
+          >
+            <BellRing className="w-5 h-5" />
+          </button>
+        )}
       </div>
 
       {/* Bottom Google-Maps-Style White Navigation Card (Smooth Finger-Draggable Drawer) */}

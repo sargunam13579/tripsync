@@ -1,14 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Check,
   Copy,
   Eye,
   EyeOff,
+  Loader2,
+  LocateFixed,
   MapPin,
   Navigation,
   Phone,
+  Plus,
   QrCode,
   ScanLine,
+  Search,
   Send,
   Share2,
   Trash2,
@@ -23,8 +29,10 @@ import { Html5Qrcode } from 'html5-qrcode';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
 import { Share } from '@capacitor/share';
-import { FriendRequestItem, LiveFriend, User } from '../types';
+import { FriendRequestItem, FriendZone, LiveFriend, User } from '../types';
+import { formatRadiusLabel } from '../utils/alarmStore';
 import { getDistanceKm } from '../utils/geo';
+import { geocodeSearch, GeocodeCandidate } from '../utils/geocode';
 import { useBackHandler } from '../utils/backNavigation';
 
 interface FriendsPageProps {
@@ -32,6 +40,7 @@ interface FriendsPageProps {
   friends: LiveFriend[];
   incomingRequests: FriendRequestItem[];
   outgoingRequests: FriendRequestItem[];
+  friendZones?: FriendZone[];
   userLocation?: { lat: number; lng: number } | null;
   pendingCodePrefill?: string | null;
   onConsumeCodePrefill?: () => void;
@@ -41,6 +50,17 @@ interface FriendsPageProps {
   onRemoveFriend: (friendId: string) => Promise<void>;
   onLocateFriend: (friend: LiveFriend) => void;
   onCallFriend: (friend: LiveFriend, callType: 'voice' | 'video') => void;
+  onAddFriendZone?: (zone: {
+    name: string;
+    friendId: string | 'all';
+    lat: number;
+    lng: number;
+    radiusM: number;
+    triggerOn: 'enter' | 'exit' | 'both';
+  }) => void;
+  onToggleFriendZone?: (id: string) => void;
+  onDeleteFriendZone?: (id: string) => void;
+  onLocateZone?: (lat: number, lng: number) => void;
   onBackToMap: () => void;
 }
 
@@ -73,6 +93,7 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
   friends,
   incomingRequests,
   outgoingRequests,
+  friendZones = [],
   userLocation,
   pendingCodePrefill,
   onConsumeCodePrefill,
@@ -82,6 +103,10 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
   onRemoveFriend,
   onLocateFriend,
   onCallFriend,
+  onAddFriendZone,
+  onToggleFriendZone,
+  onDeleteFriendZone,
+  onLocateZone,
   onBackToMap
 }) => {
   const myCode = currentUser.friend_code || '';
@@ -93,6 +118,16 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
   const [myQrUrl, setMyQrUrl] = useState('');
   const [showScanner, setShowScanner] = useState(false);
   const [scanError, setScanError] = useState('');
+  const [showZoneForm, setShowZoneForm] = useState(false);
+  const [zoneName, setZoneName] = useState('Home');
+  const [zoneFriendId, setZoneFriendId] = useState<string>('all');
+  const [zoneRadiusM, setZoneRadiusM] = useState<number>(300);
+  const [zoneTriggerOn, setZoneTriggerOn] = useState<'enter' | 'exit' | 'both'>('both');
+  const [zonePoint, setZonePoint] = useState<{ lat: number; lng: number; label: string } | null>(null);
+  const [zoneSearchQuery, setZoneSearchQuery] = useState('');
+  const [zoneSearchResults, setZoneSearchResults] = useState<GeocodeCandidate[]>([]);
+  const [isSearchingZonePlace, setIsSearchingZonePlace] = useState(false);
+  const zoneSearchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scannerHostRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -688,6 +723,295 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
           </div>
         )}
       </div>
+
+      {/* Friend Arrival & Departure Zones (Home / College / Office) */}
+      {onAddFriendZone && (
+        <div className="space-y-3 pt-1">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-400">
+                Arrival &amp; Departure Zones ({friendZones.length})
+              </h3>
+              <p className="text-[10.5px] text-slate-500">
+                Get alerted when friends reach or leave Home, College, or Office.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowZoneForm((v) => !v);
+                if (!zonePoint && userLocation) {
+                  setZonePoint({ lat: userLocation.lat, lng: userLocation.lng, label: 'My Current Location' });
+                }
+              }}
+              className="px-3 py-1.5 rounded-full bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1 shrink-0 transition-colors"
+            >
+              {showZoneForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              <span>{showZoneForm ? 'Close' : 'Add Zone'}</span>
+            </button>
+          </div>
+
+          {showZoneForm && (
+            <div className="bg-slate-900/95 border border-cyan-500/35 rounded-2xl p-4 space-y-3 shadow-xl">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {['Home', 'College', 'Office'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setZoneName(preset)}
+                    className={`px-3 py-1 rounded-full text-xs font-bold border transition-colors ${
+                      zoneName === preset
+                        ? 'bg-cyan-600 text-white border-cyan-400'
+                        : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={zoneName}
+                  onChange={(e) => setZoneName(e.target.value)}
+                  placeholder="Zone name"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                />
+                <select
+                  value={zoneFriendId}
+                  onChange={(e) => setZoneFriendId(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="all">Any Accepted Friend</option>
+                  {sortedFriends.map((f) => (
+                    <option key={f.friendId} value={f.friendId}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 flex items-center gap-1.5 bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5">
+                    <Search className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={zoneSearchQuery}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setZoneSearchQuery(val);
+                        if (zoneSearchDebounceRef.current) clearTimeout(zoneSearchDebounceRef.current);
+                        if (val.trim().length < 2) {
+                          setZoneSearchResults([]);
+                          return;
+                        }
+                        setIsSearchingZonePlace(true);
+                        zoneSearchDebounceRef.current = setTimeout(async () => {
+                          try {
+                            const res = await geocodeSearch(val, userLocation);
+                            setZoneSearchResults(res.slice(0, 5));
+                          } catch {
+                            setZoneSearchResults([]);
+                          } finally {
+                            setIsSearchingZonePlace(false);
+                          }
+                        }, 280);
+                      }}
+                      placeholder="Search place"
+                      className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none"
+                    />
+                    {isSearchingZonePlace && <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400 shrink-0" />}
+                  </div>
+
+                  {userLocation && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setZonePoint({ lat: userLocation.lat, lng: userLocation.lng, label: 'My Current Location' });
+                        setZoneSearchQuery('My Current Location');
+                        setZoneSearchResults([]);
+                      }}
+                      className="px-2.5 py-2 rounded-full bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                      title="Use current GPS spot"
+                    >
+                      <LocateFixed className="w-3.5 h-3.5" />
+                      <span>Here</span>
+                    </button>
+                  )}
+                </div>
+
+                {zoneSearchResults.length > 0 && (
+                  <div className="bg-slate-950 border border-slate-700 rounded-xl p-1.5 space-y-1 max-h-40 overflow-y-auto">
+                    {zoneSearchResults.map((cand, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          setZonePoint({
+                            lat: parseFloat(cand.lat),
+                            lng: parseFloat(cand.lon),
+                            label: cand.display_name.split(',')[0]
+                          });
+                          setZoneSearchQuery(cand.display_name);
+                          setZoneSearchResults([]);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-xs text-slate-200 truncate block"
+                      >
+                        {cand.display_name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {zonePoint && (
+                  <p className="text-[11px] text-emerald-400 font-semibold truncate">
+                    ✓ Zone Center: {zonePoint.label} ({zonePoint.lat.toFixed(4)}, {zonePoint.lng.toFixed(4)})
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1 flex-wrap">
+                  {[150, 300, 500, 1000, 2000].map((rad) => (
+                    <button
+                      key={rad}
+                      type="button"
+                      onClick={() => setZoneRadiusM(rad)}
+                      className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold border ${
+                        zoneRadiusM === rad
+                          ? 'bg-cyan-600 text-white border-cyan-400'
+                          : 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {formatRadiusLabel(rad)}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'enter', label: 'Arrive' },
+                      { id: 'exit', label: 'Leave' },
+                      { id: 'both', label: 'Both' }
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setZoneTriggerOn(opt.id)}
+                      className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold border ${
+                        zoneTriggerOn === opt.id
+                          ? 'bg-emerald-600 text-white border-emerald-400'
+                          : 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={!zonePoint || !zoneName.trim()}
+                onClick={() => {
+                  if (!zonePoint || !zoneName.trim()) return;
+                  onAddFriendZone({
+                    name: zoneName.trim(),
+                    friendId: zoneFriendId,
+                    lat: zonePoint.lat,
+                    lng: zonePoint.lng,
+                    radiusM: zoneRadiusM,
+                    triggerOn: zoneTriggerOn
+                  });
+                  setShowZoneForm(false);
+                  setZoneSearchQuery('');
+                  setZoneSearchResults([]);
+                }}
+                className="w-full py-2.5 rounded-full bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-extrabold shadow-lg transition-all"
+              >
+                Save Arrival Zone
+              </button>
+            </div>
+          )}
+
+          {friendZones.length > 0 && (
+            <div className="space-y-2">
+              {friendZones.map((zone) => {
+                const targetFriend =
+                  zone.friendId === 'all' ? null : friends.find((f) => f.friendId === zone.friendId);
+                return (
+                  <div
+                    key={zone.id}
+                    className={`p-3 rounded-2xl border flex items-center justify-between gap-2.5 ${
+                      zone.enabled ? 'bg-slate-900/95 border-cyan-500/35' : 'bg-slate-950/60 border-slate-800 opacity-70'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-white truncate">{zone.name}</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/35">
+                          {formatRadiusLabel(zone.radiusM)}
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-slate-400 truncate mt-0.5">
+                        {targetFriend ? targetFriend.name : 'Any Accepted Friend'} •{' '}
+                        {zone.triggerOn === 'both'
+                          ? 'Arrive & Leave'
+                          : zone.triggerOn === 'enter'
+                            ? 'On Arrival'
+                            : 'On Departure'}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onLocateZone && (
+                        <button
+                          type="button"
+                          onClick={() => onLocateZone(zone.lat, zone.lng)}
+                          className="w-8 h-8 rounded-full bg-slate-800 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-slate-700 flex items-center justify-center transition-colors"
+                          title="View Zone on Map"
+                          aria-label={`View ${zone.name} on map`}
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {onToggleFriendZone && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleFriendZone(zone.id)}
+                          className={`w-8 h-8 rounded-full flex items-center justify-center border transition-colors ${
+                            zone.enabled
+                              ? 'bg-emerald-600 text-white border-emerald-400'
+                              : 'bg-slate-800 text-slate-400 border-slate-700'
+                          }`}
+                          title={zone.enabled ? 'Disable Zone' : 'Enable Zone'}
+                        >
+                          {zone.enabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+                        </button>
+                      )}
+                      {onDeleteFriendZone && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteFriendZone(zone.id)}
+                          className="w-8 h-8 rounded-full bg-slate-800 hover:bg-rose-600 text-slate-400 hover:text-white border border-slate-700 flex items-center justify-center transition-colors"
+                          title="Delete Zone"
+                          aria-label={`Delete zone ${zone.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

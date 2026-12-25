@@ -22,7 +22,8 @@ import {
   Phone,
   Video,
   MessageCircle,
-  Navigation
+  Navigation,
+  BellRing
 } from 'lucide-react';
 import {
   Place,
@@ -34,8 +35,11 @@ import {
   PitStopType,
   MemberSelectedRoute,
   LiveFriend,
-  FriendActivityState
+  FriendActivityState,
+  LocationAlarm,
+  FriendZone
 } from '../types';
+import { formatRadiusLabel } from '../utils/alarmStore';
 import { DirectionModal, MapTravelMode } from './DirectionModal';
 import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
@@ -1681,6 +1685,8 @@ interface MapViewProps {
   isKeyboardOpen?: boolean;
   groupMembers?: TripMember[];
   liveFriends?: LiveFriend[];
+  locationAlarms?: LocationAlarm[];
+  friendZones?: FriendZone[];
   places?: Place[];
   stops?: TripStop[];
   meetingPointSuggestion?: MeetingPoint | null;
@@ -1699,6 +1705,7 @@ interface MapViewProps {
   onDirectionsModeChange?: (active: boolean) => void;
   onNavigationModeChange?: (navigating: boolean) => void;
   onActivityStatusChange?: (activity: FriendActivityState) => void;
+  onOpenAlarmModal?: (target?: { name: string; lat: number; lng: number } | null) => void;
   onOpenChat?: () => void;
   onCallMember?: (member: TripMember, callType: 'voice' | 'video') => void;
   onSelectPlaceToNavigate?: (place: { lat: number; lng: number; name: string }) => void;
@@ -1719,6 +1726,8 @@ export const MapView: React.FC<MapViewProps> = ({
   isKeyboardOpen = false,
   groupMembers = [],
   liveFriends = [],
+  locationAlarms = [],
+  friendZones = [],
   places = [],
   stops = [],
   meetingPointSuggestion,
@@ -1732,6 +1741,7 @@ export const MapView: React.FC<MapViewProps> = ({
   onDirectionsModeChange,
   onNavigationModeChange,
   onActivityStatusChange,
+  onOpenAlarmModal,
   onOpenChat,
   onCallMember,
   onSelectPlaceToNavigate,
@@ -3502,6 +3512,13 @@ export const MapView: React.FC<MapViewProps> = ({
   }, [show3DBuildings, buildings]);
 
   const displayedPlaces: RichPlace[] = osmPlaces.length > 0 ? osmPlaces : [];
+  const activeAlarmsList = locationAlarms.filter((a) => a.enabled && !a.triggered);
+  const hasActiveDestAlarm = Boolean(
+    activeDestination &&
+      activeAlarmsList.some(
+        (a) => Math.abs(a.lat - activeDestination.lat) < 0.002 && Math.abs(a.lng - activeDestination.lng) < 0.002
+      )
+  );
 
   return (
     <div
@@ -3534,6 +3551,12 @@ export const MapView: React.FC<MapViewProps> = ({
           selectedRouteIdx={selectedRouteIdx}
           userLocation={userLocation}
           hasActiveTrip={hasActiveTrip && isGroupTripRoute}
+          hasActiveAlarm={hasActiveDestAlarm}
+          onOpenAlarm={
+            onOpenAlarmModal && activeDestination
+              ? () => onOpenAlarmModal({ name: activeDestination.name, lat: activeDestination.lat, lng: activeDestination.lng })
+              : undefined
+          }
           onSendPitStop={onSendPitStop}
           onOpenChat={() => onOpenChat?.()}
           onToggleCompass={() => setCompassFollow((v) => !v)}
@@ -3758,6 +3781,21 @@ export const MapView: React.FC<MapViewProps> = ({
                 </button>
               ))}
             </div>
+          )}
+
+          {/* Active Travel Alarm Quick Pill */}
+          {activeAlarmsList.length > 0 && onOpenAlarmModal && (
+            <button
+              type="button"
+              onClick={() => onOpenAlarmModal(null)}
+              className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/95 hover:bg-amber-400 text-slate-950 text-[11px] font-extrabold shadow-lg border border-amber-300 transition-all active:scale-95"
+            >
+              <BellRing className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-[240px]">
+                Alarm: {activeAlarmsList[0].name.split(',')[0]} (@ {formatRadiusLabel(activeAlarmsList[0].radiusM)})
+                {activeAlarmsList.length > 1 ? ` +${activeAlarmsList.length - 1}` : ''}
+              </span>
+            </button>
           )}
         </div>
       )}
@@ -4661,6 +4699,46 @@ export const MapView: React.FC<MapViewProps> = ({
               />
             ))}
 
+          {/* Armed Travel Alarm Radius Circles */}
+          {locationAlarms
+            .filter((a) => a.enabled && !a.triggered)
+            .map((a) => (
+              <Circle
+                key={`alarm-${a.id}`}
+                center={[a.lat, a.lng]}
+                radius={a.radiusM}
+                interactive={false}
+                pathOptions={{
+                  color: '#f59e0b',
+                  weight: 1.8,
+                  opacity: 0.75,
+                  dashArray: '6, 6',
+                  fillColor: '#fbbf24',
+                  fillOpacity: 0.1
+                }}
+              />
+            ))}
+
+          {/* Active Friend Arrival / Departure Zone Circles */}
+          {friendZones
+            .filter((z) => z.enabled)
+            .map((z) => (
+              <Circle
+                key={`zone-${z.id}`}
+                center={[z.lat, z.lng]}
+                radius={z.radiusM}
+                interactive={false}
+                pathOptions={{
+                  color: '#06b6d4',
+                  weight: 1.8,
+                  opacity: 0.7,
+                  dashArray: '5, 6',
+                  fillColor: '#22d3ee',
+                  fillOpacity: 0.08
+                }}
+              />
+            ))}
+
           {/* Dropped Inspection Pin */}
           {droppedPin && (
             <Marker
@@ -4879,6 +4957,14 @@ export const MapView: React.FC<MapViewProps> = ({
           setStreetViewTarget({ lat: p.lat, lng: p.lng, name: p.name });
         }}
         onAddStop={onAddStop}
+        onSetAlarm={
+          onOpenAlarmModal
+            ? (p) => {
+                setSelectedPlaceDetail(null);
+                onOpenAlarmModal({ name: p.name, lat: p.lat, lng: p.lng });
+              }
+            : undefined
+        }
         onUpdateUserPin={handleUpdateUserPin}
       />
     </div>

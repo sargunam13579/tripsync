@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
+import { BellRing } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { NavigationTabs, TabType } from './components/NavigationTabs';
 import { MapView } from './components/MapView';
@@ -12,6 +13,7 @@ import { GroupChat } from './components/GroupChat';
 import { SOSModule } from './components/SOSModule';
 import { ProfilePage } from './components/ProfilePage';
 import { FriendsPage } from './components/FriendsPage';
+import { LocationAlarmModal } from './components/LocationAlarmModal';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
 import { CallModal, ActiveCallSession } from './components/CallModal';
 import {
@@ -36,7 +38,9 @@ import {
   MemberSelectedRoute,
   LiveFriend,
   FriendRequestItem,
-  FriendActivityState
+  FriendActivityState,
+  LocationAlarm,
+  FriendZone
 } from './types';
 import { api, getSocket } from './services/api';
 import {
@@ -44,8 +48,19 @@ import {
   getAccurateCurrentLocation,
   getLastKnownLocation,
   nudgeLocationWatch,
-  setKeepScreenOn
+  setKeepScreenOn,
+  startTravelAlarmRinging,
+  stopTravelAlarmRinging,
+  playSoftZoneChime
 } from './utils/gps';
+import {
+  getLocationAlarms,
+  saveLocationAlarms,
+  getFriendZones,
+  saveFriendZones,
+  evaluateFriendZones,
+  formatRadiusLabel
+} from './utils/alarmStore';
 import { getDistanceKm } from './utils/geo';
 import { dispatchBackAction, useBackHandler } from './utils/backNavigation';
 import { geocodeSearch } from './utils/geocode';
@@ -152,6 +167,13 @@ export function App() {
     destLng: null,
     tripName: ''
   });
+  const [locationAlarms, setLocationAlarms] = useState<LocationAlarm[]>(() => getLocationAlarms(user.id));
+  const [friendZones, setFriendZones] = useState<FriendZone[]>(() => getFriendZones(user.id));
+  const [alarmModalState, setAlarmModalState] = useState<{
+    open: boolean;
+    target?: { name: string; lat: number; lng: number } | null;
+  }>({ open: false, target: null });
+  const [ringingAlarm, setRingingAlarm] = useState<{ alarm: LocationAlarm; distM: number } | null>(null);
   const [tripHistory, setTripHistory] = useState<TripHistoryItem[]>(() => getLocalTripHistory(user.id));
   const [aiChatHistory, setAiChatHistory] = useState<AIChatMessage[]>([
     {
@@ -306,6 +328,8 @@ export function App() {
   liveSyncRef.current = { user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips, friends, friendActivity };
   const removedFriendIdsRef = useRef<Set<string>>(new Set());
   const lastPresenceEmitAtRef = useRef<number>(0);
+  const zonePresenceRef = useRef<Map<string, 'inside' | 'outside'>>(new Map());
+  const zoneCooldownRef = useRef<Map<string, number>>(new Map());
   const prevMembersSnapRef = useRef<{ tripId: string; members: TripMember[] } | null>(null);
   const lastNotifRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
   const toastTimerRef = useRef<any>(null);
@@ -329,7 +353,8 @@ export function App() {
         arrived: `🎉 ${cleanName} arrived at the destination`,
         pitstop: `${cleanName} sent a pit-stop alert`,
         convoy: `⚠️ ${cleanName} is separated from the group`,
-        friend: `${cleanName} sent a Friend Live request`
+        friend: `${cleanName} sent a Friend Live request`,
+        zone: `${cleanName} updated an Arrival Zone`
       };
       const entry: GroupNotification = {
         id: `notif-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1496,6 +1521,148 @@ export function App() {
     );
   };
 
+  // Offline Satellite GPS Travel Alarm Evaluator (works 100% offline in bus/train/car)
+  useEffect(() => {
+    if (!userLocation) return;
+    const armed = locationAlarms.filter((a) => a.enabled && !a.triggered);
+    if (armed.length === 0) return;
+
+    for (const alarm of armed) {
+      const distM = Math.round(getDistanceKm(userLocation.lat, userLocation.lng, alarm.lat, alarm.lng) * 1000);
+      if (distM <= alarm.radiusM) {
+        setLocationAlarms((prev) => {
+          const next = prev.map((a) => (a.id === alarm.id ? { ...a, triggered: true, enabled: false } : a));
+          saveLocationAlarms(user.id, next);
+          return next;
+        });
+        setRingingAlarm({ alarm, distM });
+        startTravelAlarmRinging(alarm.name);
+        break;
+      }
+    }
+  }, [userLocation?.lat, userLocation?.lng, locationAlarms, user.id]);
+
+  // Friend Arrival & Departure Zone Evaluator (Home / College / Office)
+  useEffect(() => {
+    if (friendZones.length === 0 || friends.length === 0) return;
+    const events = evaluateFriendZones(
+      friendZones,
+      friends,
+      zonePresenceRef.current,
+      zoneCooldownRef.current
+    );
+    for (const ev of events) {
+      const verb = ev.event === 'enter' ? 'arrived at' : 'left';
+      const msg = `${ev.friend.name} ${verb} ${ev.zone.name}`;
+      pushNotification('zone', ev.friend.name, msg);
+      playSoftZoneChime(msg);
+    }
+  }, [friends, friendZones, pushNotification]);
+
+  useEffect(() => {
+    return () => {
+      stopTravelAlarmRinging();
+    };
+  }, []);
+
+  const handleDismissRingingAlarm = useCallback(() => {
+    stopTravelAlarmRinging();
+    setRingingAlarm(null);
+  }, []);
+
+  useBackHandler(Boolean(ringingAlarm), handleDismissRingingAlarm, 115);
+
+  const handleAddAlarm = (data: { name: string; lat: number; lng: number; radiusM: number }) => {
+    const newAlarm: LocationAlarm = {
+      id: `alm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: data.name,
+      lat: data.lat,
+      lng: data.lng,
+      radiusM: data.radiusM,
+      enabled: true,
+      triggered: false,
+      createdAt: new Date().toISOString()
+    };
+    setLocationAlarms((prev) => {
+      const filtered = prev.filter(
+        (a) => !(Math.abs(a.lat - data.lat) < 0.002 && Math.abs(a.lng - data.lng) < 0.002)
+      );
+      const next = [newAlarm, ...filtered];
+      saveLocationAlarms(user.id, next);
+      return next;
+    });
+    setAlarmModalState({ open: false, target: null });
+  };
+
+  const handleToggleAlarm = (id: string) => {
+    setLocationAlarms((prev) => {
+      const next = prev.map((a) =>
+        a.id === id
+          ? a.triggered
+            ? { ...a, enabled: true, triggered: false }
+            : { ...a, enabled: !a.enabled, triggered: false }
+          : a
+      );
+      saveLocationAlarms(user.id, next);
+      return next;
+    });
+  };
+
+  const handleDeleteAlarm = (id: string) => {
+    setLocationAlarms((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      saveLocationAlarms(user.id, next);
+      return next;
+    });
+  };
+
+  const handleAddFriendZone = (zoneData: {
+    name: string;
+    friendId: string | 'all';
+    lat: number;
+    lng: number;
+    radiusM: number;
+    triggerOn: 'enter' | 'exit' | 'both';
+  }) => {
+    const newZone: FriendZone = {
+      id: `zn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: zoneData.name,
+      friendId: zoneData.friendId,
+      lat: zoneData.lat,
+      lng: zoneData.lng,
+      radiusM: zoneData.radiusM,
+      triggerOn: zoneData.triggerOn,
+      enabled: true,
+      createdAt: new Date().toISOString()
+    };
+    setFriendZones((prev) => {
+      const next = [newZone, ...prev];
+      saveFriendZones(user.id, next);
+      return next;
+    });
+  };
+
+  const handleToggleFriendZone = (id: string) => {
+    setFriendZones((prev) => {
+      const next = prev.map((z) => (z.id === id ? { ...z, enabled: !z.enabled } : z));
+      saveFriendZones(user.id, next);
+      return next;
+    });
+  };
+
+  const handleDeleteFriendZone = (id: string) => {
+    setFriendZones((prev) => {
+      const next = prev.filter((z) => z.id !== id);
+      saveFriendZones(user.id, next);
+      return next;
+    });
+  };
+
+  const handleLocateZone = (lat: number, lng: number) => {
+    setMapFocusTarget({ lat, lng, seq: Date.now() });
+    setActiveTab('map');
+  };
+
   const handleAcceptCall = async () => {
     const offerPayload = incomingOfferRef.current;
     const curCall = activeCallRef.current;
@@ -2506,9 +2673,11 @@ export function App() {
                           ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
                           : activeToast.type === 'friend'
                             ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
-                            : activeToast.type === 'online'
-                              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            : activeToast.type === 'zone'
+                              ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50'
+                              : activeToast.type === 'online'
+                                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
               }`}
             >
               {activeToast.type}
@@ -2652,6 +2821,8 @@ export function App() {
             isKeyboardOpen={isKeyboardOpen}
             groupMembers={groupMembers}
             liveFriends={friends}
+            locationAlarms={locationAlarms}
+            friendZones={friendZones}
             places={places}
             stops={stops}
             meetingPointSuggestion={activeMeetingPoint}
@@ -2661,6 +2832,7 @@ export function App() {
             externalDirectionsRequest={mapDirectionsRequest}
             onSendPitStop={handleSendPitStop}
             onShareSelectedRoute={handleShareSelectedRoute}
+            onOpenAlarmModal={(target) => setAlarmModalState({ open: true, target: target ?? null })}
             onSelectPlaceToNavigate={() => {}}
             onUpdateUserLocation={(loc) => setUserLocation(loc)}
             onAddStop={handleAddStop}
@@ -2779,6 +2951,7 @@ export function App() {
             friends={friends}
             incomingRequests={incomingFriendRequests}
             outgoingRequests={outgoingFriendRequests}
+            friendZones={friendZones}
             userLocation={userLocation}
             pendingCodePrefill={pendingFriendCodePrefill}
             onConsumeCodePrefill={() => setPendingFriendCodePrefill(null)}
@@ -2788,6 +2961,10 @@ export function App() {
             onRemoveFriend={handleRemoveFriend}
             onLocateFriend={handleLocateFriend}
             onCallFriend={handleCallFriend}
+            onAddFriendZone={handleAddFriendZone}
+            onToggleFriendZone={handleToggleFriendZone}
+            onDeleteFriendZone={handleDeleteFriendZone}
+            onLocateZone={handleLocateZone}
             onBackToMap={() => setActiveTab(previousTab === 'friends' ? 'map' : previousTab)}
           />
         )}
@@ -2819,6 +2996,49 @@ export function App() {
       )}
 
       {/* Global Modals */}
+      <LocationAlarmModal
+        isOpen={alarmModalState.open}
+        targetPlace={alarmModalState.target}
+        alarms={locationAlarms}
+        userLocation={userLocation}
+        onAddAlarm={handleAddAlarm}
+        onToggleAlarm={handleToggleAlarm}
+        onDeleteAlarm={handleDeleteAlarm}
+        onClose={() => setAlarmModalState({ open: false, target: null })}
+      />
+
+      {/* Full-Screen Ringing Travel Wake-Up Alarm Overlay */}
+      {ringingAlarm && (
+        <div className="fixed inset-0 z-[1300] bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-gradient-to-b from-amber-500/20 via-slate-900 to-slate-950 border-2 border-amber-400 rounded-3xl p-6 text-center shadow-[0_24px_80px_rgba(245,158,11,0.45)] space-y-4">
+            <div className="w-20 h-20 rounded-full bg-amber-500 text-slate-950 mx-auto flex items-center justify-center animate-bounce shadow-xl shadow-amber-500/40">
+              <BellRing className="w-10 h-10" />
+            </div>
+            <div className="space-y-1">
+              <span className="text-[11px] font-black uppercase tracking-widest text-amber-300">
+                Location Alarm Triggered
+              </span>
+              <h3 className="text-xl font-black text-white leading-snug">
+                Approaching {ringingAlarm.alarm.name}
+              </h3>
+              <p className="text-sm font-bold text-cyan-300">
+                {ringingAlarm.distM < 1000
+                  ? `${ringingAlarm.distM} m away`
+                  : `${(ringingAlarm.distM / 1000).toFixed(1)} km away`}{' '}
+                (Set for {formatRadiusLabel(ringingAlarm.alarm.radiusM)})
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissRingingAlarm}
+              className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-base shadow-xl transition-all active:scale-95"
+            >
+              I&apos;m Awake • Dismiss Alarm
+            </button>
+          </div>
+        </div>
+      )}
+
       <CallModal
         call={activeCall}
         localStream={localCallStream}

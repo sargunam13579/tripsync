@@ -17,7 +17,10 @@ import android.hardware.SensorManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.media.AudioAttributes;
 import android.media.MediaScannerConnection;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,6 +28,9 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
@@ -83,6 +89,9 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
     private LocationListener hardwareGpsListener;
     private BroadcastReceiver locationModeReceiver;
     private boolean receiverRegistered = false;
+    private Ringtone activeAlarmRingtone;
+    private Vibrator activeAlarmVibrator;
+    private Runnable alarmLoopRunnable;
     private boolean locationWatchRequested = false;
     private boolean fusedWatchRegistered = false;
     private boolean gpsWatchRegistered = false;
@@ -640,6 +649,7 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
 
     @Override
     protected void handleOnDestroy() {
+        stopAlarmInternal();
         compassRequested = false;
         unregisterCompassSensors();
         locationWatchRequested = false;
@@ -651,6 +661,114 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
             receiverRegistered = false;
         }
         super.handleOnDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    private synchronized void stopAlarmInternal() {
+        if (alarmLoopRunnable != null) {
+            mainHandler.removeCallbacks(alarmLoopRunnable);
+            alarmLoopRunnable = null;
+        }
+        if (activeAlarmRingtone != null) {
+            try {
+                if (activeAlarmRingtone.isPlaying()) {
+                    activeAlarmRingtone.stop();
+                }
+            } catch (Exception ignored) {}
+            activeAlarmRingtone = null;
+        }
+        if (activeAlarmVibrator != null) {
+            try {
+                activeAlarmVibrator.cancel();
+            } catch (Exception ignored) {}
+            activeAlarmVibrator = null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @PluginMethod
+    public void startAlarmSound(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve(new JSObject().put("started", false));
+            return;
+        }
+        stopAlarmInternal();
+
+        boolean audioStarted = false;
+        try {
+            Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            if (alarmUri == null) alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            if (alarmUri == null) alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+
+            if (alarmUri != null) {
+                Ringtone rt = RingtoneManager.getRingtone(ctx, alarmUri);
+                if (rt != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        rt.setAudioAttributes(
+                            new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        );
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        rt.setLooping(true);
+                    }
+                    rt.play();
+                    activeAlarmRingtone = rt;
+                    audioStarted = true;
+
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                        alarmLoopRunnable = new Runnable() {
+                            @Override
+                            public void run() {
+                                if (activeAlarmRingtone != null) {
+                                    try {
+                                        if (!activeAlarmRingtone.isPlaying()) {
+                                            activeAlarmRingtone.play();
+                                        }
+                                    } catch (Exception ignored) {}
+                                    mainHandler.postDelayed(this, 3000L);
+                                }
+                            }
+                        };
+                        mainHandler.postDelayed(alarmLoopRunnable, 3000L);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            Vibrator vib = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) vib = vm.getDefaultVibrator();
+            } else {
+                vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vib != null && vib.hasVibrator()) {
+                long[] pattern = new long[]{0L, 650L, 300L, 650L, 400L};
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vib.vibrate(VibrationEffect.createWaveform(pattern, 0));
+                } else {
+                    vib.vibrate(pattern, 0);
+                }
+                activeAlarmVibrator = vib;
+            }
+        } catch (Exception ignored) {}
+
+        JSObject ret = new JSObject();
+        ret.put("started", audioStarted || activeAlarmVibrator != null);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopAlarmSound(PluginCall call) {
+        stopAlarmInternal();
+        JSObject ret = new JSObject();
+        ret.put("stopped", true);
+        call.resolve(ret);
     }
 
     @PluginMethod
