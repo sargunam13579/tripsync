@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
-import { BellRing } from 'lucide-react';
+import { BellRing, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { NavigationTabs, TabType } from './components/NavigationTabs';
 import { MapView } from './components/MapView';
@@ -16,6 +16,7 @@ import { FriendsPage } from './components/FriendsPage';
 import { LocationAlarmModal } from './components/LocationAlarmModal';
 import { LiveShareModal, ActiveLiveShareSession } from './components/LiveShareModal';
 import { GarageModal } from './components/GarageModal';
+import { SafeRideModal } from './components/SafeRideModal';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
 import { CallModal, ActiveCallSession } from './components/CallModal';
 import {
@@ -42,7 +43,9 @@ import {
   FriendRequestItem,
   FriendActivityState,
   LocationAlarm,
-  FriendZone
+  FriendZone,
+  SafeCheckInSession,
+  SafeCheckInAlertEvent
 } from './types';
 import { api, getSocket, getServerBaseUrl } from './services/api';
 import {
@@ -199,6 +202,20 @@ export function App() {
   const [garageAlertCount, setGarageAlertCount] = useState<number>(() =>
     countUrgentReminders(getGarageVehicles(user.id))
   );
+  const [safeCheckIn, setSafeCheckIn] = useState<SafeCheckInSession | null>(() => {
+    try {
+      const raw = localStorage.getItem(`tripsync_safe_checkin_${user.id}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SafeCheckInSession;
+      if (parsed?.id && parsed?.checkInAt) return parsed;
+    } catch {}
+    return null;
+  });
+  const [isSafeRideModalOpen, setIsSafeRideModalOpen] = useState(false);
+  const [isSubmittingSafeRide, setIsSubmittingSafeRide] = useState(false);
+  const [safePromptGraceLeftSec, setSafePromptGraceLeftSec] = useState<number | null>(null);
+  const [sentSafeAlertInfo, setSentSafeAlertInfo] = useState<{ smsUrl: string; message: string } | null>(null);
+  const [incomingFriendSafetyAlert, setIncomingFriendSafetyAlert] = useState<SafeCheckInAlertEvent | null>(null);
   const [personalExpState, setPersonalExpState] = useState<{ expenses: Expense[]; settlements: any[] }>(() =>
     getPersonalExpenses(user.id)
   );
@@ -390,7 +407,8 @@ export function App() {
         pitstop: `${cleanName} sent a pit-stop alert`,
         convoy: `⚠️ ${cleanName} is separated from the group`,
         friend: `${cleanName} sent a Friend Live request`,
-        zone: `${cleanName} updated an Arrival Zone`
+        zone: `${cleanName} updated an Arrival Zone`,
+        safety: `🚨 ${cleanName} needs a Safe-Ride check-in!`
       };
       const entry: GroupNotification = {
         id: `notif-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1440,6 +1458,20 @@ export function App() {
       pushNotification('missed_call', caller, `Missed ${kind} call from ${caller}`);
     };
 
+    const onSafeCheckInAlert = (payload: SafeCheckInAlertEvent) => {
+      if (!payload?.userId || payload.userId === user.id) return;
+      playSoftZoneChime();
+      try {
+        if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 400]);
+      } catch {}
+      pushNotification(
+        'safety',
+        payload.userName || 'Friend',
+        `🚨 ${payload.userName || 'Friend'} missed their Safe-Ride check-in!`
+      );
+      setIncomingFriendSafetyAlert(payload);
+    };
+
     socket.on('connect', registerUser);
     socket.on('friend-request-received', onFriendReqReceived);
     socket.on('friend-request-accepted', onFriendReqAccepted);
@@ -1453,6 +1485,7 @@ export function App() {
     socket.on('call-reject', onCallReject);
     socket.on('call-end', onCallEnd);
     socket.on('missed-call', onMissedCall);
+    socket.on('safe-checkin-alert', onSafeCheckInAlert);
 
     return () => {
       socket.off('connect', registerUser);
@@ -1468,6 +1501,7 @@ export function App() {
       socket.off('call-reject', onCallReject);
       socket.off('call-end', onCallEnd);
       socket.off('missed-call', onMissedCall);
+      socket.off('safe-checkin-alert', onSafeCheckInAlert);
     };
   }, [user.id, user.name, user.avatar, user.friend_code, cleanupCall, pushNotification, loadFriends]);
 
@@ -2212,13 +2246,176 @@ export function App() {
     } catch {}
   }, [activeLiveShare?.token, user.id]);
 
-  // Auto-expire live browser link when Solo Navigation finishes
+  const handleStartSafeRideTimer = useCallback(
+    async (durationMinutes: number, mode: 'timer' | 'arrival') => {
+      setIsSubmittingSafeRide(true);
+      const graceSeconds = 60;
+      const destName = friendActivity.destinationName || activeTrip?.destination || '';
+      try {
+        const res = await api.post('/sos/checkin/start', {
+          userId: user.id,
+          userName: user.name,
+          tripId: activeTrip?.id || '',
+          mode,
+          durationMinutes,
+          graceSeconds,
+          destinationName: destName,
+          lat: userLocation?.lat ?? null,
+          lng: userLocation?.lng ?? null,
+          batteryLevel
+        });
+        const checkInAt = res.data?.checkin?.checkInAt
+          ? new Date(res.data.checkin.checkInAt).getTime()
+          : Date.now() + durationMinutes * 60000;
+        setSafeCheckIn({
+          id: res.data?.checkin?.id || `chk-${Date.now()}`,
+          durationMinutes,
+          mode,
+          checkInAt,
+          graceSeconds,
+          destinationName: destName || undefined,
+          startedAt: Date.now()
+        });
+      } catch {
+        setSafeCheckIn({
+          id: `chk-${Date.now()}`,
+          durationMinutes,
+          mode,
+          checkInAt: Date.now() + durationMinutes * 60000,
+          graceSeconds,
+          destinationName: destName || undefined,
+          startedAt: Date.now()
+        });
+      } finally {
+        setSafePromptGraceLeftSec(null);
+        setSentSafeAlertInfo(null);
+        setIsSubmittingSafeRide(false);
+      }
+    },
+    [user.id, user.name, activeTrip?.id, activeTrip?.destination, friendActivity.destinationName, userLocation, batteryLevel]
+  );
+
+  const handleSafeCheckInConfirm = useCallback(
+    async (extendMinutes?: number) => {
+      stopTravelAlarmRinging();
+      setSafePromptGraceLeftSec(null);
+      const current = safeCheckIn;
+      if (!current) return;
+      setIsSubmittingSafeRide(true);
+      try {
+        const res = await api.post('/sos/checkin/safe', {
+          userId: user.id,
+          checkinId: current.id,
+          extendMinutes,
+          graceSeconds: current.graceSeconds,
+          lat: userLocation?.lat ?? null,
+          lng: userLocation?.lng ?? null
+        });
+        if (extendMinutes && extendMinutes > 0) {
+          const nextCheckInAt = res.data?.checkInAt
+            ? new Date(res.data.checkInAt).getTime()
+            : Date.now() + extendMinutes * 60000;
+          setSafeCheckIn({
+            ...current,
+            durationMinutes: extendMinutes,
+            checkInAt: nextCheckInAt
+          });
+        } else {
+          setSafeCheckIn(null);
+        }
+      } catch {
+        if (extendMinutes && extendMinutes > 0) {
+          setSafeCheckIn({
+            ...current,
+            durationMinutes: extendMinutes,
+            checkInAt: Date.now() + extendMinutes * 60000
+          });
+        } else {
+          setSafeCheckIn(null);
+        }
+      } finally {
+        setIsSubmittingSafeRide(false);
+      }
+    },
+    [safeCheckIn, user.id, userLocation]
+  );
+
+  const handleEscalateSafeCheckIn = useCallback(async () => {
+    stopTravelAlarmRinging();
+    setSafePromptGraceLeftSec(null);
+    const current = safeCheckIn;
+    setSafeCheckIn(null);
+    const lat = userLocation?.lat ?? 13.0827;
+    const lng = userLocation?.lng ?? 80.2707;
+    try {
+      await api.post('/sos/checkin/escalate', {
+        userId: user.id,
+        checkinId: current?.id,
+        lat,
+        lng
+      });
+    } catch {}
+    try {
+      await handleTriggerSOS();
+    } catch {}
+
+    const mapLink = `https://maps.google.com/?q=${lat.toFixed(5)},${lng.toFixed(5)}`;
+    const msg = `EMERGENCY (TripSync Safe-Ride): ${user.name} missed their safety check-in. Last live location: ${mapLink} (Battery ${batteryLevel}%)`;
+    const nums = emergencyContacts
+      .map((c) => (c.phone || '').replace(/[^\d+]/g, ''))
+      .filter(Boolean)
+      .join(',');
+    const smsUrl = `sms:${nums}?body=${encodeURIComponent(msg)}`;
+    setSentSafeAlertInfo({ smsUrl, message: msg });
+  }, [safeCheckIn, userLocation, user.id, user.name, batteryLevel, emergencyContacts]);
+
+  // Persist active Safe-Ride Check-In & monitor check-in deadline + 60s grace countdown
   useEffect(() => {
-    if (wasNavigatingRef.current && !isMapNavigating && activeLiveShare?.autoExpireOnTripEnd && !activeTrip) {
-      handleStopLiveShare();
+    const key = `tripsync_safe_checkin_${user.id}`;
+    try {
+      if (safeCheckIn) localStorage.setItem(key, JSON.stringify(safeCheckIn));
+      else localStorage.removeItem(key);
+    } catch {}
+  }, [safeCheckIn, user.id]);
+
+  useEffect(() => {
+    if (!safeCheckIn || safePromptGraceLeftSec !== null) return;
+    const check = () => {
+      if (Date.now() >= safeCheckIn.checkInAt) {
+        setSafePromptGraceLeftSec(safeCheckIn.graceSeconds || 60);
+        startTravelAlarmRinging('Safe Ride Check In');
+      }
+    };
+    check();
+    const timer = setInterval(check, 1000);
+    return () => clearInterval(timer);
+  }, [safeCheckIn, safePromptGraceLeftSec]);
+
+  useEffect(() => {
+    if (safePromptGraceLeftSec === null) return;
+    if (safePromptGraceLeftSec <= 0) {
+      handleEscalateSafeCheckIn();
+      return;
+    }
+    const timer = setTimeout(() => {
+      setSafePromptGraceLeftSec((s) => (s != null ? s - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [safePromptGraceLeftSec, handleEscalateSafeCheckIn]);
+
+  // Auto-expire live browser link & trigger arrival check-in prompt when Solo Navigation ends
+  useEffect(() => {
+    if (wasNavigatingRef.current && !isMapNavigating) {
+      if (activeLiveShare?.autoExpireOnTripEnd && !activeTrip) {
+        handleStopLiveShare();
+      }
+      if (safeCheckIn?.mode === 'arrival' && safePromptGraceLeftSec === null) {
+        setSafePromptGraceLeftSec(safeCheckIn.graceSeconds || 60);
+        startTravelAlarmRinging('Safe Ride Arrival Check In');
+      }
     }
     wasNavigatingRef.current = isMapNavigating;
-  }, [isMapNavigating, activeLiveShare?.autoExpireOnTripEnd, activeTrip, handleStopLiveShare]);
+  }, [isMapNavigating, activeLiveShare?.autoExpireOnTripEnd, activeTrip, handleStopLiveShare, safeCheckIn, safePromptGraceLeftSec]);
 
   const handleFinishTrip = async (tripId: string) => {
     const targetTrip = activeTrip?.id === tripId ? activeTrip : userTrips.find((t) => t.id === tripId);
@@ -2970,6 +3167,36 @@ export function App() {
         </div>
       )}
 
+      {/* Emergency Missed Check-In Alert from Accepted Friend */}
+      {incomingFriendSafetyAlert && (
+        <div className="shrink-0 bg-rose-700 text-white px-3 py-2.5 text-xs font-bold flex items-center justify-between gap-2 shadow-xl animate-pulse">
+          <span className="truncate">
+            🚨 SAFETY ALERT: {incomingFriendSafetyAlert.userName} missed Safe-Ride check-in!
+            {incomingFriendSafetyAlert.destinationName ? ` (${incomingFriendSafetyAlert.destinationName})` : ''}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {incomingFriendSafetyAlert.lat != null && incomingFriendSafetyAlert.lng != null && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleLocateOnMap(incomingFriendSafetyAlert.lat!, incomingFriendSafetyAlert.lng!);
+                }}
+                className="px-2.5 py-1 bg-white text-rose-800 rounded-lg font-extrabold"
+              >
+                Locate
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setIncomingFriendSafetyAlert(null)}
+              className="px-2 py-1 bg-rose-900 rounded-lg"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Live Group Convoy Separation Alert Banner */}
       {activeTrip && convoyAlert && (
         <div className="shrink-0 bg-amber-600 text-white px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 shadow-lg">
@@ -3067,6 +3294,8 @@ export function App() {
             onActivityStatusChange={setFriendActivity}
             hasActiveLiveShare={Boolean(activeLiveShare)}
             onOpenLiveShare={() => setIsLiveShareModalOpen(true)}
+            safeCheckIn={safeCheckIn}
+            onOpenSafeRide={() => setIsSafeRideModalOpen(true)}
             onNavMetricsChange={handleNavMetricsChange}
             onOpenChat={() => setActiveTab('chat')}
             onCallMember={handleStartCall}
@@ -3203,6 +3432,8 @@ export function App() {
             userLocation={userLocation}
             emergencyContacts={emergencyContacts}
             places={places}
+            safeCheckIn={safeCheckIn}
+            onOpenSafeRide={() => setIsSafeRideModalOpen(true)}
             onTriggerSOS={handleTriggerSOS}
             onAddContact={handleAddContact}
             onNavigateToHospital={(lat, lng) => {
@@ -3295,6 +3526,98 @@ export function App() {
         onVehiclesChanged={(vs) => setGarageAlertCount(countUrgentReminders(vs))}
         onClose={() => setShowGarageModal(false)}
       />
+
+      <SafeRideModal
+        isOpen={isSafeRideModalOpen}
+        activeSession={safeCheckIn}
+        friendsCount={friends.length}
+        contactsCount={emergencyContacts.length}
+        emergencyContacts={emergencyContacts}
+        navEtaMins={navMetricsRef.current?.etaMins ?? null}
+        destinationName={friendActivity.destinationName || activeTrip?.destination || undefined}
+        isSubmitting={isSubmittingSafeRide}
+        onStartTimer={handleStartSafeRideTimer}
+        onCheckInSafe={handleSafeCheckInConfirm}
+        onTriggerEmergencyNow={handleEscalateSafeCheckIn}
+        onClose={() => setIsSafeRideModalOpen(false)}
+      />
+
+      {/* Full-Screen "Are You Safe?" Check-In Prompt */}
+      {safePromptGraceLeftSec !== null && (
+        <div className="fixed inset-0 z-[1350] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-gradient-to-b from-emerald-600/25 via-slate-900 to-rose-950/40 border-2 border-emerald-400 rounded-3xl p-6 text-center shadow-2xl space-y-4">
+            <div className="w-20 h-20 rounded-full bg-emerald-500 text-slate-950 mx-auto flex items-center justify-center animate-bounce shadow-xl shadow-emerald-500/40">
+              <ShieldCheck className="w-10 h-10" />
+            </div>
+            <div className="space-y-1">
+              <span className="text-[11px] font-black uppercase tracking-widest text-emerald-300">
+                Safe-Ride Check-In Time
+              </span>
+              <h3 className="text-2xl font-black text-white">Are You Safe?</h3>
+              <p className="text-sm font-bold text-amber-300">
+                Auto-alert fires in <span className="text-rose-400 font-mono text-lg">{safePromptGraceLeftSec}s</span>
+              </p>
+              <p className="text-xs text-slate-300">
+                Press &ldquo;I&apos;m Safe&rdquo; now or emergency alerts with live GPS will be sent to your friends &amp; SOS contacts.
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => handleSafeCheckInConfirm()}
+                className="w-full py-3.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-base shadow-xl active:scale-95 transition-all"
+              >
+                Yes, I&apos;m Safe • Arrived
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSafeCheckInConfirm(safeCheckIn?.durationMinutes || 15)}
+                className="w-full py-3 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs shadow-lg active:scale-95 transition-all"
+              >
+                I&apos;m Safe • Extend +{safeCheckIn?.durationMinutes || 15} Min
+              </button>
+              <button
+                type="button"
+                onClick={handleEscalateSafeCheckIn}
+                className="w-full py-2.5 rounded-full bg-rose-600/30 hover:bg-rose-600/50 border border-rose-400/50 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5"
+              >
+                <ShieldAlert className="w-4 h-4" />
+                <span>Send Help Alert Immediately</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Auto-Alert Dispatched + Quick SMS Confirmation Modal */}
+      {sentSafeAlertInfo && (
+        <div className="fixed inset-0 z-[1360] bg-black/90 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-slate-900 border-2 border-rose-500 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-16 h-16 rounded-full bg-rose-600 text-white mx-auto flex items-center justify-center animate-pulse">
+              <ShieldAlert className="w-8 h-8" />
+            </div>
+            <h3 className="text-lg font-black text-white">Emergency Alert Sent</h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Your live GPS location &amp; SOS alert were dispatched to your TripSync Friends and group trip.
+            </p>
+            {emergencyContacts.length > 0 && (
+              <a
+                href={sentSafeAlertInfo.smsUrl}
+                className="w-full py-3 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg"
+              >
+                Send SMS to Emergency Contacts ({emergencyContacts.length})
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setSentSafeAlertInfo(null)}
+              className="w-full py-2.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Full-Screen Ringing Travel Wake-Up Alarm Overlay */}
       {ringingAlarm && (

@@ -343,11 +343,31 @@ function initSchema() {
       expires_at DATETIME NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS safe_checkins (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL,
+      trip_id TEXT DEFAULT '',
+      mode TEXT DEFAULT 'timer',
+      duration_mins INTEGER DEFAULT 15,
+      destination_name TEXT DEFAULT '',
+      lat REAL,
+      lng REAL,
+      speed REAL DEFAULT 0,
+      battery_level REAL DEFAULT 100,
+      status TEXT NOT NULL DEFAULT 'active',
+      due_at DATETIME NOT NULL,
+      alerted_at DATETIME,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_trip_code ON trips(trip_code);
     CREATE INDEX IF NOT EXISTS idx_friend_links_req ON friend_links(requester_id, status);
     CREATE INDEX IF NOT EXISTS idx_friend_links_rec ON friend_links(recipient_id, status);
     CREATE INDEX IF NOT EXISTS idx_live_share_user ON live_share_links(user_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_road_alerts_active ON road_alerts(expires_at, lat, lng);
+    CREATE INDEX IF NOT EXISTS idx_safe_checkins_active ON safe_checkins(status, due_at);
     CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
     CREATE INDEX IF NOT EXISTS idx_stops_trip ON trip_stops(trip_id);
     CREATE INDEX IF NOT EXISTS idx_trip_history_user ON trip_history(user_id, finished_at);

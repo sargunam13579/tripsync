@@ -1,6 +1,7 @@
 const db = require('../database/db');
 const { getFriendIdsWhoCanSeeUser } = require('../services/friendsService');
 const { updateActiveShareForUser } = require('../services/liveShareService');
+const { updateSafeCheckInLocationForUser } = require('../routes/sos');
 
 function setupSockets(io) {
   // Temporary 25s queue for calls to briefly disconnected/reconnecting members + missed call alerts
@@ -321,6 +322,8 @@ function setupSockets(io) {
 
         // Also update any active temporary browser tracking links for this user
         updateActiveShareForUser(io, data);
+        // Sync last known location into active Safe-Ride Check-In safety timer
+        updateSafeCheckInLocationForUser(data);
       } catch (err) {
         console.error('Presence update error:', err);
       }

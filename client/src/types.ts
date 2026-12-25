@@ -206,7 +206,7 @@ export interface PitStopAlert {
 
 export interface GroupNotification {
   id: string;
-  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call' | 'arrived' | 'pitstop' | 'convoy' | 'friend' | 'zone';
+  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call' | 'arrived' | 'pitstop' | 'convoy' | 'friend' | 'zone' | 'safety';
   userName: string;
   message: string;
   timestamp: string;
@@ -366,4 +366,26 @@ export interface FuelLogEntry {
   fullTank: boolean;
   date: string;
   note?: string;
+}
+
+export interface SafeCheckInSession {
+  id: string;
+  durationMinutes: number;
+  mode: 'timer' | 'arrival';
+  checkInAt: number; // Epoch ms when "I'm Safe" check-in prompt rings
+  graceSeconds: number;
+  destinationName?: string;
+  startedAt: number;
+}
+
+export interface SafeCheckInAlertEvent {
+  sosId?: string;
+  checkinId?: string;
+  userId: string;
+  userName: string;
+  destinationName?: string;
+  lat: number | null;
+  lng: number | null;
+  batteryLevel?: number;
+  missedAt: string;
 }

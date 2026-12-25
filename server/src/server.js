@@ -77,6 +77,9 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
 // Setup Real-time Sockets
 app.set('io', io);
 setupSockets(io);
+if (typeof sosRoutes.startSafeCheckInMonitor === 'function') {
+  sosRoutes.startSafeCheckInMonitor(io);
+}
 
 // Serve built frontend in production when client/dist exists
 const clientDistPath = path.join(__dirname, '../../client/dist');

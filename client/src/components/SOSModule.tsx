@@ -1,12 +1,15 @@
-import React, { useState, useMemo } from 'react';
-import { ShieldAlert, PhoneCall, Cross, Navigation, Plus } from 'lucide-react';
-import { EmergencyContact, Place } from '../types';
+import React, { useEffect, useState, useMemo } from 'react';
+import { ShieldAlert, ShieldCheck, PhoneCall, Cross, Navigation, Plus } from 'lucide-react';
+import { EmergencyContact, Place, SafeCheckInSession } from '../types';
 import { getDistanceKm } from '../utils/geo';
+import { formatCountdownMmSs } from './SafeRideModal';
 
 interface SOSModuleProps {
   userLocation: { lat: number; lng: number } | null;
   emergencyContacts: EmergencyContact[];
   places?: Place[];
+  safeCheckIn?: SafeCheckInSession | null;
+  onOpenSafeRide?: () => void;
   onTriggerSOS: () => Promise<any>;
   onAddContact: (contact: any) => Promise<void> | void;
   onNavigateToHospital: (lat: number, lng: number, name: string) => void;
@@ -16,6 +19,8 @@ export const SOSModule: React.FC<SOSModuleProps> = ({
   userLocation,
   emergencyContacts,
   places = [],
+  safeCheckIn = null,
+  onOpenSafeRide,
   onTriggerSOS,
   onAddContact,
   onNavigateToHospital
@@ -26,6 +31,14 @@ export const SOSModule: React.FC<SOSModuleProps> = ({
   const [serverFacilities, setServerFacilities] = useState<any[] | null>(null);
   const [showAddContact, setShowAddContact] = useState(false);
   const [contactForm, setContactForm] = useState({ name: '', phone: '', relationship: 'Family' });
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!safeCheckIn) return;
+    setNowMs(Date.now());
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [safeCheckIn]);
 
   const startHold = () => {
     setHolding(true);
@@ -137,6 +150,45 @@ export const SOSModule: React.FC<SOSModuleProps> = ({
           <span className="text-[10px] text-slate-400 block mt-2 font-medium">Press & hold 2s to activate</span>
         </div>
       </div>
+
+      {/* Night Solo Safety: Safe-Ride Check-In Timer Card */}
+      {onOpenSafeRide && (
+        <div className="bg-slate-900/90 border border-emerald-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 ${
+                safeCheckIn
+                  ? 'bg-emerald-500 text-slate-950 animate-pulse'
+                  : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+              }`}
+            >
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                <span>Safe-Ride Night Check-In Timer</span>
+                {safeCheckIn && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-mono">
+                    {formatCountdownMmSs(Math.max(0, safeCheckIn.checkInAt - nowMs))}
+                  </span>
+                )}
+              </h3>
+              <p className="text-[11px] text-slate-400 truncate">
+                {safeCheckIn
+                  ? 'Guard active — auto-alerts friends & SOS contacts if check-in is missed'
+                  : 'Set 15m / 30m / Arrival check-in timer when travelling solo at night'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSafeRide}
+            className="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold shadow shrink-0 active:scale-95"
+          >
+            {safeCheckIn ? "I'm Safe / Manage" : 'Start Check-In'}
+          </button>
+        </div>
+      )}
 
       {/* Emergency Status Banner */}
       {sosTriggered && (

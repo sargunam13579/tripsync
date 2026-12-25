@@ -27,7 +27,8 @@ import {
   Radio,
   Car,
   Footprints,
-  AlertTriangle
+  AlertTriangle,
+  ShieldCheck
 } from 'lucide-react';
 import {
   Place,
@@ -45,8 +46,10 @@ import {
   ParkedVehicleSpot,
   BreadcrumbTrailState,
   RoadAlert,
-  RoadAlertType
+  RoadAlertType,
+  SafeCheckInSession
 } from '../types';
+import { formatCountdownMmSs } from './SafeRideModal';
 import { RouteWeatherCheckpoint } from '../utils/weather';
 import { ROAD_ALERT_META, RoadAlertModal } from './RoadAlertModal';
 import { formatRadiusLabel } from '../utils/alarmStore';
@@ -1786,6 +1789,8 @@ interface MapViewProps {
   onActivityStatusChange?: (activity: FriendActivityState) => void;
   hasActiveLiveShare?: boolean;
   onOpenLiveShare?: () => void;
+  safeCheckIn?: SafeCheckInSession | null;
+  onOpenSafeRide?: () => void;
   onNavMetricsChange?: (metrics: {
     headingDeg: number | null;
     etaMins: number | null;
@@ -1830,6 +1835,8 @@ export const MapView: React.FC<MapViewProps> = ({
   onActivityStatusChange,
   hasActiveLiveShare = false,
   onOpenLiveShare,
+  safeCheckIn = null,
+  onOpenSafeRide,
   onNavMetricsChange,
   onOpenAlarmModal,
   onOpenChat,
@@ -1874,6 +1881,14 @@ export const MapView: React.FC<MapViewProps> = ({
   const [isSubmittingRoadAlert, setIsSubmittingRoadAlert] = useState(false);
   const [routeWeatherPoints, setRouteWeatherPoints] = useState<RouteWeatherCheckpoint[]>([]);
   const announcedRoadAlertIdsRef = useRef<Set<string>>(new Set());
+  const [safeNowMs, setSafeNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!safeCheckIn) return;
+    setSafeNowMs(Date.now());
+    const t = setInterval(() => setSafeNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [safeCheckIn]);
 
   // Fetch & realtime sync Waze-style crowdsourced road alerts
   useEffect(() => {
@@ -3901,6 +3916,7 @@ export const MapView: React.FC<MapViewProps> = ({
           hasActiveTrip={hasActiveTrip && isGroupTripRoute}
           hasActiveAlarm={hasActiveDestAlarm}
           hasActiveLiveShare={hasActiveLiveShare}
+          hasActiveSafeCheckIn={Boolean(safeCheckIn)}
           onOpenAlarm={
             onOpenAlarmModal && activeDestination
               ? () => onOpenAlarmModal({ name: activeDestination.name, lat: activeDestination.lat, lng: activeDestination.lng })
@@ -3908,6 +3924,7 @@ export const MapView: React.FC<MapViewProps> = ({
           }
           onOpenLiveShare={onOpenLiveShare}
           onOpenRoadAlert={() => setRoadAlertModalState({ open: true, alert: null })}
+          onOpenSafeRide={onOpenSafeRide}
           onSendPitStop={onSendPitStop}
           onOpenChat={() => onOpenChat?.()}
           onToggleCompass={() => setCompassFollow((v) => !v)}
@@ -4158,6 +4175,18 @@ export const MapView: React.FC<MapViewProps> = ({
             >
               <Radio className="w-3.5 h-3.5 shrink-0 animate-pulse" />
               <span>Live Link Active · Share / Stop</span>
+            </button>
+          )}
+
+          {/* Active Safe-Ride Check-In Guard Pill */}
+          {safeCheckIn && onOpenSafeRide && (
+            <button
+              type="button"
+              onClick={onOpenSafeRide}
+              className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-teal-500/95 hover:bg-teal-400 text-slate-950 text-[11px] font-extrabold shadow-lg border border-teal-200 transition-all active:scale-95"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+              <span>Safe-Ride: {formatCountdownMmSs(Math.max(0, safeCheckIn.checkInAt - safeNowMs))} · I&apos;m Safe</span>
             </button>
           )}
 

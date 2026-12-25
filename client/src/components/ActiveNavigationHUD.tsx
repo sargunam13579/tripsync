@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  ShieldCheck,
   Volume2,
   VolumeX,
   Wrench,
@@ -92,6 +93,8 @@ interface ActiveNavigationHUDProps {
   onOpenAlarm?: () => void;
   onOpenLiveShare?: () => void;
   onOpenRoadAlert?: () => void;
+  hasActiveSafeCheckIn?: boolean;
+  onOpenSafeRide?: () => void;
   onSendPitStop?: (type: PitStopType) => void;
   onOpenChat: () => void;
   onToggleCompass: () => void;
@@ -152,6 +155,8 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
   onOpenAlarm,
   onOpenLiveShare,
   onOpenRoadAlert,
+  hasActiveSafeCheckIn = false,
+  onOpenSafeRide,
   onSendPitStop,
   onOpenChat,
   onToggleCompass,
@@ -660,6 +665,21 @@ export const ActiveNavigationHUD: React.FC<ActiveNavigationHUDProps> = ({
             aria-label="Report Road Hazard"
           >
             <AlertTriangle className="w-5 h-5" />
+          </button>
+        )}
+        {onOpenSafeRide && (
+          <button
+            type="button"
+            onClick={onOpenSafeRide}
+            className={`w-11 h-11 rounded-full shadow-2xl border flex items-center justify-center active:scale-95 transition-all ${
+              hasActiveSafeCheckIn
+                ? 'bg-emerald-500 text-slate-950 border-emerald-300 ring-2 ring-emerald-300/70 animate-pulse'
+                : 'bg-white hover:bg-emerald-50 text-emerald-600 border-slate-200'
+            }`}
+            title={hasActiveSafeCheckIn ? "Safe-Ride Timer Active (Tap to Check In)" : "Start Safe-Ride Night Check-In Timer"}
+            aria-label="Safe-Ride Check-In Timer"
+          >
+            <ShieldCheck className="w-5 h-5" />
           </button>
         )}
       </div>

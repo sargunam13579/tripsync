@@ -110,7 +110,26 @@ function getFriendIdsWhoCanSeeUser(senderId) {
   return ids;
 }
 
+function getAllAcceptedFriendIds(userId) {
+  const rows = db
+    .prepare(
+      `
+      SELECT requester_id, recipient_id
+      FROM friend_links
+      WHERE status = 'accepted' AND (requester_id = ? OR recipient_id = ?)
+      `
+    )
+    .all(userId, userId);
+
+  const ids = [];
+  for (const r of rows) {
+    ids.push(r.requester_id === userId ? r.recipient_id : r.requester_id);
+  }
+  return ids;
+}
+
 module.exports = {
   getFriendsPayloadForUser,
-  getFriendIdsWhoCanSeeUser
+  getFriendIdsWhoCanSeeUser,
+  getAllAcceptedFriendIds
 };
