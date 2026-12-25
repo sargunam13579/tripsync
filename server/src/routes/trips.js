@@ -457,11 +457,19 @@ router.get('/:tripId', (req, res) => {
     const polls = db.prepare('SELECT * FROM polls WHERE trip_id = ? ORDER BY created_at DESC').all(tripId);
     const pollCountsStmt = db.prepare('SELECT option_index, COUNT(*) as count FROM poll_responses WHERE poll_id = ? GROUP BY option_index');
     const expenses = db.prepare('SELECT * FROM expenses WHERE trip_id = ? ORDER BY created_at DESC').all(tripId);
+    const itinerary = db
+      .prepare('SELECT * FROM trip_itinerary_items WHERE trip_id = ? ORDER BY day_number ASC, time_slot ASC, created_at ASC')
+      .all(tripId);
+    const packing = db
+      .prepare('SELECT * FROM trip_packing_items WHERE trip_id = ? ORDER BY is_checked ASC, created_at DESC')
+      .all(tripId);
 
     res.json({
       trip,
       members,
       stops,
+      itinerary,
+      packing,
       messages: messages.map(m => ({
         ...m,
         attachment_data: m.attachment_data ? JSON.parse(m.attachment_data) : null,
@@ -702,6 +710,139 @@ router.post('/:tripId/optimize-stops', (req, res) => {
     });
 
     res.json({ success: true, stops: optimized });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Helper to fetch & broadcast multi-day planner + shared packing checklist
+function getPlannerPayload(tripId) {
+  const itinerary = db
+    .prepare('SELECT * FROM trip_itinerary_items WHERE trip_id = ? ORDER BY day_number ASC, time_slot ASC, created_at ASC')
+    .all(tripId);
+  const packing = db
+    .prepare('SELECT * FROM trip_packing_items WHERE trip_id = ? ORDER BY is_checked ASC, created_at DESC')
+    .all(tripId);
+  return { itinerary, packing };
+}
+
+function broadcastPlanner(req, tripId) {
+  const payload = getPlannerPayload(tripId);
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`trip-${tripId}`).emit('planner-updated', { tripId, ...payload });
+  }
+  return payload;
+}
+
+// Get Itinerary & Shared Packing Checklist
+router.get('/:tripId/planner', (req, res) => {
+  try {
+    const payload = getPlannerPayload(req.params.tripId);
+    res.json(payload);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Add Multi-Day Itinerary Item
+router.post('/:tripId/itinerary', (req, res) => {
+  try {
+    const { tripId } = req.params;
+    const { dayNumber = 1, timeSlot = '', title, notes = '', locationName = '', lat = null, lng = null, createdBy = '' } = req.body || {};
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ error: 'Title is required.' });
+    }
+    const id = 'itin-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    db.prepare(
+      `
+      INSERT INTO trip_itinerary_items (id, trip_id, day_number, time_slot, title, notes, location_name, lat, lng, is_done, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      `
+    ).run(
+      id,
+      tripId,
+      Math.max(1, parseInt(dayNumber, 10) || 1),
+      String(timeSlot || '').trim(),
+      String(title).trim(),
+      String(notes || '').trim(),
+      String(locationName || '').trim(),
+      lat != null && Number.isFinite(Number(lat)) ? Number(lat) : null,
+      lng != null && Number.isFinite(Number(lng)) ? Number(lng) : null,
+      String(createdBy || '').trim()
+    );
+    const payload = broadcastPlanner(req, tripId);
+    res.json({ success: true, id, ...payload });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:tripId/itinerary/:itemId/toggle', (req, res) => {
+  try {
+    const { tripId, itemId } = req.params;
+    const existing = db.prepare('SELECT is_done FROM trip_itinerary_items WHERE id = ? AND trip_id = ?').get(itemId, tripId);
+    if (!existing) return res.status(404).json({ error: 'Item not found.' });
+    db.prepare('UPDATE trip_itinerary_items SET is_done = ? WHERE id = ? AND trip_id = ?').run(existing.is_done ? 0 : 1, itemId, tripId);
+    const payload = broadcastPlanner(req, tripId);
+    res.json({ success: true, ...payload });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/:tripId/itinerary/:itemId', (req, res) => {
+  try {
+    const { tripId, itemId } = req.params;
+    db.prepare('DELETE FROM trip_itinerary_items WHERE id = ? AND trip_id = ?').run(itemId, tripId);
+    const payload = broadcastPlanner(req, tripId);
+    res.json({ success: true, ...payload });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Add Shared Packing Item
+router.post('/:tripId/packing', (req, res) => {
+  try {
+    const { tripId } = req.params;
+    const { itemName, category = 'Essentials', assignedTo = '', createdBy = '' } = req.body || {};
+    if (!itemName || !String(itemName).trim()) {
+      return res.status(400).json({ error: 'Item name is required.' });
+    }
+    const id = 'pack-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    db.prepare(
+      `
+      INSERT INTO trip_packing_items (id, trip_id, item_name, category, assigned_to, is_checked, created_by)
+      VALUES (?, ?, ?, ?, ?, 0, ?)
+      `
+    ).run(id, tripId, String(itemName).trim(), String(category || 'Essentials').trim(), String(assignedTo || '').trim(), String(createdBy || '').trim());
+    const payload = broadcastPlanner(req, tripId);
+    res.json({ success: true, id, ...payload });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:tripId/packing/:itemId/toggle', (req, res) => {
+  try {
+    const { tripId, itemId } = req.params;
+    const existing = db.prepare('SELECT is_checked FROM trip_packing_items WHERE id = ? AND trip_id = ?').get(itemId, tripId);
+    if (!existing) return res.status(404).json({ error: 'Item not found.' });
+    db.prepare('UPDATE trip_packing_items SET is_checked = ? WHERE id = ? AND trip_id = ?').run(existing.is_checked ? 0 : 1, itemId, tripId);
+    const payload = broadcastPlanner(req, tripId);
+    res.json({ success: true, ...payload });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/:tripId/packing/:itemId', (req, res) => {
+  try {
+    const { tripId, itemId } = req.params;
+    db.prepare('DELETE FROM trip_packing_items WHERE id = ? AND trip_id = ?').run(itemId, tripId);
+    const payload = broadcastPlanner(req, tripId);
+    res.json({ success: true, ...payload });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

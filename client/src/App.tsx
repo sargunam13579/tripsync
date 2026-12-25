@@ -17,6 +17,7 @@ import { LocationAlarmModal } from './components/LocationAlarmModal';
 import { LiveShareModal, ActiveLiveShareSession } from './components/LiveShareModal';
 import { GarageModal } from './components/GarageModal';
 import { SafeRideModal } from './components/SafeRideModal';
+import { TripPlannerModal } from './components/TripPlannerModal';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
 import { CallModal, ActiveCallSession } from './components/CallModal';
 import {
@@ -45,8 +46,11 @@ import {
   LocationAlarm,
   FriendZone,
   SafeCheckInSession,
-  SafeCheckInAlertEvent
+  SafeCheckInAlertEvent,
+  TripItineraryItem,
+  TripPackingItem
 } from './types';
+import { getSoloPlannerData, saveSoloPlannerData } from './utils/commuteStore';
 import { api, getSocket, getServerBaseUrl } from './services/api';
 import {
   watchAccurateLocation,
@@ -155,6 +159,13 @@ export function App() {
   const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
   const [groupMembers, setGroupMembers] = useState<TripMember[]>([]);
   const [stops, setStops] = useState<TripStop[]>([]);
+  const [tripItinerary, setTripItinerary] = useState<TripItineraryItem[]>([]);
+  const [tripPacking, setTripPacking] = useState<TripPackingItem[]>([]);
+  const [soloPlanner, setSoloPlanner] = useState<{
+    itinerary: TripItineraryItem[];
+    packing: TripPackingItem[];
+  }>(() => getSoloPlannerData(user.id));
+  const [isPlannerOpen, setIsPlannerOpen] = useState(false);
   const [places, setPlaces] = useState<Place[]>([]);
   const [meetingPoints, setMeetingPoints] = useState<MeetingPoint[]>([]);
   const [activeMeetingPoint, setActiveMeetingPoint] = useState<MeetingPoint | null>(null);
@@ -516,6 +527,8 @@ export function App() {
           setActiveTrip(res.data.trip);
           setGroupMembers(nextMembers);
           setStops(res.data.stops || []);
+          if (Array.isArray(res.data.itinerary)) setTripItinerary(res.data.itinerary);
+          if (Array.isArray(res.data.packing)) setTripPacking(res.data.packing);
           setMessages(res.data.messages || []);
           setPolls(res.data.polls || []);
           localStorage.setItem(ACTIVE_TRIP_KEY, res.data.trip.id);
@@ -994,6 +1007,16 @@ export function App() {
       setActivePitStop((cur) => (!alertId || (cur && cur.id === alertId) ? null : cur));
     };
 
+    const onPlannerUpdated = (payload: {
+      tripId?: string;
+      itinerary?: TripItineraryItem[];
+      packing?: TripPackingItem[];
+    }) => {
+      if (payload?.tripId && payload.tripId !== activeTrip.id) return;
+      if (Array.isArray(payload?.itinerary)) setTripItinerary(payload.itinerary);
+      if (Array.isArray(payload?.packing)) setTripPacking(payload.packing);
+    };
+
     socket.on('connect', onConnect);
     socket.on('location-broadcast', onLocationBroadcast);
     socket.on('new-message', onNewMessage);
@@ -1010,6 +1033,7 @@ export function App() {
     socket.on('member-route-broadcast', onMemberRouteBroadcast);
     socket.on('pitstop-alert-received', onPitStopReceived);
     socket.on('pitstop-alert-cleared', onPitStopCleared);
+    socket.on('planner-updated', onPlannerUpdated);
 
     // Stay online across ALL TripSync pages (Map, Group, AI, Split, Chat, Profile, SOS)
     const syncInterval = setInterval(() => {
@@ -1061,6 +1085,7 @@ export function App() {
       socket.off('member-route-broadcast', onMemberRouteBroadcast);
       socket.off('pitstop-alert-received', onPitStopReceived);
       socket.off('pitstop-alert-cleared', onPitStopCleared);
+      socket.off('planner-updated', onPlannerUpdated);
     };
   }, [activeTrip?.id, user?.id, loadTripDetails, pushNotification]);
 
@@ -1974,6 +1999,8 @@ export function App() {
     setActiveTrip(null);
     setGroupMembers([]);
     setStops([]);
+    setTripItinerary([]);
+    setTripPacking([]);
     setMessages([]);
     setPolls([]);
     setExpenses([]);
@@ -2582,6 +2609,127 @@ export function App() {
     setSettlements([]);
     setTotalExpense(0);
     localStorage.setItem(ACTIVE_TRIP_KEY, finalTrip.id);
+  };
+
+  const handleAddItinerary = async (data: {
+    dayNumber: number;
+    timeSlot: string;
+    title: string;
+    notes: string;
+    locationName: string;
+    lat: number | null;
+    lng: number | null;
+  }) => {
+    if (!activeTrip) {
+      const nextItem: TripItineraryItem = {
+        id: `sitin-${Date.now()}`,
+        trip_id: 'solo',
+        day_number: data.dayNumber,
+        time_slot: data.timeSlot,
+        title: data.title,
+        notes: data.notes,
+        location_name: data.locationName,
+        lat: data.lat,
+        lng: data.lng,
+        is_done: 0,
+        created_by: user.name
+      };
+      setSoloPlanner((prev) => {
+        const next = [...prev.itinerary, nextItem];
+        saveSoloPlannerData(user.id, next, prev.packing);
+        return { ...prev, itinerary: next };
+      });
+      return;
+    }
+    try {
+      const res = await api.post(`/trips/${activeTrip.id}/itinerary`, { ...data, createdBy: user.name });
+      if (Array.isArray(res.data?.itinerary)) setTripItinerary(res.data.itinerary);
+      if (Array.isArray(res.data?.packing)) setTripPacking(res.data.packing);
+    } catch {}
+  };
+
+  const handleToggleItinerary = async (itemId: string) => {
+    if (!activeTrip) {
+      setSoloPlanner((prev) => {
+        const next = prev.itinerary.map((it) => (it.id === itemId ? { ...it, is_done: it.is_done ? 0 : 1 } : it));
+        saveSoloPlannerData(user.id, next, prev.packing);
+        return { ...prev, itinerary: next };
+      });
+      return;
+    }
+    try {
+      const res = await api.post(`/trips/${activeTrip.id}/itinerary/${itemId}/toggle`);
+      if (Array.isArray(res.data?.itinerary)) setTripItinerary(res.data.itinerary);
+    } catch {}
+  };
+
+  const handleDeleteItinerary = async (itemId: string) => {
+    if (!activeTrip) {
+      setSoloPlanner((prev) => {
+        const next = prev.itinerary.filter((it) => it.id !== itemId);
+        saveSoloPlannerData(user.id, next, prev.packing);
+        return { ...prev, itinerary: next };
+      });
+      return;
+    }
+    try {
+      const res = await api.delete(`/trips/${activeTrip.id}/itinerary/${itemId}`);
+      if (Array.isArray(res.data?.itinerary)) setTripItinerary(res.data.itinerary);
+    } catch {}
+  };
+
+  const handleAddPacking = async (data: { itemName: string; category: string; assignedTo: string }) => {
+    if (!activeTrip) {
+      const nextPack: TripPackingItem = {
+        id: `spack-${Date.now()}`,
+        trip_id: 'solo',
+        item_name: data.itemName,
+        category: data.category,
+        assigned_to: data.assignedTo,
+        is_checked: 0,
+        created_by: user.name
+      };
+      setSoloPlanner((prev) => {
+        const next = [nextPack, ...prev.packing];
+        saveSoloPlannerData(user.id, prev.itinerary, next);
+        return { ...prev, packing: next };
+      });
+      return;
+    }
+    try {
+      const res = await api.post(`/trips/${activeTrip.id}/packing`, { ...data, createdBy: user.name });
+      if (Array.isArray(res.data?.packing)) setTripPacking(res.data.packing);
+    } catch {}
+  };
+
+  const handleTogglePacking = async (itemId: string) => {
+    if (!activeTrip) {
+      setSoloPlanner((prev) => {
+        const next = prev.packing.map((p) => (p.id === itemId ? { ...p, is_checked: p.is_checked ? 0 : 1 } : p));
+        saveSoloPlannerData(user.id, prev.itinerary, next);
+        return { ...prev, packing: next };
+      });
+      return;
+    }
+    try {
+      const res = await api.post(`/trips/${activeTrip.id}/packing/${itemId}/toggle`);
+      if (Array.isArray(res.data?.packing)) setTripPacking(res.data.packing);
+    } catch {}
+  };
+
+  const handleDeletePacking = async (itemId: string) => {
+    if (!activeTrip) {
+      setSoloPlanner((prev) => {
+        const next = prev.packing.filter((p) => p.id !== itemId);
+        saveSoloPlannerData(user.id, prev.itinerary, next);
+        return { ...prev, packing: next };
+      });
+      return;
+    }
+    try {
+      const res = await api.delete(`/trips/${activeTrip.id}/packing/${itemId}`);
+      if (Array.isArray(res.data?.packing)) setTripPacking(res.data.packing);
+    } catch {}
   };
 
   const handleAddStop = async (stopData: any) => {
@@ -3371,6 +3519,10 @@ export function App() {
             onOpenAnalytics={() => setShowAnalyticsModal(true)}
             hasActiveLiveShare={Boolean(activeLiveShare)}
             onOpenLiveShare={() => setIsLiveShareModalOpen(true)}
+            itineraryCount={activeTrip ? tripItinerary.length : soloPlanner.itinerary.length}
+            packingDoneCount={(activeTrip ? tripPacking : soloPlanner.packing).filter((p) => Boolean(p.is_checked)).length}
+            packingTotalCount={(activeTrip ? tripPacking : soloPlanner.packing).length}
+            onOpenPlanner={() => setIsPlannerOpen(true)}
             onOpenSOS={() => {
               setPreviousTab('group');
               setActiveTab('sos');
@@ -3518,6 +3670,23 @@ export function App() {
         onStartShare={handleStartLiveShare}
         onStopShare={handleStopLiveShare}
         onClose={() => setIsLiveShareModalOpen(false)}
+      />
+
+      <TripPlannerModal
+        isOpen={isPlannerOpen}
+        tripTitle={activeTrip ? activeTrip.name : 'Solo Trip Planner & Packing'}
+        members={groupMembers}
+        itinerary={activeTrip ? tripItinerary : soloPlanner.itinerary}
+        packing={activeTrip ? tripPacking : soloPlanner.packing}
+        userLocation={userLocation}
+        onAddItinerary={handleAddItinerary}
+        onToggleItinerary={handleToggleItinerary}
+        onDeleteItinerary={handleDeleteItinerary}
+        onAddPacking={handleAddPacking}
+        onTogglePacking={handleTogglePacking}
+        onDeletePacking={handleDeletePacking}
+        onLocatePoint={(lat, lng) => handleLocateOnMap(lat, lng)}
+        onClose={() => setIsPlannerOpen(false)}
       />
 
       <GarageModal

@@ -389,3 +389,37 @@ export interface SafeCheckInAlertEvent {
   batteryLevel?: number;
   missedAt: string;
 }
+
+export type CommuteSlotKey = 'home' | 'work' | 'college';
+
+export interface CommutePlace {
+  slot: CommuteSlotKey;
+  label: string;
+  name: string;
+  lat: number;
+  lng: number;
+}
+
+export interface TripItineraryItem {
+  id: string;
+  trip_id: string;
+  day_number: number;
+  time_slot?: string;
+  title: string;
+  notes?: string;
+  location_name?: string;
+  lat?: number | null;
+  lng?: number | null;
+  is_done: number | boolean;
+  created_by?: string;
+}
+
+export interface TripPackingItem {
+  id: string;
+  trip_id: string;
+  item_name: string;
+  category?: string;
+  assigned_to?: string;
+  is_checked: number | boolean;
+  created_by?: string;
+}

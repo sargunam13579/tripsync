@@ -28,7 +28,10 @@ import {
   Car,
   Footprints,
   AlertTriangle,
-  ShieldCheck
+  ShieldCheck,
+  Home,
+  Briefcase,
+  GraduationCap
 } from 'lucide-react';
 import {
   Place,
@@ -47,8 +50,18 @@ import {
   BreadcrumbTrailState,
   RoadAlert,
   RoadAlertType,
-  SafeCheckInSession
+  SafeCheckInSession,
+  CommutePlace,
+  CommuteSlotKey
 } from '../types';
+import {
+  CommuteLiveEta,
+  CommuteMap,
+  fetchCommuteLiveEta,
+  getSavedCommutePlaces,
+  saveCommutePlaces
+} from '../utils/commuteStore';
+import { CommuteModal } from './CommuteModal';
 import { formatCountdownMmSs } from './SafeRideModal';
 import { RouteWeatherCheckpoint } from '../utils/weather';
 import { ROAD_ALERT_META, RoadAlertModal } from './RoadAlertModal';
@@ -1882,6 +1895,39 @@ export const MapView: React.FC<MapViewProps> = ({
   const [routeWeatherPoints, setRouteWeatherPoints] = useState<RouteWeatherCheckpoint[]>([]);
   const announcedRoadAlertIdsRef = useRef<Set<string>>(new Set());
   const [safeNowMs, setSafeNowMs] = useState(() => Date.now());
+  const [commutePlaces, setCommutePlaces] = useState<CommuteMap>(() => getSavedCommutePlaces(storageUserId));
+  const [commuteEtas, setCommuteEtas] = useState<Partial<Record<CommuteSlotKey, CommuteLiveEta>>>({});
+  const [isCommuteModalOpen, setIsCommuteModalOpen] = useState(false);
+
+  useEffect(() => {
+    setCommutePlaces(getSavedCommutePlaces(storageUserId));
+  }, [storageUserId]);
+
+  useEffect(() => {
+    if (!userLocation || !isVisible) return;
+    const saved = (Object.values(commutePlaces) as CommutePlace[]).filter(Boolean);
+    if (saved.length === 0) {
+      setCommuteEtas({});
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      saved.map(async (pl) => {
+        const eta = await fetchCommuteLiveEta(userLocation, pl);
+        return eta ? ([pl.slot, eta] as const) : null;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Partial<Record<CommuteSlotKey, CommuteLiveEta>> = {};
+      entries.forEach((entry) => {
+        if (entry) next[entry[0]] = entry[1];
+      });
+      setCommuteEtas(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [commutePlaces, userLocation?.lat, userLocation?.lng, isVisible]);
 
   useEffect(() => {
     if (!safeCheckIn) return;
@@ -4118,6 +4164,54 @@ export const MapView: React.FC<MapViewProps> = ({
             </div>
           )}
 
+          {/* 1-Tap Daily Commute Cards (Home / Work / College with live traffic & shortest ETA) */}
+          {!showNearbyBar && searchResults.length === 0 && !selectedPlaceDetail && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {(['home', 'work', 'college'] as CommuteSlotKey[]).map((slotKey) => {
+                const slot = commutePlaces[slotKey];
+                if (!slot) return null;
+                const eta = commuteEtas[slotKey];
+                const SlotIcon = slotKey === 'home' ? Home : slotKey === 'work' ? Briefcase : GraduationCap;
+                const dotColor =
+                  eta?.trafficState === 'heavy'
+                    ? 'bg-rose-400'
+                    : eta?.trafficState === 'moderate'
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400';
+                return (
+                  <button
+                    key={slotKey}
+                    type="button"
+                    onClick={() => openDirectionsForPlace({ lat: slot.lat, lng: slot.lng, name: slot.name })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/92 hover:bg-slate-800 text-slate-100 border border-slate-700/90 text-[11px] font-bold shadow-lg whitespace-nowrap shrink-0 transition-all active:scale-95"
+                  >
+                    <SlotIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>{slot.label}</span>
+                    {eta && (
+                      <>
+                        <span className={`w-1.5 h-1.5 rounded-full ${dotColor} shrink-0`} />
+                        <span className="text-cyan-300 font-extrabold">{eta.durationMins}m</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setIsCommuteModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-slate-900/85 hover:bg-slate-800 text-slate-300 border border-slate-700/80 text-[11px] font-bold shadow-md whitespace-nowrap shrink-0 transition-all active:scale-95"
+                title="Set Home / Work / College Commute"
+              >
+                <Home className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                <span>
+                  {commutePlaces.home || commutePlaces.work || commutePlaces.college
+                    ? 'Edit Commute'
+                    : 'Home / Work'}
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Geocoding Search Dropdown Results */}
           {searchResults.length > 0 && (
             <div className="bg-slate-900/95 border border-slate-700 rounded-2xl p-2 shadow-2xl space-y-1 max-h-56 overflow-y-auto">
@@ -5660,6 +5754,27 @@ export const MapView: React.FC<MapViewProps> = ({
         onReportAlert={handlePublishRoadAlert}
         onVoteAlert={handleVoteRoadAlert}
         onClose={() => setRoadAlertModalState({ open: false, alert: null })}
+      />
+
+      <CommuteModal
+        isOpen={isCommuteModalOpen}
+        commutePlaces={commutePlaces}
+        userLocation={userLocation}
+        onSaveSlot={(place) => {
+          const next = { ...commutePlaces, [place.slot]: place };
+          setCommutePlaces(next);
+          saveCommutePlaces(storageUserId, next);
+        }}
+        onClearSlot={(slot) => {
+          const next = { ...commutePlaces };
+          delete next[slot];
+          setCommutePlaces(next);
+          saveCommutePlaces(storageUserId, next);
+        }}
+        onNavigateSlot={(place) => {
+          openDirectionsForPlace({ lat: place.lat, lng: place.lng, name: place.name });
+        }}
+        onClose={() => setIsCommuteModalOpen(false)}
       />
     </div>
   );

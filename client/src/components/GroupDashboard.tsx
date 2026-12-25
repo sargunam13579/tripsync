@@ -26,7 +26,8 @@ import {
   ShieldAlert,
   ArrowLeft,
   Download,
-  Radio
+  Radio,
+  CalendarDays
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -302,6 +303,10 @@ interface GroupDashboardProps {
   onOpenAnalytics?: () => void;
   hasActiveLiveShare?: boolean;
   onOpenLiveShare?: () => void;
+  itineraryCount?: number;
+  packingDoneCount?: number;
+  packingTotalCount?: number;
+  onOpenPlanner?: () => void;
   onOpenSOS?: () => void;
   onPinPickerOpenChange?: (open: boolean) => void;
 }
@@ -335,6 +340,10 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   onOpenAnalytics,
   hasActiveLiveShare = false,
   onOpenLiveShare,
+  itineraryCount = 0,
+  packingDoneCount = 0,
+  packingTotalCount = 0,
+  onOpenPlanner,
   onPinPickerOpenChange
 }) => {
   const [subPage, setSubPage] = useState<'main' | 'create' | 'join' | 'qr'>('main');
@@ -1526,6 +1535,27 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Multi-Day Trip Itinerary & Shared Packing Checklist Button Card */}
+              {onOpenPlanner && (
+                <button
+                  type="button"
+                  onClick={onOpenPlanner}
+                  className="w-full bg-slate-900/80 hover:bg-slate-800/80 border border-slate-800 rounded-2xl px-3.5 py-3 flex items-center justify-between gap-2 transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-full bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-300 shrink-0">
+                      <CalendarDays className="w-4 h-4" />
+                    </span>
+                    <span className="text-xs font-bold text-slate-100 truncate">
+                      Multi-Day Itinerary &amp; Packing List
+                    </span>
+                  </div>
+                  <span className="text-[10.5px] font-bold px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0">
+                    {itineraryCount} plans · {packingDoneCount}/{packingTotalCount} packed
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         );
@@ -1536,7 +1566,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
           <p className="text-sm text-slate-400 max-w-md mx-auto">
             Create a new group trip or join an existing trip using a trip code shared by your friend.
           </p>
-          <div className="flex justify-center gap-3 pt-2">
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
             <button
               onClick={openCreatePage}
               className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm rounded-xl shadow-lg"
@@ -1549,6 +1579,16 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
             >
               Join Trip
             </button>
+            {onOpenPlanner && (
+              <button
+                type="button"
+                onClick={onOpenPlanner}
+                className="px-5 py-2.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 font-bold text-sm rounded-xl border border-cyan-500/40 flex items-center gap-1.5"
+              >
+                <CalendarDays className="w-4 h-4" />
+                <span>Plan Solo Itinerary &amp; Packing</span>
+              </button>
+            )}
           </div>
         </div>
       )}

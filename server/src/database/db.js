@@ -99,6 +99,34 @@ function initSchema() {
       FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS trip_itinerary_items (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL,
+      day_number INTEGER NOT NULL DEFAULT 1,
+      time_slot TEXT DEFAULT '',
+      title TEXT NOT NULL,
+      notes TEXT DEFAULT '',
+      location_name TEXT DEFAULT '',
+      lat REAL,
+      lng REAL,
+      is_done INTEGER DEFAULT 0,
+      created_by TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS trip_packing_items (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      category TEXT DEFAULT 'Essentials',
+      assigned_to TEXT DEFAULT '',
+      is_checked INTEGER DEFAULT 0,
+      created_by TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS places (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -370,6 +398,8 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_safe_checkins_active ON safe_checkins(status, due_at);
     CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
     CREATE INDEX IF NOT EXISTS idx_stops_trip ON trip_stops(trip_id);
+    CREATE INDEX IF NOT EXISTS idx_itinerary_trip ON trip_itinerary_items(trip_id, day_number);
+    CREATE INDEX IF NOT EXISTS idx_packing_trip ON trip_packing_items(trip_id);
     CREATE INDEX IF NOT EXISTS idx_trip_history_user ON trip_history(user_id, finished_at);
     CREATE INDEX IF NOT EXISTS idx_places_lat_lng ON places(lat, lng);
     CREATE INDEX IF NOT EXISTS idx_places_name_lower ON places(name);
