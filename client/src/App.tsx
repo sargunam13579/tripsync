@@ -170,6 +170,7 @@ export function App() {
     origin?: { lat: number; lng: number; name: string } | null;
     destination: { lat: number; lng: number; name: string };
     seq: number;
+    isGroupTrip?: boolean;
   } | null>(null);
   const convoyDismissedRef = useRef<Map<string, number>>(new Map());
   const arrivedMembersRef = useRef<Set<string>>(new Set());
@@ -2021,7 +2022,8 @@ export function App() {
     setMapDirectionsRequest({
       origin,
       destination,
-      seq: Date.now()
+      seq: Date.now(),
+      isGroupTrip: true
     });
     setActiveTab('map');
   };

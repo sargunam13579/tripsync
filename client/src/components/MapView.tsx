@@ -1336,6 +1336,7 @@ interface MapViewProps {
     origin?: { lat: number; lng: number; name: string } | null;
     destination: { lat: number; lng: number; name: string };
     seq: number;
+    isGroupTrip?: boolean;
   } | null;
   onSendPitStop?: (type: PitStopType) => void;
   isVisible?: boolean;
@@ -1715,6 +1716,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
   // Multi-Route & Turn-by-Turn Navigation States
   const [isDirectionsMode, setIsDirectionsMode] = useState(false);
+  const [isGroupTripRoute, setIsGroupTripRoute] = useState(false);
   const [routeOrigin, setRouteOrigin] = useState<RoutePoint | null>(null);
   const [routeStops, setRouteStops] = useState<RoutePoint[]>([]);
   const [modeEtas, setModeEtas] = useState<Partial<Record<MapTravelMode, number>>>({});
@@ -1798,9 +1800,16 @@ export const MapView: React.FC<MapViewProps> = ({
   const effectiveRouteOrigin: RoutePoint | null =
     routeOrigin || (gpsRouteAnchor ? { lat: gpsRouteAnchor.lat, lng: gpsRouteAnchor.lng, name: 'Your location' } : null);
 
+  useEffect(() => {
+    if (!hasActiveTrip) {
+      setIsGroupTripRoute(false);
+    }
+  }, [hasActiveTrip]);
+
   const openDirectionsForPlace = (
     place: { lat: number; lng: number; name: string },
-    customOrigin?: RoutePoint | null
+    customOrigin?: RoutePoint | null,
+    isGroupTrip = false
   ) => {
     setSearchedLocation(place);
     setRouteDestination(place);
@@ -1808,11 +1817,13 @@ export const MapView: React.FC<MapViewProps> = ({
     setDroppedPin(null);
     setSelectedPlaceDetail(null);
     setIsNavigating(false);
+    setIsGroupTripRoute(Boolean(isGroupTrip));
     setIsDirectionsMode(true);
   };
 
   const exitDirectionsMode = () => {
     setIsDirectionsMode(false);
+    setIsGroupTripRoute(false);
     setIsNavigating(false);
     setCompassFollow(false);
     setRouteStops([]);
@@ -1902,7 +1913,7 @@ export const MapView: React.FC<MapViewProps> = ({
         return exists ? prev : [...prev, pt];
       });
     } else {
-      openDirectionsForPlace({ lat: pt.lat, lng: pt.lng, name: pt.name });
+      openDirectionsForPlace({ lat: pt.lat, lng: pt.lng, name: pt.name }, undefined, true);
     }
   }, [externalStopRequest, isDirectionsMode, isNavigating]);
 
@@ -1913,7 +1924,8 @@ export const MapView: React.FC<MapViewProps> = ({
     lastExtDirSeqRef.current = externalDirectionsRequest.seq;
     openDirectionsForPlace(
       externalDirectionsRequest.destination,
-      externalDirectionsRequest.origin !== undefined ? externalDirectionsRequest.origin : null
+      externalDirectionsRequest.origin !== undefined ? externalDirectionsRequest.origin : null,
+      Boolean(externalDirectionsRequest.isGroupTrip)
     );
     setOverviewSeq((s) => s + 1);
   }, [externalDirectionsRequest]);
@@ -2844,7 +2856,7 @@ export const MapView: React.FC<MapViewProps> = ({
           routes={allRoutes}
           selectedRouteIdx={selectedRouteIdx}
           userLocation={userLocation}
-          hasActiveTrip={hasActiveTrip}
+          hasActiveTrip={hasActiveTrip && isGroupTripRoute}
           onSendPitStop={onSendPitStop}
           onOpenChat={() => onOpenChat?.()}
           onToggleCompass={() => setCompassFollow((v) => !v)}
@@ -3605,6 +3617,7 @@ export const MapView: React.FC<MapViewProps> = ({
                   <div className="flex gap-1.5">
                     <button
                       onClick={() => {
+                        setIsGroupTripRoute(false);
                         setRouteDestination(searchedLocation);
                         handleToggleNavigation();
                       }}
