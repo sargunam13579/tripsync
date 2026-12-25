@@ -920,7 +920,7 @@ const createAltRouteLabelIcon = (durationMins: number, distanceKm: number) => {
   });
 };
 
-const MEMBER_ROUTE_COLORS = ['#10b981', '#a855f7', '#f59e0b', '#ec4899', '#06b6d4', '#84cc16'];
+const MEMBER_ROUTE_COLORS = ['#10b981', '#f59e0b', '#06b6d4', '#ec4899', '#84cc16', '#f97316'];
 
 const createMemberRouteLabelIcon = (memberName: string, durationMins: number | undefined, color: string) => {
   const safeName = memberName.replace(/[<>&"']/g, '').trim().split(' ')[0].slice(0, 14) || 'Member';
@@ -3562,12 +3562,23 @@ export const MapView: React.FC<MapViewProps> = ({
             );
           })}
 
-          {/* Selected Active Route (with live Start -> Current faded progress during navigation) */}
+          {/* Selected Active Route (Solo Travel = Blue/Traffic, Group Trip = Light/Dark Violet) */}
           {routePoints.length > 1 && (() => {
             const hasLiveSplit = isNavigating && activeRouteProjection !== null;
             const traveledPts = hasLiveSplit ? activeRouteProjection.traveledCoords : [];
             const remainingPts = hasLiveSplit ? activeRouteProjection.remainingCoords : routePoints;
-            const useSegmentedColors = (showTrafficLayer || activeRoute?.isTransit) && remainingSpeedSegments.length > 0;
+            const isGroupViolet = hasActiveTrip && isGroupTripRoute;
+            const useSegmentedColors =
+              !isGroupViolet && (showTrafficLayer || activeRoute?.isTransit) && remainingSpeedSegments.length > 0;
+
+            const traveledOutlineColor = isGroupViolet ? '#8b5cf6' : '#64748b';
+            const traveledInnerColor = isGroupViolet ? '#ddd6fe' : '#cbd5e1';
+            const activeOutlineColor = isGroupViolet ? '#3b0764' : '#1e3a8a';
+            const activeInnerColor = isGroupViolet ? '#7c3aed' : '#2563eb';
+            const walkOutlineColor = isGroupViolet ? '#3b0764' : '#0f172a';
+            const walkInnerColor = isGroupViolet ? '#7c3aed' : '#0ea5e9';
+            const walkTraveledOutlineColor = isGroupViolet ? '#7c3aed' : '#475569';
+            const walkTraveledInnerColor = isGroupViolet ? '#ddd6fe' : '#cbd5e1';
 
             return (
               <>
@@ -3578,39 +3589,39 @@ export const MapView: React.FC<MapViewProps> = ({
                       <>
                         <Polyline
                           positions={traveledPts}
-                          color="#475569"
+                          color={walkTraveledOutlineColor}
                           weight={7}
-                          opacity={0.22}
+                          opacity={isGroupViolet ? 0.35 : 0.22}
                           dashArray="2, 11"
                           lineCap="round"
                           lineJoin="round"
                         />
                         <Polyline
                           positions={traveledPts}
-                          color="#cbd5e1"
+                          color={walkTraveledInnerColor}
                           weight={5}
-                          opacity={0.62}
+                          opacity={isGroupViolet ? 0.85 : 0.62}
                           dashArray="2, 11"
                           lineCap="round"
                           lineJoin="round"
                         />
                       </>
                     )}
-                    {/* Remaining portion (bright dotted sky-blue) */}
+                    {/* Remaining portion (bright dotted sky-blue for travel / dark violet for group trip) */}
                     {remainingPts.length > 1 && (
                       <>
                         <Polyline
                           positions={remainingPts}
-                          color="#0f172a"
+                          color={walkOutlineColor}
                           weight={8}
-                          opacity={0.35}
+                          opacity={isGroupViolet ? 0.55 : 0.35}
                           dashArray="2, 11"
                           lineCap="round"
                           lineJoin="round"
                         />
                         <Polyline
                           positions={remainingPts}
-                          color="#0ea5e9"
+                          color={walkInnerColor}
                           weight={6}
                           opacity={0.98}
                           dashArray="2, 11"
@@ -3622,33 +3633,33 @@ export const MapView: React.FC<MapViewProps> = ({
                   </>
                 ) : (
                   <>
-                    {/* Already traveled portion (Start -> Current Location: faded light gray/pale blue) */}
+                    {/* Already traveled portion (Start -> Current Location: light gray/blue for travel, light violet for group trip) */}
                     {traveledPts.length > 1 && (
                       <>
                         <Polyline
                           positions={traveledPts}
-                          color="#64748b"
+                          color={traveledOutlineColor}
                           weight={9}
-                          opacity={0.38}
+                          opacity={isGroupViolet ? 0.48 : 0.38}
                           lineCap="round"
                           lineJoin="round"
                         />
                         <Polyline
                           positions={traveledPts}
-                          color="#cbd5e1"
+                          color={traveledInnerColor}
                           weight={5}
-                          opacity={0.82}
+                          opacity={isGroupViolet ? 0.9 : 0.82}
                           lineCap="round"
                           lineJoin="round"
                         />
                       </>
                     )}
-                    {/* Remaining portion (Current Location -> Destination: dark rich blue / live traffic colors) */}
+                    {/* Remaining portion (Current Location -> Destination: dark blue/traffic for travel, dark violet for group trip) */}
                     {remainingPts.length > 1 && (
                       <>
                         <Polyline
                           positions={remainingPts}
-                          color="#1e3a8a"
+                          color={activeOutlineColor}
                           weight={10}
                           opacity={0.88}
                           lineCap="round"
@@ -3669,7 +3680,7 @@ export const MapView: React.FC<MapViewProps> = ({
                         ) : (
                           <Polyline
                             positions={remainingPts}
-                            color="#2563eb"
+                            color={activeInnerColor}
                             weight={6}
                             opacity={0.98}
                             lineCap="round"
