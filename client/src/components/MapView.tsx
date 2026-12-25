@@ -18,7 +18,10 @@ import {
   Compass,
   Info,
   Mic,
-  MicOff
+  MicOff,
+  Phone,
+  Video,
+  MessageCircle
 } from 'lucide-react';
 import { Place, TripMember, TripStop, MeetingPoint, User, PitStopAlert, PitStopType, MemberSelectedRoute } from '../types';
 import { DirectionModal, MapTravelMode } from './DirectionModal';
@@ -166,7 +169,7 @@ const createFlowerClusterIcon = (items: ColocatedMemberItem[]) => {
       return `
         <div
           data-petal-id="${safeId}"
-          style="position: absolute; left: 48px; top: 20px; width: 34px; height: 46px; transform-origin: 17px 45px; transform: rotate(${angle}deg); pointer-events: auto; cursor: pointer; filter: drop-shadow(0 3px 6px rgba(0,0,0,0.45));"
+          style="position: absolute; left: 48px; top: 20px; width: 34px; height: 46px; transform-origin: 17px 45px; transform: rotate(${angle}deg); pointer-events: auto; cursor: pointer; z-index: 2; touch-action: manipulation; filter: drop-shadow(0 3px 6px rgba(0,0,0,0.45));"
         >
           <svg viewBox="0 0 34 46" width="34" height="46" style="display: block;">
             <path d="M17,45 C7,33 2,25 2,16 A15,15 0 1,1 32,16 C32,25 27,33 17,45 Z" fill="${item.color}" stroke="#ffffff" stroke-width="2" />
@@ -184,7 +187,7 @@ const createFlowerClusterIcon = (items: ColocatedMemberItem[]) => {
     ? `<div
          data-petal-plus="1"
          title="View all ${items.length} members"
-         style="position: absolute; left: 6px; top: 36px; width: 24px; height: 24px; border-radius: 50%; background: #0f172a; color: #ffffff; border: 2px solid #ffffff; box-shadow: 0 3px 8px rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 900; line-height: 1; pointer-events: auto; cursor: pointer;"
+         style="position: absolute; left: 5px; top: 35px; width: 26px; height: 26px; border-radius: 50%; background: #0f172a; color: #ffffff; border: 2px solid #ffffff; box-shadow: 0 3px 8px rgba(0,0,0,0.55); display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 900; line-height: 1; pointer-events: auto; cursor: pointer; z-index: 5; touch-action: manipulation;"
        >+</div>`
     : '';
 
@@ -207,12 +210,14 @@ function SmoothUserMarker({
   position,
   icon,
   headingDeg,
-  popupContent
+  popupContent,
+  onClick
 }: {
   position: [number, number];
   icon: L.DivIcon;
   headingDeg: number | null;
-  popupContent: string;
+  popupContent?: string;
+  onClick?: () => void;
 }) {
   const map = useMap();
   const markerRef = useRef<L.Marker | null>(null);
@@ -220,10 +225,20 @@ function SmoothUserMarker({
   const targetPosRef = useRef<[number, number]>(position);
   const animRafRef = useRef<number | null>(null);
   const smoothAngleRef = useRef<number | null>(null);
+  const onClickRef = useRef(onClick);
+  onClickRef.current = onClick;
 
   useEffect(() => {
     const marker = L.marker(position, { icon, zIndexOffset: 900 }).addTo(map);
-    marker.bindPopup(popupContent);
+    if (popupContent && !onClickRef.current) {
+      marker.bindPopup(popupContent);
+    }
+    marker.on('click', (e: L.LeafletMouseEvent) => {
+      if (onClickRef.current) {
+        L.DomEvent.stopPropagation(e);
+        onClickRef.current();
+      }
+    });
     markerRef.current = marker;
     currentPosRef.current = position;
     targetPosRef.current = position;
@@ -248,8 +263,10 @@ function SmoothUserMarker({
 
   useEffect(() => {
     const marker = markerRef.current;
-    if (!marker) return;
-    marker.setPopupContent(popupContent);
+    if (!marker || !popupContent || onClickRef.current) return;
+    if (marker.getPopup()) {
+      marker.setPopupContent(popupContent);
+    }
   }, [popupContent]);
 
   useEffect(() => {
@@ -311,6 +328,201 @@ function SmoothUserMarker({
   }, [headingDeg, icon]);
 
   return null;
+}
+
+const getMemberAvatarUrl = (name: string, avatar?: string) =>
+  avatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(name)}`;
+
+const formatDistanceToYou = (
+  member: ColocatedMemberItem,
+  userLocation?: { lat: number; lng: number } | null
+): string => {
+  if (member.isSelf) return 'Current location';
+  if (!userLocation) return 'Location off';
+  const meters = getDistanceKm(userLocation.lat, userLocation.lng, member.lat, member.lng) * 1000;
+  if (!Number.isFinite(meters)) return '—';
+  if (meters < 1000) return `${Math.round(meters)} m from you`;
+  return `${(meters / 1000).toFixed(1)} km from you`;
+};
+
+function MemberTagCard({
+  member,
+  userLocation,
+  hasActiveTrip,
+  canCall,
+  compact = false,
+  clusterSize = 1,
+  onFocusCluster,
+  onOpenChat,
+  onStartVoiceCall,
+  onStartVideoCall,
+  onSelectMember,
+  onClose
+}: {
+  member: ColocatedMemberItem;
+  userLocation?: { lat: number; lng: number } | null;
+  hasActiveTrip: boolean;
+  canCall: boolean;
+  compact?: boolean;
+  clusterSize?: number;
+  onFocusCluster?: () => void;
+  onOpenChat: () => void;
+  onStartVoiceCall: () => void;
+  onStartVideoCall: () => void;
+  onSelectMember?: () => void;
+  onClose?: () => void;
+}) {
+  const fallbackAvatar = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(member.name)}`;
+  const actionSizeClass = compact ? 'w-8 h-8' : 'w-9 h-9';
+  const iconSizeClass = compact ? 'w-3.5 h-3.5' : 'w-4 h-4';
+
+  return (
+    <div
+      onClick={onSelectMember}
+      className={`relative rounded-2xl border border-slate-700/85 bg-slate-900/95 backdrop-blur-xl shadow-xl transition-all ${
+        compact ? 'p-2.5' : 'p-3 shadow-[0_18px_45px_rgba(2,6,23,0.75)]'
+      } ${onSelectMember ? 'cursor-pointer hover:border-indigo-400/60 active:scale-[0.99]' : ''}`}
+      style={{ borderTop: `3px solid ${member.color}` }}
+    >
+      {onClose && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
+          className="absolute top-2 right-2 w-6 h-6 rounded-full bg-slate-800/90 hover:bg-slate-700 text-slate-300 flex items-center justify-center border border-slate-700 transition-colors"
+          title="Close tag"
+          aria-label="Close member tag"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      )}
+
+      <div className={`flex items-center gap-2.5 ${onClose ? 'pr-7' : ''}`}>
+        <div className="relative shrink-0">
+          <img
+            src={getMemberAvatarUrl(member.name, member.avatar)}
+            alt={member.name}
+            onError={(e) => {
+              const img = e.currentTarget as HTMLImageElement;
+              if (img.src !== fallbackAvatar) img.src = fallbackAvatar;
+            }}
+            className={`${compact ? 'w-10 h-10' : 'w-12 h-12'} rounded-full object-cover bg-slate-950 shadow-md`}
+            style={{ border: `2.5px solid ${member.color}` }}
+          />
+          <span
+            className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-slate-900 ${
+              member.isOnline ? 'bg-emerald-500' : 'bg-rose-500'
+            }`}
+            title={member.isOnline ? 'Online' : 'Offline'}
+          />
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-sm font-bold text-white truncate">
+              {member.isSelf ? `${member.name} (You)` : member.name}
+            </span>
+            {member.role === 'admin' && (
+              <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-full bg-violet-500/25 text-violet-300 border border-violet-400/40 shrink-0">
+                Admin
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center flex-wrap gap-1.5 mt-1">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-800/95 border border-slate-700/90 text-[10.5px] font-bold text-amber-300 whitespace-nowrap">
+              {Math.round(member.speed)} km/h
+            </span>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-800/95 border border-slate-700/90 text-[10.5px] font-semibold text-cyan-300 truncate max-w-[160px]">
+              {formatDistanceToYou(member, userLocation)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 mt-2.5 pt-2 border-t border-slate-800/90">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: member.color }}
+          />
+          <span className={`text-[10.5px] font-semibold ${member.isOnline ? 'text-emerald-400' : 'text-rose-400'}`}>
+            {member.isOnline ? 'Online' : 'Offline'}
+          </span>
+          {!compact && clusterSize > 1 && onFocusCluster && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFocusCluster();
+              }}
+              className="ml-1 px-2 py-0.5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-300 border border-indigo-400/40 text-[10px] font-bold transition-colors whitespace-nowrap"
+            >
+              All {clusterSize} here
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={!hasActiveTrip}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (hasActiveTrip) onOpenChat();
+            }}
+            className={`${actionSizeClass} rounded-full flex items-center justify-center transition-all active:scale-90 ${
+              hasActiveTrip
+                ? 'bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-400/40 shadow-md'
+                : 'bg-slate-800/70 text-slate-500 border border-slate-700/60 opacity-45 cursor-not-allowed'
+            }`}
+            title={hasActiveTrip ? 'Group Chat' : 'Join a group trip to chat'}
+            aria-label="Open group chat"
+          >
+            <MessageCircle className={iconSizeClass} />
+          </button>
+
+          <button
+            type="button"
+            disabled={!canCall}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (canCall) onStartVoiceCall();
+            }}
+            className={`${actionSizeClass} rounded-full flex items-center justify-center transition-all active:scale-90 ${
+              canCall
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/40 shadow-md'
+                : 'bg-slate-800/70 text-slate-500 border border-slate-700/60 opacity-45 cursor-not-allowed'
+            }`}
+            title={member.isSelf ? 'Yourself' : canCall ? `Voice Call ${member.name}` : 'Join a group trip to call'}
+            aria-label={`Voice call ${member.name}`}
+          >
+            <Phone className={iconSizeClass} />
+          </button>
+
+          <button
+            type="button"
+            disabled={!canCall}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (canCall) onStartVideoCall();
+            }}
+            className={`${actionSizeClass} rounded-full flex items-center justify-center transition-all active:scale-90 ${
+              canCall
+                ? 'bg-sky-600 hover:bg-sky-500 text-white border border-sky-400/40 shadow-md'
+                : 'bg-slate-800/70 text-slate-500 border border-slate-700/60 opacity-45 cursor-not-allowed'
+            }`}
+            title={member.isSelf ? 'Yourself' : canCall ? `Video Call ${member.name}` : 'Join a group trip to call'}
+            aria-label={`Video call ${member.name}`}
+          >
+            <Video className={iconSizeClass} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 const createPlaceIcon = (category: string) => {
@@ -461,6 +673,7 @@ function MapTapInspector({
   visualAngleDeg,
   isRotated,
   justTwistedAtRef,
+  onMapTap,
   onInspect
 }: {
   disabled: boolean;
@@ -468,6 +681,7 @@ function MapTapInspector({
   visualAngleDeg: number;
   isRotated: boolean;
   justTwistedAtRef: React.MutableRefObject<number>;
+  onMapTap?: () => void;
   onInspect: (lat: number, lng: number, zoom: number) => void;
 }) {
   const map = useMap();
@@ -488,7 +702,9 @@ function MapTapInspector({
 
   useMapEvents({
     click(e) {
-      if (disabled || Date.now() - justTwistedAtRef.current < 260) return;
+      if (Date.now() - justTwistedAtRef.current < 260) return;
+      onMapTap?.();
+      if (disabled) return;
       const ll = resolveTapLatLng(e);
       onInspect(ll.lat, ll.lng, map.getZoom());
     },
@@ -1441,6 +1657,7 @@ interface MapViewProps {
   onDirectionsModeChange?: (active: boolean) => void;
   onNavigationModeChange?: (navigating: boolean) => void;
   onOpenChat?: () => void;
+  onCallMember?: (member: TripMember, callType: 'voice' | 'video') => void;
   onSelectPlaceToNavigate?: (place: { lat: number; lng: number; name: string }) => void;
   onUpdateUserLocation?: (loc: { lat: number; lng: number }) => void;
   onAddStop?: (place: Place) => void;
@@ -1471,6 +1688,7 @@ export const MapView: React.FC<MapViewProps> = ({
   onDirectionsModeChange,
   onNavigationModeChange,
   onOpenChat,
+  onCallMember,
   onSelectPlaceToNavigate,
   onUpdateUserLocation,
   onAddStop,
@@ -2030,12 +2248,21 @@ export const MapView: React.FC<MapViewProps> = ({
     setOverviewSeq((s) => s + 1);
   }, [externalDirectionsRequest]);
 
+  // Tracks tapped solo member circle, individual pinwheel petal, or '+' all-members side list
+  const [activeMemberTag, setActiveMemberTag] = useState<{
+    mode: 'single' | 'list';
+    clusterKey?: string;
+    memberIds?: string[];
+    memberId?: string;
+  } | null>(null);
+
   // Android back button stack: peel overlays, search, nearby, nav, directions, and route back to clean Explore map
   useBackHandler(isVisible && Boolean(streetViewTarget), () => setStreetViewTarget(null), 85);
   useBackHandler(isVisible && showMapLayerMenu, () => setShowMapLayerMenu(false), 84);
   useBackHandler(isVisible && showOfflineModal, () => setShowOfflineModal(false), 84);
   useBackHandler(isVisible && showDirectionModal, () => setShowDirectionModal(false), 83);
   useBackHandler(isVisible && showAlongRouteDrawer, () => setShowAlongRouteDrawer(false), 82);
+  useBackHandler(isVisible && Boolean(activeMemberTag), () => setActiveMemberTag(null), 81);
   useBackHandler(
     isVisible && isNavigating,
     () => {
@@ -2168,11 +2395,6 @@ export const MapView: React.FC<MapViewProps> = ({
     return map;
   }, [groupMembers, currentUser?.id]);
 
-  // Tracks which specific petal (or '+' all-members list) the user tapped inside a co-located pinwheel cluster
-  const [clusterPopupFocus, setClusterPopupFocus] = useState<{ clusterKey: string; memberId: string | 'all' } | null>(
-    null
-  );
-
   // Cluster colocated members (< 22m apart) into single circles (1 person) or 2..5 teardrop petals (+ '+' if >5)
   const markerClusters = useMemo(() => {
     const people: ColocatedMemberItem[] = [];
@@ -2256,6 +2478,74 @@ export const MapView: React.FC<MapViewProps> = ({
 
     return clusters;
   }, [userLocation, hasActiveTrip, groupMembers, currentUser?.id, currentUser?.name, currentUser?.avatar, userAccentColor, userSpeed, batteryLevel, memberColorMap]);
+
+  const openSingleMemberTag = (memberId: string, clusterKey: string) => {
+    setShowMapLayerMenu(false);
+    setSelectedPlaceDetail(null);
+    setActiveMemberTag({ mode: 'single', memberId, clusterKey });
+  };
+
+  const openClusterMemberList = (clusterKey: string, items: ColocatedMemberItem[]) => {
+    setShowMapLayerMenu(false);
+    setSelectedPlaceDetail(null);
+    setActiveMemberTag({
+      mode: 'list',
+      clusterKey,
+      memberIds: items.map((it) => it.id)
+    });
+  };
+
+  const handleCallFromMap = (item: ColocatedMemberItem, callType: 'voice' | 'video') => {
+    if (!onCallMember || item.isSelf || !hasActiveTrip) return;
+    const existing = groupMembers.find((m) => m.id === item.id);
+    const memberPayload: TripMember = existing || {
+      id: item.id,
+      name: item.name,
+      avatar: getMemberAvatarUrl(item.name, item.avatar),
+      role: item.role === 'admin' ? 'admin' : 'member',
+      lat: item.lat,
+      lng: item.lng,
+      speed: item.speed,
+      battery_level: item.battery,
+      is_online: item.isOnline
+    };
+    onCallMember(memberPayload, callType);
+  };
+
+  const activeTagData = useMemo(() => {
+    if (!activeMemberTag) return null;
+    const allLiveMembers = markerClusters.flatMap((c) => c.items);
+
+    if (activeMemberTag.mode === 'single') {
+      const member = allLiveMembers.find((it) => it.id === activeMemberTag.memberId) || null;
+      if (!member) return null;
+      const parentCluster = markerClusters.find((c) => c.items.some((it) => it.id === member.id)) || null;
+      return { mode: 'single' as const, member, parentCluster };
+    }
+
+    const exactCluster = activeMemberTag.clusterKey
+      ? markerClusters.find((c) => c.key === activeMemberTag.clusterKey)
+      : undefined;
+    let items: ColocatedMemberItem[] = [];
+    if (exactCluster && exactCluster.items.length > 0) {
+      items = exactCluster.items;
+    } else if (activeMemberTag.memberIds && activeMemberTag.memberIds.length > 0) {
+      const idSet = new Set(activeMemberTag.memberIds);
+      items = allLiveMembers.filter((it) => idSet.has(it.id));
+    }
+    if (items.length === 0) return null;
+    return {
+      mode: 'list' as const,
+      items,
+      clusterKey: exactCluster?.key || activeMemberTag.clusterKey || ''
+    };
+  }, [activeMemberTag, markerClusters]);
+
+  useEffect(() => {
+    if (selectedPlaceDetail) {
+      setActiveMemberTag(null);
+    }
+  }, [selectedPlaceDetail]);
 
   // Compute branch-merged Group Trip route tree (each friend clips where their route joins an ahead friend or YOUR Violet trunk)
   const memberRouteBranches = useMemo(() => {
@@ -3627,6 +3917,7 @@ export const MapView: React.FC<MapViewProps> = ({
             visualAngleDeg={visualAngleDeg}
             isRotated={isMapRotated}
             justTwistedAtRef={justTwistedAtRef}
+            onMapTap={() => setActiveMemberTag(null)}
             onInspect={(lat, lng, zoom) => handleInspectPoint(lat, lng, undefined, zoom)}
           />
           <MapRecenter
@@ -4009,23 +4300,6 @@ export const MapView: React.FC<MapViewProps> = ({
                       ? rawBearing
                       : effectiveHeading
                     : null;
-                const popupHtml = `
-                  <div style="padding: 4px; color: #0f172a; font-family: sans-serif;">
-                    <strong style="font-size: 13px; display: block;">📍 Your Live Location</strong>
-                    <div style="font-size: 11px; font-family: monospace; color: #334155; margin-top: 2px;">
-                      Lat: ${single.lat.toFixed(5)}, Lng: ${single.lng.toFixed(5)}
-                    </div>
-                    <div style="font-size: 11.5px; color: #475569; margin-top: 2px;">
-                      Speed: ${single.speed} km/h • Battery: ${single.battery}%${
-                        userAccuracy != null ? ` • ±${userAccuracy}m` : ''
-                      }${
-                        effectiveHeading != null
-                          ? ` • ${Math.round(effectiveHeading)}° (${formatCompassDirection(effectiveHeading)})`
-                          : ''
-                      }
-                    </div>
-                  </div>
-                `;
                 return (
                   <React.Fragment key={`self-${cluster.key}`}>
                     {accuracyCircleEl}
@@ -4033,7 +4307,7 @@ export const MapView: React.FC<MapViewProps> = ({
                       position={anchorPos}
                       icon={currentUserMarkerIcon}
                       headingDeg={arrowHeadingDeg}
-                      popupContent={popupHtml}
+                      onClick={() => openSingleMemberTag(single.id, cluster.key)}
                     />
                   </React.Fragment>
                 );
@@ -4044,34 +4318,17 @@ export const MapView: React.FC<MapViewProps> = ({
                   key={`member-${single.id}`}
                   position={anchorPos}
                   icon={createUserIcon(single.name, single.avatar, false, single.color)}
-                >
-                  <Popup>
-                    <div className="p-1 text-slate-900 font-sans space-y-0.5">
-                      <strong className="text-sm flex items-center gap-1">
-                        👤 {single.name}{' '}
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
-                          {single.role}
-                        </span>
-                      </strong>
-                      <p className="text-[11px] font-mono text-slate-700">
-                        Lat: {single.lat.toFixed(5)}, Lng: {single.lng.toFixed(5)}
-                      </p>
-                      <p className="text-xs text-slate-600">
-                        Speed: {single.speed} km/h • Battery: {single.battery}% •{' '}
-                        {single.isOnline ? '🟢 Online' : '🔴 Offline'}
-                      </p>
-                    </div>
-                  </Popup>
-                </Marker>
+                  eventHandlers={{
+                    click: (e) => {
+                      L.DomEvent.stopPropagation(e);
+                      openSingleMemberTag(single.id, cluster.key);
+                    }
+                  }}
+                />
               );
             }
 
             // Case 2: 2..5 (or 5+ with '+') co-located members -> Flower Teardrop Pinwheel Marker
-            const activeFocus =
-              clusterPopupFocus && clusterPopupFocus.clusterKey === cluster.key ? clusterPopupFocus.memberId : 'all';
-            const focusedMember =
-              activeFocus !== 'all' ? cluster.items.find((it) => it.id === activeFocus) || null : null;
-
             return (
               <React.Fragment key={`cluster-${cluster.key}`}>
                 {accuracyCircleEl}
@@ -4081,10 +4338,11 @@ export const MapView: React.FC<MapViewProps> = ({
                   zIndexOffset={cluster.containsSelf ? 920 : 450}
                   eventHandlers={{
                     click: (e) => {
+                      L.DomEvent.stopPropagation(e);
                       const targetEl = e.originalEvent?.target as HTMLElement | null;
                       const plusHit = targetEl?.closest?.('[data-petal-plus]');
                       if (plusHit) {
-                        setClusterPopupFocus({ clusterKey: cluster.key, memberId: 'all' });
+                        openClusterMemberList(cluster.key, cluster.items);
                         return;
                       }
                       const petalHit = targetEl?.closest?.('[data-petal-id]') as HTMLElement | null;
@@ -4092,74 +4350,14 @@ export const MapView: React.FC<MapViewProps> = ({
                       if (safeId) {
                         const match = cluster.items.find((it) => it.id.replace(/[^a-zA-Z0-9_-]/g, '') === safeId);
                         if (match) {
-                          setClusterPopupFocus({ clusterKey: cluster.key, memberId: match.id });
+                          openSingleMemberTag(match.id, cluster.key);
                           return;
                         }
                       }
-                      setClusterPopupFocus({ clusterKey: cluster.key, memberId: 'all' });
+                      openClusterMemberList(cluster.key, cluster.items);
                     }
                   }}
-                >
-                  <Popup>
-                    {focusedMember ? (
-                      <div className="p-1 text-slate-900 font-sans space-y-1 min-w-[180px]">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="w-3 h-3 rounded-full shrink-0 border border-slate-300"
-                            style={{ backgroundColor: focusedMember.color }}
-                          />
-                          <strong className="text-sm truncate">
-                            {focusedMember.isSelf ? `${focusedMember.name} (You)` : focusedMember.name}
-                          </strong>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
-                            {focusedMember.role}
-                          </span>
-                        </div>
-                        <p className="text-[11px] font-mono text-slate-700">
-                          Lat: {focusedMember.lat.toFixed(5)}, Lng: {focusedMember.lng.toFixed(5)}
-                        </p>
-                        <p className="text-xs text-slate-600">
-                          Speed: {focusedMember.speed} km/h • Battery: {focusedMember.battery}% •{' '}
-                          {focusedMember.isOnline ? '🟢 Online' : '🔴 Offline'}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setClusterPopupFocus({ clusterKey: cluster.key, memberId: 'all' })}
-                          className="text-[11px] font-bold text-indigo-600 hover:underline pt-0.5 block"
-                        >
-                          See all {cluster.items.length} members here →
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="p-1 text-slate-900 font-sans space-y-1.5 min-w-[205px] max-h-52 overflow-y-auto">
-                        <strong className="text-xs uppercase tracking-wider text-slate-600 block">
-                          {cluster.items.length} Members at this spot
-                        </strong>
-                        {cluster.items.map((it) => (
-                          <button
-                            key={it.id}
-                            type="button"
-                            onClick={() => setClusterPopupFocus({ clusterKey: cluster.key, memberId: it.id })}
-                            className="w-full text-left flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-slate-100 transition-colors"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: it.color }}
-                              />
-                              <span className="text-xs font-bold text-slate-900 truncate">
-                                {it.isSelf ? `${it.name} (You)` : it.name}
-                              </span>
-                            </div>
-                            <span className="text-[10px] font-semibold text-slate-600 shrink-0">
-                              {it.isOnline ? '🟢' : '🔴'} {it.speed} km/h
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </Popup>
-                </Marker>
+                />
               </React.Fragment>
             );
           })}
@@ -4354,6 +4552,94 @@ export const MapView: React.FC<MapViewProps> = ({
         </MapContainer>
         </div>
       </div>
+
+      {/* Floating Member Tag Card (tapping solo circle or any individual pinwheel petal) */}
+      {activeTagData?.mode === 'single' && (
+        <div
+          className={`absolute left-3 right-[4.25rem] sm:right-auto sm:w-[330px] z-40 pointer-events-auto ${
+            isNavigating ? 'bottom-28' : isDirectionsMode ? 'bottom-56' : 'bottom-6'
+          }`}
+        >
+          <MemberTagCard
+            member={activeTagData.member}
+            userLocation={userLocation}
+            hasActiveTrip={hasActiveTrip}
+            canCall={!activeTagData.member.isSelf && hasActiveTrip && Boolean(onCallMember)}
+            clusterSize={activeTagData.parentCluster?.items.length || 1}
+            onFocusCluster={
+              activeTagData.parentCluster && activeTagData.parentCluster.items.length > 1
+                ? () => openClusterMemberList(activeTagData.parentCluster!.key, activeTagData.parentCluster!.items)
+                : undefined
+            }
+            onOpenChat={() => {
+              setActiveMemberTag(null);
+              onOpenChat?.();
+            }}
+            onStartVoiceCall={() => handleCallFromMap(activeTagData.member, 'voice')}
+            onStartVideoCall={() => handleCallFromMap(activeTagData.member, 'video')}
+            onClose={() => setActiveMemberTag(null)}
+          />
+        </div>
+      )}
+
+      {/* Side Member Tags List (tapping '+' on 6+ pinwheel or switching from cluster tag) */}
+      {activeTagData?.mode === 'list' && (
+        <div
+          className={`absolute right-3 w-[300px] sm:w-[330px] max-w-[calc(100vw-1.5rem)] z-40 bg-slate-950/92 backdrop-blur-xl border border-slate-700/85 rounded-2xl p-3 shadow-[0_18px_48px_rgba(2,6,23,0.78)] flex flex-col pointer-events-auto ${
+            isNavigating ? 'top-36 bottom-28' : isDirectionsMode ? 'top-44 bottom-56' : 'top-20 bottom-6'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800 shrink-0">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h4 className="text-sm font-extrabold text-white truncate">
+                  {activeTagData.items.length} Members Here
+                </h4>
+                {activeTagData.items.length > 5 && (
+                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-indigo-500/25 text-indigo-300 border border-indigo-400/40 shrink-0">
+                    5 + {activeTagData.items.length - 5}
+                  </span>
+                )}
+              </div>
+              <p className="text-[10.5px] text-slate-400 truncate">
+                Tap chat, voice, or video on any member tag
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveMemberTag(null)}
+              className="w-7 h-7 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center border border-slate-700 shrink-0 transition-colors"
+              title="Close member tags list"
+              aria-label="Close member tags list"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto space-y-2 mt-2.5 pr-0.5">
+            {activeTagData.items.map((item) => (
+              <MemberTagCard
+                key={item.id}
+                compact
+                member={item}
+                userLocation={userLocation}
+                hasActiveTrip={hasActiveTrip}
+                canCall={!item.isSelf && hasActiveTrip && Boolean(onCallMember)}
+                onSelectMember={() => {
+                  setRecenterTarget({ lat: item.lat, lng: item.lng, seq: Date.now() });
+                  openSingleMemberTag(item.id, activeTagData.clusterKey);
+                }}
+                onOpenChat={() => {
+                  setActiveMemberTag(null);
+                  onOpenChat?.();
+                }}
+                onStartVoiceCall={() => handleCallFromMap(item, 'voice')}
+                onStartVideoCall={() => handleCallFromMap(item, 'video')}
+              />
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Places Along Route Drawer */}
       {hasActiveTrip && showAlongRouteDrawer && (

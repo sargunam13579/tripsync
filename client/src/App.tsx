@@ -2240,6 +2240,7 @@ export function App() {
             onDirectionsModeChange={setIsMapDirectionsActive}
             onNavigationModeChange={setIsMapNavigating}
             onOpenChat={() => setActiveTab('chat')}
+            onCallMember={handleStartCall}
             userLocation={userLocation}
             userAccuracy={userAccuracy}
             userSpeed={userSpeed}
