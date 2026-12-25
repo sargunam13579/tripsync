@@ -1,8 +1,24 @@
-import { Trip, TripMember, TripStop, Message, Poll, Expense, Settlement, User, TripHistoryItem } from '../types';
+import { Trip, TripMember, TripStop, Message, Poll, Expense, Settlement, User, TripHistoryItem, LiveFriend } from '../types';
 import { getDistanceKm } from './geo';
 
 const LOCAL_TRIPS_KEY = 'tripsync_local_trips';
 const LOCAL_HISTORY_KEY = 'tripsync_trip_history';
+const LOCAL_FRIENDS_KEY_PREFIX = 'tripsync_friends_backup_';
+
+export function getLocalFriendsBackup(userId: string): LiveFriend[] {
+  try {
+    const raw = localStorage.getItem(`${LOCAL_FRIENDS_KEY_PREFIX}${userId}`);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalFriendsBackup(userId: string, friends: LiveFriend[]) {
+  try {
+    localStorage.setItem(`${LOCAL_FRIENDS_KEY_PREFIX}${userId}`, JSON.stringify(friends));
+  } catch {}
+}
 
 export interface LocalTripBundle {
   trip: Trip;

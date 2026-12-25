@@ -13,6 +13,7 @@ const expenseRoutes = require('./routes/expenses');
 const aiRoutes = require('./routes/ai');
 const sosRoutes = require('./routes/sos');
 const analyticsRoutes = require('./routes/analytics');
+const friendRoutes = require('./routes/friends');
 const setupSockets = require('./sockets/socketHandler');
 
 const app = express();
@@ -39,6 +40,7 @@ app.use('/api/expenses', expenseRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/sos', sosRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/friends', friendRoutes);
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {

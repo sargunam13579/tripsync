@@ -1,4 +1,5 @@
 const db = require('../database/db');
+const { getFriendIdsWhoCanSeeUser } = require('../services/friendsService');
 
 function setupSockets(io) {
   // Temporary 25s queue for calls to briefly disconnected/reconnecting members + missed call alerts
@@ -26,12 +27,17 @@ function setupSockets(io) {
   io.on('connection', (socket) => {
     console.log(`Socket connected: ${socket.id}`);
 
-    // Register device user room so calls reach user on any screen
-    socket.on('register-user', ({ userId, userName }) => {
+    // Register device user room so calls & live friend updates reach user on any screen
+    socket.on('register-user', ({ userId, userName, userAvatar, friendCode }) => {
       if (!userId) return;
       socket.userId = userId;
       if (userName) socket.userName = userName;
       socket.join(`user-${userId}`);
+      if (userName || friendCode) {
+        try {
+          db.ensureGuestUser(userId, userName, userAvatar, null, undefined, friendCode);
+        } catch {}
+      }
       deliverPendingForUser(socket, userId);
     });
 
@@ -207,6 +213,105 @@ function setupSockets(io) {
         }
       } catch (err) {
         console.error('Location update error:', err);
+      }
+    });
+
+    // Global App-Active live location & travel presence for Accepted Friends (idle / solo travel / group trip)
+    socket.on('presence-location-update', (data) => {
+      const {
+        userId,
+        userName,
+        userAvatar,
+        friendCode,
+        lat,
+        lng,
+        speed,
+        batteryLevel,
+        activityMode,
+        destinationName,
+        destLat,
+        destLng,
+        tripName
+      } = data || {};
+      if (!userId) return;
+
+      socket.userId = userId;
+      if (userName) socket.userName = userName;
+      socket.join(`user-${userId}`);
+
+      try {
+        db.ensureGuestUser(userId, userName, userAvatar, null, undefined, friendCode);
+
+        const cleanMode = ['idle', 'travel', 'group_trip'].includes(activityMode) ? activityMode : 'idle';
+        const hasCoords =
+          lat != null &&
+          lng != null &&
+          Number.isFinite(Number(lat)) &&
+          Number.isFinite(Number(lng)) &&
+          !(Number(lat) === 0 && Number(lng) === 0);
+        const nowIso = new Date().toISOString();
+
+        db.prepare(
+          `
+          INSERT INTO user_live_status (
+            user_id, lat, lng, speed, battery_level, is_online, activity_mode, destination_name, dest_lat, dest_lng, trip_name, last_updated
+          )
+          VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET
+            lat = COALESCE(excluded.lat, user_live_status.lat),
+            lng = COALESCE(excluded.lng, user_live_status.lng),
+            speed = excluded.speed,
+            battery_level = excluded.battery_level,
+            is_online = 1,
+            activity_mode = excluded.activity_mode,
+            destination_name = excluded.destination_name,
+            dest_lat = excluded.dest_lat,
+            dest_lng = excluded.dest_lng,
+            trip_name = excluded.trip_name,
+            last_updated = excluded.last_updated
+          `
+        ).run(
+          userId,
+          hasCoords ? Number(lat) : null,
+          hasCoords ? Number(lng) : null,
+          Number.isFinite(Number(speed)) ? Number(speed) : 0,
+          Number.isFinite(Number(batteryLevel)) ? Number(batteryLevel) : 100,
+          cleanMode,
+          String(destinationName || '').trim(),
+          destLat != null && Number.isFinite(Number(destLat)) ? Number(destLat) : null,
+          destLng != null && Number.isFinite(Number(destLng)) ? Number(destLng) : null,
+          String(tripName || '').trim(),
+          nowIso
+        );
+
+        const latest = db
+          .prepare('SELECT lat, lng, speed, battery_level, activity_mode, destination_name, dest_lat, dest_lng, trip_name, last_updated FROM user_live_status WHERE user_id = ?')
+          .get(userId);
+
+        const friendIds = getFriendIdsWhoCanSeeUser(userId);
+        if (friendIds.length > 0 && latest) {
+          const payload = {
+            friendId: userId,
+            name: userName || undefined,
+            avatar: userAvatar || undefined,
+            lat: latest.lat,
+            lng: latest.lng,
+            speed: latest.speed ?? 0,
+            batteryLevel: latest.battery_level ?? 100,
+            isOnline: true,
+            activityMode: latest.activity_mode || 'idle',
+            destinationName: latest.destination_name || '',
+            destLat: latest.dest_lat,
+            destLng: latest.dest_lng,
+            tripName: latest.trip_name || '',
+            lastUpdated: latest.last_updated || nowIso
+          };
+          for (const fid of friendIds) {
+            io.to(`user-${fid}`).emit('friend-live-update', payload);
+          }
+        }
+      } catch (err) {
+        console.error('Presence update error:', err);
       }
     });
 
@@ -463,6 +568,18 @@ function setupSockets(io) {
             });
           } else {
             db.prepare('UPDATE location_sessions SET is_online = 0 WHERE user_id = ?').run(socket.userId);
+          }
+
+          const nowIso = new Date().toISOString();
+          db.prepare(
+            "UPDATE user_live_status SET is_online = 0, activity_mode = 'idle', last_updated = ? WHERE user_id = ?"
+          ).run(nowIso, socket.userId);
+          const friendIds = getFriendIdsWhoCanSeeUser(socket.userId);
+          for (const fid of friendIds) {
+            io.to(`user-${fid}`).emit('friend-live-offline', {
+              friendId: socket.userId,
+              lastUpdated: nowIso
+            });
           }
         } catch (err) {}
       }

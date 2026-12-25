@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Compass, Battery, Wifi, WifiOff, Users, User as UserIcon, Bell, CheckCheck } from 'lucide-react';
+import { Compass, Battery, Wifi, WifiOff, Users, User as UserIcon, Bell, CheckCheck, UserPlus } from 'lucide-react';
 import { User, Trip, GroupNotification } from '../types';
 import { useBackHandler } from '../utils/backNavigation';
 
@@ -12,6 +12,10 @@ interface NavbarProps {
   onClearNotifications?: () => void;
   onMarkNotificationsRead?: () => void;
   onOpenPreferences: () => void;
+  onOpenFriends?: () => void;
+  friendRequestCount?: number;
+  onlineFriendCount?: number;
+  isFriendsActive?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -22,7 +26,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   notifications = [],
   onClearNotifications,
   onMarkNotificationsRead,
-  onOpenPreferences
+  onOpenPreferences,
+  onOpenFriends,
+  friendRequestCount = 0,
+  onlineFriendCount = 0,
+  isFriendsActive = false
 }) => {
   const [showNotifPanel, setShowNotifPanel] = useState(false);
   useBackHandler(showNotifPanel, () => setShowNotifPanel(false), 92);
@@ -36,7 +44,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     missed_call: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
     arrived: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50',
     pitstop: 'bg-amber-500/25 text-amber-200 border-amber-400/50',
-    convoy: 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+    convoy: 'bg-rose-500/25 text-rose-200 border-rose-400/50',
+    friend: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40'
   };
   return (
     <header className="shrink-0 z-40 h-14 bg-slate-900/95 backdrop-blur-md border-b border-slate-800/90 px-3 sm:px-4 flex items-center justify-between gap-2 select-none">
@@ -86,6 +95,30 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className="font-mono">{batteryLevel}%</span>
           </div>
         </div>
+
+        {/* Friends Live Radar Button */}
+        {onOpenFriends && (
+          <button
+            type="button"
+            onClick={onOpenFriends}
+            className={`relative w-9 h-9 rounded-full border flex items-center justify-center transition-colors active:scale-95 shrink-0 ${
+              isFriendsActive
+                ? 'bg-indigo-600 text-white border-indigo-400 shadow-md shadow-indigo-600/30'
+                : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border-slate-700/80'
+            }`}
+            title="Live Friends"
+            aria-label="Open Live Friends"
+          >
+            <UserPlus className="w-4 h-4" />
+            {friendRequestCount > 0 ? (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center">
+                {friendRequestCount > 9 ? '9+' : friendRequestCount}
+              </span>
+            ) : onlineFriendCount > 0 ? (
+              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-slate-900" />
+            ) : null}
+          </button>
+        )}
 
         {/* Group Notifications Bell */}
         <div className="relative">

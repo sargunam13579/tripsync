@@ -21,9 +21,21 @@ import {
   MicOff,
   Phone,
   Video,
-  MessageCircle
+  MessageCircle,
+  Navigation
 } from 'lucide-react';
-import { Place, TripMember, TripStop, MeetingPoint, User, PitStopAlert, PitStopType, MemberSelectedRoute } from '../types';
+import {
+  Place,
+  TripMember,
+  TripStop,
+  MeetingPoint,
+  User,
+  PitStopAlert,
+  PitStopType,
+  MemberSelectedRoute,
+  LiveFriend,
+  FriendActivityState
+} from '../types';
 import { DirectionModal, MapTravelMode } from './DirectionModal';
 import { StreetViewModal } from './StreetViewModal';
 import { OfflineMapModal } from './OfflineMapModal';
@@ -140,6 +152,7 @@ const createNavArrowIcon = (accentColor = '#2563eb', borderColor = '#1e3a8a') =>
 interface ColocatedMemberItem {
   id: string;
   isSelf: boolean;
+  isFriend?: boolean;
   name: string;
   avatar?: string;
   color: string;
@@ -149,6 +162,8 @@ interface ColocatedMemberItem {
   speed: number;
   battery: number;
   isOnline: boolean;
+  activityLabel?: string;
+  lastUpdated?: string | null;
 }
 
 /**
@@ -429,6 +444,11 @@ function MemberTagCard({
                 Admin
               </span>
             )}
+            {member.isFriend && (
+              <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-400/40 shrink-0">
+                Friend
+              </span>
+            )}
           </div>
 
           <div className="flex items-center flex-wrap gap-1.5 mt-1">
@@ -439,6 +459,13 @@ function MemberTagCard({
               {formatDistanceToYou(member, userLocation)}
             </span>
           </div>
+
+          {member.activityLabel && (
+            <div className="flex items-center gap-1 mt-1 text-[10.5px] font-semibold text-cyan-300 truncate">
+              <Navigation className="w-3 h-3 shrink-0" />
+              <span className="truncate">{member.activityLabel}</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -468,17 +495,23 @@ function MemberTagCard({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            disabled={!hasActiveTrip}
+            disabled={!hasActiveTrip || Boolean(member.isFriend)}
             onClick={(e) => {
               e.stopPropagation();
-              if (hasActiveTrip) onOpenChat();
+              if (hasActiveTrip && !member.isFriend) onOpenChat();
             }}
             className={`${actionSizeClass} rounded-full flex items-center justify-center transition-all active:scale-90 ${
-              hasActiveTrip
+              hasActiveTrip && !member.isFriend
                 ? 'bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-400/40 shadow-md'
                 : 'bg-slate-800/70 text-slate-500 border border-slate-700/60 opacity-45 cursor-not-allowed'
             }`}
-            title={hasActiveTrip ? 'Group Chat' : 'Join a group trip to chat'}
+            title={
+              member.isFriend
+                ? 'Use Group Trip to chat with group members'
+                : hasActiveTrip
+                  ? 'Group Chat'
+                  : 'Join a group trip to chat'
+            }
             aria-label="Open group chat"
           >
             <MessageCircle className={iconSizeClass} />
@@ -1647,6 +1680,7 @@ interface MapViewProps {
   hasActiveTrip?: boolean;
   isKeyboardOpen?: boolean;
   groupMembers?: TripMember[];
+  liveFriends?: LiveFriend[];
   places?: Place[];
   stops?: TripStop[];
   meetingPointSuggestion?: MeetingPoint | null;
@@ -1664,6 +1698,7 @@ interface MapViewProps {
   isVisible?: boolean;
   onDirectionsModeChange?: (active: boolean) => void;
   onNavigationModeChange?: (navigating: boolean) => void;
+  onActivityStatusChange?: (activity: FriendActivityState) => void;
   onOpenChat?: () => void;
   onCallMember?: (member: TripMember, callType: 'voice' | 'video') => void;
   onSelectPlaceToNavigate?: (place: { lat: number; lng: number; name: string }) => void;
@@ -1683,6 +1718,7 @@ export const MapView: React.FC<MapViewProps> = ({
   hasActiveTrip = false,
   isKeyboardOpen = false,
   groupMembers = [],
+  liveFriends = [],
   places = [],
   stops = [],
   meetingPointSuggestion,
@@ -1695,6 +1731,7 @@ export const MapView: React.FC<MapViewProps> = ({
   isVisible = true,
   onDirectionsModeChange,
   onNavigationModeChange,
+  onActivityStatusChange,
   onOpenChat,
   onCallMember,
   onSelectPlaceToNavigate,
@@ -2209,6 +2246,56 @@ export const MapView: React.FC<MapViewProps> = ({
     onNavigationModeChange?.(isNavigating);
   }, [isNavigating, onNavigationModeChange]);
 
+  const activeDestName = routeDestination?.name || '';
+  const activeDestLat = routeDestination?.lat ?? null;
+  const activeDestLng = routeDestination?.lng ?? null;
+
+  useEffect(() => {
+    if (!onActivityStatusChange) return;
+    if (hasActiveTrip && isGroupTripRoute && (isDirectionsMode || isNavigating) && activeDestName) {
+      onActivityStatusChange({
+        activityMode: 'group_trip',
+        destinationName: activeDestName,
+        destLat: activeDestLat,
+        destLng: activeDestLng,
+        tripName: ''
+      });
+    } else if ((isDirectionsMode || isNavigating) && activeDestName) {
+      onActivityStatusChange({
+        activityMode: 'travel',
+        destinationName: activeDestName,
+        destLat: activeDestLat,
+        destLng: activeDestLng,
+        tripName: ''
+      });
+    } else if (hasActiveTrip) {
+      onActivityStatusChange({
+        activityMode: 'group_trip',
+        destinationName: '',
+        destLat: null,
+        destLng: null,
+        tripName: ''
+      });
+    } else {
+      onActivityStatusChange({
+        activityMode: 'idle',
+        destinationName: '',
+        destLat: null,
+        destLng: null,
+        tripName: ''
+      });
+    }
+  }, [
+    hasActiveTrip,
+    isGroupTripRoute,
+    isDirectionsMode,
+    isNavigating,
+    activeDestName,
+    activeDestLat,
+    activeDestLng,
+    onActivityStatusChange
+  ]);
+
   // Handle external Locate requests from Convoy Alert / Leaderboard / Pit-Stop banners
   const lastExtFocusSeqRef = useRef<number>(0);
   useEffect(() => {
@@ -2443,6 +2530,35 @@ export const MapView: React.FC<MapViewProps> = ({
       });
     }
 
+    // Add standalone Accepted Friends who are not already represented as active group members
+    const groupIdSet = new Set(hasActiveTrip ? groupMembers.map((m) => m.id) : []);
+    liveFriends.forEach((f) => {
+      if (!f.theyShareWithMe || f.lat == null || f.lng == null) return;
+      if (f.friendId === currentUser?.id || groupIdSet.has(f.friendId)) return;
+      const activityLabel =
+        f.activityMode === 'group_trip'
+          ? `Trip${f.tripName ? `: ${f.tripName}` : ''}${f.destinationName ? ` -> ${f.destinationName}` : ''}`
+          : f.activityMode === 'travel' && f.destinationName
+            ? `Traveling to ${f.destinationName}`
+            : undefined;
+      people.push({
+        id: f.friendId,
+        isSelf: false,
+        isFriend: true,
+        name: f.name,
+        avatar: f.avatar,
+        color: f.isOnline ? '#06b6d4' : '#64748b',
+        lat: f.lat,
+        lng: f.lng,
+        role: 'member',
+        speed: f.speed ?? 0,
+        battery: f.batteryLevel ?? 100,
+        isOnline: f.isOnline,
+        activityLabel,
+        lastUpdated: f.lastUpdated
+      });
+    });
+
     const visited = new Array(people.length).fill(false);
     const clusters: { key: string; lat: number; lng: number; containsSelf: boolean; items: ColocatedMemberItem[] }[] = [];
 
@@ -2485,7 +2601,7 @@ export const MapView: React.FC<MapViewProps> = ({
     }
 
     return clusters;
-  }, [userLocation, hasActiveTrip, groupMembers, currentUser?.id, currentUser?.name, currentUser?.avatar, userAccentColor, userSpeed, batteryLevel, memberColorMap]);
+  }, [userLocation, hasActiveTrip, groupMembers, liveFriends, currentUser?.id, currentUser?.name, currentUser?.avatar, userAccentColor, userSpeed, batteryLevel, memberColorMap]);
 
   const openSingleMemberTag = (memberId: string, clusterKey: string) => {
     setShowMapLayerMenu(false);
@@ -2504,7 +2620,7 @@ export const MapView: React.FC<MapViewProps> = ({
   };
 
   const handleCallFromMap = (item: ColocatedMemberItem, callType: 'voice' | 'video') => {
-    if (!onCallMember || item.isSelf || !hasActiveTrip) return;
+    if (!onCallMember || item.isSelf || (!hasActiveTrip && !item.isFriend)) return;
     const existing = groupMembers.find((m) => m.id === item.id);
     const memberPayload: TripMember = existing || {
       id: item.id,
@@ -4573,7 +4689,7 @@ export const MapView: React.FC<MapViewProps> = ({
             member={activeTagData.member}
             userLocation={userLocation}
             hasActiveTrip={hasActiveTrip}
-            canCall={!activeTagData.member.isSelf && hasActiveTrip && Boolean(onCallMember)}
+            canCall={!activeTagData.member.isSelf && (hasActiveTrip || Boolean(activeTagData.member.isFriend)) && Boolean(onCallMember)}
             clusterSize={activeTagData.parentCluster?.items.length || 1}
             onFocusCluster={
               activeTagData.parentCluster && activeTagData.parentCluster.items.length > 1
@@ -4633,7 +4749,7 @@ export const MapView: React.FC<MapViewProps> = ({
                 member={item}
                 userLocation={userLocation}
                 hasActiveTrip={hasActiveTrip}
-                canCall={!item.isSelf && hasActiveTrip && Boolean(onCallMember)}
+                canCall={!item.isSelf && (hasActiveTrip || Boolean(item.isFriend)) && Boolean(onCallMember)}
                 onSelectMember={() => {
                   setRecenterTarget({ lat: item.lat, lng: item.lng, seq: Date.now() });
                   openSingleMemberTag(item.id, activeTagData.clusterKey);

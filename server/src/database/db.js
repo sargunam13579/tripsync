@@ -280,7 +280,36 @@ function initSchema() {
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS friend_links (
+      id TEXT PRIMARY KEY,
+      requester_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      requester_share INTEGER NOT NULL DEFAULT 1,
+      recipient_share INTEGER NOT NULL DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(requester_id, recipient_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS user_live_status (
+      user_id TEXT PRIMARY KEY,
+      lat REAL,
+      lng REAL,
+      speed REAL DEFAULT 0,
+      battery_level REAL DEFAULT 100,
+      is_online INTEGER DEFAULT 0,
+      activity_mode TEXT DEFAULT 'idle',
+      destination_name TEXT DEFAULT '',
+      dest_lat REAL,
+      dest_lng REAL,
+      trip_name TEXT DEFAULT '',
+      last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_trip_code ON trips(trip_code);
+    CREATE INDEX IF NOT EXISTS idx_friend_links_req ON friend_links(requester_id, status);
+    CREATE INDEX IF NOT EXISTS idx_friend_links_rec ON friend_links(recipient_id, status);
     CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
     CREATE INDEX IF NOT EXISTS idx_stops_trip ON trip_stops(trip_id);
     CREATE INDEX IF NOT EXISTS idx_trip_history_user ON trip_history(user_id, finished_at);
@@ -306,8 +335,32 @@ try { db.exec('ALTER TABLE messages ADD COLUMN is_pinned INTEGER DEFAULT 0'); } 
 try { db.exec('ALTER TABLE messages ADD COLUMN pinned_by TEXT'); } catch {}
 try { db.exec('ALTER TABLE location_sessions ADD COLUMN route_json TEXT'); } catch {}
 try { db.exec('ALTER TABLE location_sessions ADD COLUMN route_updated_at TEXT'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN friend_code TEXT'); } catch {}
+try { db.exec('CREATE INDEX IF NOT EXISTS idx_users_friend_code ON users(friend_code)'); } catch {}
 
-db.ensureGuestUser = function ensureGuestUser(userId, userName, userAvatar, userAge, userGender) {
+function deriveDeterministicFriendCode(userId) {
+  let h = 2166136261;
+  const s = String(userId || 'tripsync');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const code = (h >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(-6);
+  return `TS-${code}`;
+}
+
+db.normalizeFriendCode = function normalizeFriendCode(raw) {
+  const clean = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '');
+  if (!clean) return '';
+  if (clean.startsWith('TS-')) return clean;
+  if (clean.startsWith('TS') && clean.length >= 6) return `TS-${clean.slice(2)}`;
+  return `TS-${clean}`;
+};
+
+db.ensureGuestUser = function ensureGuestUser(userId, userName, userAvatar, userAge, userGender, friendCode) {
   if (!userId) return;
   const cleanName = (userName && String(userName).trim()) || 'Traveler';
   const safeEmail = `${String(userId).replace(/[^a-zA-Z0-9._-]/g, '_')}@guest.tripsync.app`;
@@ -316,25 +369,28 @@ db.ensureGuestUser = function ensureGuestUser(userId, userName, userAvatar, user
   const parsedAge = userAge !== undefined && userAge !== null && userAge !== '' ? parseInt(userAge, 10) : null;
   const cleanAge = Number.isFinite(parsedAge) && parsedAge > 0 ? parsedAge : null;
   const cleanGender = userGender ? String(userGender).trim() : '';
+  const cleanCode = db.normalizeFriendCode(friendCode) || deriveDeterministicFriendCode(userId);
 
-  const existingUser = db.prepare('SELECT id, name, avatar, age, gender FROM users WHERE id = ?').get(userId);
+  const existingUser = db.prepare('SELECT id, name, avatar, age, gender, friend_code FROM users WHERE id = ?').get(userId);
   if (!existingUser) {
     db.prepare(
-      'INSERT OR IGNORE INTO users (id, name, email, password_hash, avatar, age, gender) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(userId, cleanName, safeEmail, 'guest-no-auth', avatarUrl, cleanAge, cleanGender);
+      'INSERT OR IGNORE INTO users (id, name, email, password_hash, avatar, age, gender, friend_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(userId, cleanName, safeEmail, 'guest-no-auth', avatarUrl, cleanAge, cleanGender, cleanCode);
   } else {
     const nextName = userName && String(userName).trim() ? cleanName : existingUser.name;
     const nextAvatar = userAvatar ? userAvatar : existingUser.avatar;
     const nextAge = cleanAge !== null ? cleanAge : existingUser.age;
     const nextGender = userGender !== undefined ? cleanGender : existingUser.gender;
+    const nextCode = db.normalizeFriendCode(friendCode) || existingUser.friend_code || cleanCode;
     if (
       nextName !== existingUser.name ||
       nextAvatar !== existingUser.avatar ||
       nextAge !== existingUser.age ||
-      nextGender !== existingUser.gender
+      nextGender !== existingUser.gender ||
+      nextCode !== existingUser.friend_code
     ) {
-      db.prepare('UPDATE users SET name = ?, avatar = ?, age = ?, gender = ? WHERE id = ?')
-        .run(nextName, nextAvatar, nextAge, nextGender, userId);
+      db.prepare('UPDATE users SET name = ?, avatar = ?, age = ?, gender = ?, friend_code = ? WHERE id = ?')
+        .run(nextName, nextAvatar, nextAge, nextGender, nextCode, userId);
     }
   }
 };

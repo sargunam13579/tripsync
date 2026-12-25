@@ -3,6 +3,7 @@ export interface User {
   name: string;
   email: string;
   avatar: string;
+  friend_code?: string;
   age?: number | null;
   gender?: string;
 }
@@ -201,11 +202,49 @@ export interface PitStopAlert {
 
 export interface GroupNotification {
   id: string;
-  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call' | 'arrived' | 'pitstop' | 'convoy';
+  type: 'joined' | 'left' | 'online' | 'offline' | 'missed_call' | 'arrived' | 'pitstop' | 'convoy' | 'friend';
   userName: string;
   message: string;
   timestamp: string;
   read: boolean;
+}
+
+export interface FriendActivityState {
+  activityMode: 'idle' | 'travel' | 'group_trip';
+  destinationName: string;
+  destLat: number | null;
+  destLng: number | null;
+  tripName: string;
+}
+
+export interface LiveFriend {
+  linkId: string;
+  friendId: string;
+  name: string;
+  avatar: string;
+  friendCode: string;
+  theyShareWithMe: boolean;
+  iShareWithThem: boolean;
+  lat: number | null;
+  lng: number | null;
+  speed: number;
+  batteryLevel: number;
+  isOnline: boolean;
+  activityMode: 'idle' | 'travel' | 'group_trip' | 'paused';
+  destinationName: string;
+  destLat: number | null;
+  destLng: number | null;
+  tripName: string;
+  lastUpdated: string | null;
+}
+
+export interface FriendRequestItem {
+  requestId: string;
+  userId: string;
+  name: string;
+  avatar: string;
+  friendCode: string;
+  createdAt?: string;
 }
 
 export interface TripHistoryItem {

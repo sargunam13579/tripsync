@@ -11,6 +11,7 @@ import { ExpenseManager } from './components/ExpenseManager';
 import { GroupChat } from './components/GroupChat';
 import { SOSModule } from './components/SOSModule';
 import { ProfilePage } from './components/ProfilePage';
+import { FriendsPage } from './components/FriendsPage';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
 import { CallModal, ActiveCallSession } from './components/CallModal';
 import {
@@ -32,7 +33,10 @@ import {
   TripHistoryItem,
   PitStopAlert,
   PitStopType,
-  MemberSelectedRoute
+  MemberSelectedRoute,
+  LiveFriend,
+  FriendRequestItem,
+  FriendActivityState
 } from './types';
 import { api, getSocket } from './services/api';
 import {
@@ -57,26 +61,48 @@ import {
   mergeTripHistoryLists,
   saveLocalTripHistoryEntry,
   deleteLocalTripHistoryEntry,
-  buildLocalTripHistoryEntry
+  buildLocalTripHistoryEntry,
+  getLocalFriendsBackup,
+  saveLocalFriendsBackup
 } from './utils/localStore';
 
 const ACTIVE_TRIP_KEY = 'tripsync_active_trip_id';
 const DEVICE_USER_KEY = 'tripsync_device_user';
+
+function deriveDeterministicFriendCode(userId: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < userId.length; i++) {
+    h ^= userId.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const code = (h >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(-6);
+  return `TS-${code}`;
+}
 
 function getOrCreateDeviceUser(): User {
   try {
     const raw = localStorage.getItem(DEVICE_USER_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed?.id && parsed?.name) return parsed;
+      if (parsed?.id && parsed?.name) {
+        if (!parsed.friend_code) {
+          parsed.friend_code = deriveDeterministicFriendCode(parsed.id);
+          try {
+            localStorage.setItem(DEVICE_USER_KEY, JSON.stringify(parsed));
+          } catch {}
+        }
+        return parsed;
+      }
     }
   } catch {}
   const suffix = Math.random().toString(36).slice(2, 8);
+  const id = `usr-${Date.now().toString(36)}-${suffix}`;
   const created: User = {
-    id: `usr-${Date.now().toString(36)}-${suffix}`,
+    id,
     name: 'Traveler',
     email: `traveler-${suffix}@tripsync.app`,
-    avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=TripSync-${suffix}`
+    avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=TripSync-${suffix}`,
+    friend_code: deriveDeterministicFriendCode(id)
   };
   try {
     localStorage.setItem(DEVICE_USER_KEY, JSON.stringify(created));
@@ -115,6 +141,17 @@ export function App() {
   const [sosBanner, setSosBanner] = useState<{ userName: string; lat: number; lng: number } | null>(null);
   const [notifications, setNotifications] = useState<GroupNotification[]>([]);
   const [activeToast, setActiveToast] = useState<GroupNotification | null>(null);
+  const [friends, setFriends] = useState<LiveFriend[]>(() => getLocalFriendsBackup(user.id));
+  const [incomingFriendRequests, setIncomingFriendRequests] = useState<FriendRequestItem[]>([]);
+  const [outgoingFriendRequests, setOutgoingFriendRequests] = useState<FriendRequestItem[]>([]);
+  const [pendingFriendCodePrefill, setPendingFriendCodePrefill] = useState<string | null>(null);
+  const [friendActivity, setFriendActivity] = useState<FriendActivityState>({
+    activityMode: 'idle',
+    destinationName: '',
+    destLat: null,
+    destLng: null,
+    tripName: ''
+  });
   const [tripHistory, setTripHistory] = useState<TripHistoryItem[]>(() => getLocalTripHistory(user.id));
   const [aiChatHistory, setAiChatHistory] = useState<AIChatMessage[]>([
     {
@@ -265,8 +302,10 @@ export function App() {
     };
   }, []);
 
-  const liveSyncRef = useRef({ user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips });
-  liveSyncRef.current = { user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips };
+  const liveSyncRef = useRef({ user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips, friends, friendActivity });
+  liveSyncRef.current = { user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips, friends, friendActivity };
+  const removedFriendIdsRef = useRef<Set<string>>(new Set());
+  const lastPresenceEmitAtRef = useRef<number>(0);
   const prevMembersSnapRef = useRef<{ tripId: string; members: TripMember[] } | null>(null);
   const lastNotifRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
   const toastTimerRef = useRef<any>(null);
@@ -289,7 +328,8 @@ export function App() {
         missed_call: `${cleanName} missed call`,
         arrived: `🎉 ${cleanName} arrived at the destination`,
         pitstop: `${cleanName} sent a pit-stop alert`,
-        convoy: `⚠️ ${cleanName} is separated from the group`
+        convoy: `⚠️ ${cleanName} is separated from the group`,
+        friend: `${cleanName} sent a Friend Live request`
       };
       const entry: GroupNotification = {
         id: `notif-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -455,13 +495,63 @@ export function App() {
     [refreshExpenses]
   );
 
+  const applyFriendsPayload = useCallback(
+    (uId: string, data: any) => {
+      if (Array.isArray(data?.friends)) {
+        setFriends(data.friends);
+        saveLocalFriendsBackup(uId, data.friends);
+      }
+      if (Array.isArray(data?.incomingRequests)) {
+        setIncomingFriendRequests(data.incomingRequests);
+      }
+      if (Array.isArray(data?.outgoingRequests)) {
+        setOutgoingFriendRequests(data.outgoingRequests);
+      }
+    },
+    []
+  );
+
+  const loadFriends = useCallback(
+    async (u: User) => {
+      try {
+        await api.post('/friends/register', {
+          userId: u.id,
+          userName: u.name,
+          userAvatar: u.avatar,
+          friendCode: u.friend_code
+        });
+        const res = await api.get(`/friends/${u.id}`, {
+          params: { name: u.name, avatar: u.avatar, friendCode: u.friend_code }
+        });
+        const serverFriends: LiveFriend[] = Array.isArray(res.data?.friends) ? res.data.friends : [];
+        const localBackup = getLocalFriendsBackup(u.id).filter(
+          (f) => !removedFriendIdsRef.current.has(f.friendId)
+        );
+        if (serverFriends.length === 0 && localBackup.length > 0) {
+          const syncRes = await api.post('/friends/sync-backup', {
+            userId: u.id,
+            userName: u.name,
+            userAvatar: u.avatar,
+            friendCode: u.friend_code,
+            backupFriends: localBackup
+          });
+          applyFriendsPayload(u.id, syncRes.data);
+        } else {
+          applyFriendsPayload(u.id, res.data);
+        }
+      } catch {}
+    },
+    [applyFriendsPayload]
+  );
+
   const loadUserContext = useCallback(
     async (u: User) => {
       try {
         const [tripsRes, contactsRes, historyRes] = await Promise.all([
           api.get(`/trips/user/${u.id}`).catch(() => ({ data: { trips: null } })),
           api.get(`/sos/contacts/${u.id}`).catch(() => ({ data: { contacts: [] } })),
-          api.get(`/trips/history/${u.id}`).catch(() => ({ data: { history: null } }))
+          api.get(`/trips/history/${u.id}`).catch(() => ({ data: { history: null } })),
+          loadFriends(u)
         ]);
         const serverTrips = tripsRes.data?.trips;
         const localTrips = getLocalTripBundles().map((b) => b.trip);
@@ -488,12 +578,22 @@ export function App() {
         }
       } catch {}
     },
-    [loadTripDetails]
+    [loadTripDetails, loadFriends]
   );
 
   const parseInviteFromUrl = useCallback((rawInput: string) => {
     const trimmed = (rawInput || '').trim();
     if (!trimmed) return;
+
+    try {
+      const parsed = new URL(trimmed);
+      const friendParam = parsed.searchParams.get('friend') || parsed.searchParams.get('friendCode');
+      if (friendParam && friendParam.trim()) {
+        setPendingFriendCodePrefill(friendParam.trim().toUpperCase());
+        setActiveTab('friends');
+        return;
+      }
+    } catch {}
 
     const currentActive = liveSyncRef.current.activeTrip || liveSyncRef.current.userTrips[0];
     const openInviteIfAllowed = (inviteData: {
@@ -1016,13 +1116,177 @@ export function App() {
     [user.id, cleanupCall]
   );
 
-  // Global Socket User Registration + WebRTC Call Signaling Listeners
+  // Broadcast App-Active Live GPS & Travel Status to Accepted Friends (idle / solo travel / group trip)
+  useEffect(() => {
+    const socket = getSocket();
+    if (!socket.connected || !user?.id) return;
+    const now = Date.now();
+    const isMovingMode = friendActivity.activityMode !== 'idle';
+    const minIntervalMs = isMovingMode ? 1000 : 2200;
+    if (now - lastPresenceEmitAtRef.current < minIntervalMs && userLocation) {
+      return;
+    }
+    lastPresenceEmitAtRef.current = now;
+
+    const effectiveDest =
+      friendActivity.destinationName ||
+      (activeTrip?.destination ? activeTrip.destination : '');
+    const effectiveMode = activeTrip ? 'group_trip' : friendActivity.activityMode;
+
+    socket.emit('presence-location-update', {
+      userId: user.id,
+      userName: user.name,
+      userAvatar: user.avatar,
+      friendCode: user.friend_code,
+      lat: userLocation?.lat ?? null,
+      lng: userLocation?.lng ?? null,
+      speed: userSpeed,
+      batteryLevel,
+      activityMode: effectiveMode,
+      destinationName: effectiveDest,
+      destLat: friendActivity.destLat ?? (activeTrip?.dest_lat ?? null),
+      destLng: friendActivity.destLng ?? (activeTrip?.dest_lng ?? null),
+      tripName: activeTrip?.name || friendActivity.tripName || ''
+    });
+  }, [
+    user?.id,
+    user?.name,
+    user?.avatar,
+    user?.friend_code,
+    userLocation?.lat,
+    userLocation?.lng,
+    userSpeed,
+    batteryLevel,
+    activeTrip?.id,
+    activeTrip?.name,
+    activeTrip?.destination,
+    activeTrip?.dest_lat,
+    activeTrip?.dest_lng,
+    friendActivity.activityMode,
+    friendActivity.destinationName,
+    friendActivity.destLat,
+    friendActivity.destLng,
+    friendActivity.tripName
+  ]);
+
+  // Global Socket User Registration, Friends Live Listeners + WebRTC Call Signaling
   useEffect(() => {
     const socket = getSocket();
     const registerUser = () => {
-      socket.emit('register-user', { userId: user.id, userName: user.name });
+      socket.emit('register-user', {
+        userId: user.id,
+        userName: user.name,
+        userAvatar: user.avatar,
+        friendCode: user.friend_code
+      });
+      const cur = liveSyncRef.current;
+      socket.emit('presence-location-update', {
+        userId: user.id,
+        userName: user.name,
+        userAvatar: user.avatar,
+        friendCode: user.friend_code,
+        lat: cur.userLocation?.lat ?? null,
+        lng: cur.userLocation?.lng ?? null,
+        speed: cur.userSpeed,
+        batteryLevel: cur.batteryLevel,
+        activityMode: cur.activeTrip ? 'group_trip' : cur.friendActivity.activityMode,
+        destinationName: cur.friendActivity.destinationName || cur.activeTrip?.destination || '',
+        destLat: cur.friendActivity.destLat ?? cur.activeTrip?.dest_lat ?? null,
+        destLng: cur.friendActivity.destLng ?? cur.activeTrip?.dest_lng ?? null,
+        tripName: cur.activeTrip?.name || cur.friendActivity.tripName || ''
+      });
+      loadFriends(user);
     };
     registerUser();
+
+    const onFriendReqReceived = (reqItem: any) => {
+      if (!reqItem?.userId) return;
+      pushNotification('friend', reqItem.name || 'Friend', `${reqItem.name || 'Traveler'} sent you a Friend Live request`);
+      loadFriends(user);
+    };
+
+    const onFriendReqAccepted = (data: any) => {
+      if (data?.byName) {
+        pushNotification('friend', data.byName, `${data.byName} accepted your Friend request`);
+      }
+      loadFriends(user);
+    };
+
+    const onFriendShareUpdated = (data: any) => {
+      if (!data?.friendId) return;
+      setFriends((prev) => {
+        const next = prev.map((f) =>
+          f.friendId === data.friendId
+            ? {
+                ...f,
+                theyShareWithMe: Boolean(data.theyShareWithMe),
+                ...(data.theyShareWithMe
+                  ? {}
+                  : { lat: null, lng: null, speed: 0, isOnline: false, activityMode: 'paused' as const, destinationName: '' })
+              }
+            : f
+        );
+        saveLocalFriendsBackup(user.id, next);
+        return next;
+      });
+      if (data.theyShareWithMe) loadFriends(user);
+    };
+
+    const onFriendRemoved = (data: any) => {
+      if (data?.friendId) {
+        removedFriendIdsRef.current.add(data.friendId);
+        setFriends((prev) => {
+          const next = prev.filter((f) => f.friendId !== data.friendId);
+          saveLocalFriendsBackup(user.id, next);
+          return next;
+        });
+      }
+      loadFriends(user);
+    };
+
+    const onFriendLiveUpdate = (data: any) => {
+      if (!data?.friendId) return;
+      setFriends((prev) => {
+        const idx = prev.findIndex((f) => f.friendId === data.friendId);
+        if (idx === -1) {
+          loadFriends(user);
+          return prev;
+        }
+        const next = prev.map((f) =>
+          f.friendId === data.friendId && f.theyShareWithMe
+            ? {
+                ...f,
+                name: data.name || f.name,
+                avatar: data.avatar || f.avatar,
+                lat: data.lat != null ? data.lat : f.lat,
+                lng: data.lng != null ? data.lng : f.lng,
+                speed: data.speed ?? 0,
+                batteryLevel: data.batteryLevel ?? f.batteryLevel,
+                isOnline: true,
+                activityMode: data.activityMode || 'idle',
+                destinationName: data.destinationName || '',
+                destLat: data.destLat ?? null,
+                destLng: data.destLng ?? null,
+                tripName: data.tripName || '',
+                lastUpdated: data.lastUpdated || new Date().toISOString()
+              }
+            : f
+        );
+        saveLocalFriendsBackup(user.id, next);
+        return next;
+      });
+    };
+
+    const onFriendLiveOffline = (data: any) => {
+      if (!data?.friendId) return;
+      setFriends((prev) =>
+        prev.map((f) =>
+          f.friendId === data.friendId
+            ? { ...f, isOnline: false, speed: 0, activityMode: 'idle', lastUpdated: data.lastUpdated || new Date().toISOString() }
+            : f
+        )
+      );
+    };
 
     const onCallOffer = (payload: any) => {
       if (!payload?.fromUserId || !payload?.sdp) return;
@@ -1095,6 +1359,12 @@ export function App() {
     };
 
     socket.on('connect', registerUser);
+    socket.on('friend-request-received', onFriendReqReceived);
+    socket.on('friend-request-accepted', onFriendReqAccepted);
+    socket.on('friend-share-updated', onFriendShareUpdated);
+    socket.on('friend-removed', onFriendRemoved);
+    socket.on('friend-live-update', onFriendLiveUpdate);
+    socket.on('friend-live-offline', onFriendLiveOffline);
     socket.on('call-offer', onCallOffer);
     socket.on('call-answer', onCallAnswer);
     socket.on('call-ice-candidate', onCallIce);
@@ -1104,6 +1374,12 @@ export function App() {
 
     return () => {
       socket.off('connect', registerUser);
+      socket.off('friend-request-received', onFriendReqReceived);
+      socket.off('friend-request-accepted', onFriendReqAccepted);
+      socket.off('friend-share-updated', onFriendShareUpdated);
+      socket.off('friend-removed', onFriendRemoved);
+      socket.off('friend-live-update', onFriendLiveUpdate);
+      socket.off('friend-live-offline', onFriendLiveOffline);
       socket.off('call-offer', onCallOffer);
       socket.off('call-answer', onCallAnswer);
       socket.off('call-ice-candidate', onCallIce);
@@ -1111,10 +1387,11 @@ export function App() {
       socket.off('call-end', onCallEnd);
       socket.off('missed-call', onMissedCall);
     };
-  }, [user.id, user.name, cleanupCall, pushNotification]);
+  }, [user.id, user.name, user.avatar, user.friend_code, cleanupCall, pushNotification, loadFriends]);
 
   const handleStartCall = async (member: TripMember, callType: 'voice' | 'video') => {
-    if (!activeTrip || member.id === user.id) return;
+    const isAcceptedFriend = liveSyncRef.current.friends.some((f) => f.friendId === member.id);
+    if ((!activeTrip && !isAcceptedFriend) || member.id === user.id) return;
     if (activeCallRef.current) return;
 
     try {
@@ -1133,7 +1410,7 @@ export function App() {
       await pc.setLocalDescription(offer);
 
       getSocket().emit('call-offer', {
-        tripId: activeTrip.id,
+        tripId: activeTrip?.id || 'friend-call',
         toUserId: member.id,
         fromUserId: user.id,
         fromUserName: user.name,
@@ -1145,6 +1422,78 @@ export function App() {
       cleanupCall();
       alert(err?.message || 'Unable to access microphone/camera for calling.');
     }
+  };
+
+  const handleSendFriendRequest = async (targetCode: string): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const res = await api.post('/friends/request', {
+        fromUserId: user.id,
+        fromName: user.name,
+        fromAvatar: user.avatar,
+        fromFriendCode: user.friend_code,
+        targetFriendCode: targetCode
+      });
+      applyFriendsPayload(user.id, res.data);
+      if (res.data?.status === 'accepted' || res.data?.status === 'already_friends') {
+        return { ok: true, message: 'Already connected! Live sharing is active.' };
+      }
+      return { ok: true, message: `Friend request sent to ${targetCode}.` };
+    } catch (err: any) {
+      return {
+        ok: false,
+        message: err?.response?.data?.error || 'Could not send request. Check internet & code.'
+      };
+    }
+  };
+
+  const handleRespondFriendRequest = async (requestId: string, action: 'accept' | 'decline') => {
+    try {
+      const res = await api.post('/friends/respond', { requestId, userId: user.id, action });
+      applyFriendsPayload(user.id, res.data);
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Unable to respond to friend request.');
+    }
+  };
+
+  const handleToggleFriendShare = async (friendId: string, share: boolean) => {
+    try {
+      const res = await api.post('/friends/toggle-share', { userId: user.id, friendId, share });
+      applyFriendsPayload(user.id, res.data);
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Unable to update sharing setting.');
+    }
+  };
+
+  const handleRemoveFriend = async (friendId: string) => {
+    removedFriendIdsRef.current.add(friendId);
+    setFriends((prev) => {
+      const next = prev.filter((f) => f.friendId !== friendId);
+      saveLocalFriendsBackup(user.id, next);
+      return next;
+    });
+    try {
+      const res = await api.delete(`/friends/${user.id}/${friendId}`);
+      applyFriendsPayload(user.id, res.data);
+    } catch {}
+  };
+
+  const handleLocateFriend = (friend: LiveFriend) => {
+    if (friend.lat == null || friend.lng == null) return;
+    setMapFocusTarget({ lat: friend.lat, lng: friend.lng, seq: Date.now() });
+    setActiveTab('map');
+  };
+
+  const handleCallFriend = (friend: LiveFriend, callType: 'voice' | 'video') => {
+    handleStartCall(
+      {
+        id: friend.friendId,
+        name: friend.name,
+        avatar: friend.avatar,
+        role: 'member',
+        is_online: friend.isOnline
+      },
+      callType
+    );
   };
 
   const handleAcceptCall = async () => {
@@ -2115,6 +2464,17 @@ export function App() {
             if (activeTab !== 'profile') setPreviousTab(activeTab);
             setActiveTab('profile');
           }}
+          onOpenFriends={() => {
+            if (activeTab === 'friends') {
+              setActiveTab(previousTab === 'friends' ? 'map' : previousTab);
+            } else {
+              if (activeTab !== 'profile') setPreviousTab(activeTab);
+              setActiveTab('friends');
+            }
+          }}
+          friendRequestCount={incomingFriendRequests.length}
+          onlineFriendCount={friends.filter((f) => f.theyShareWithMe && f.isOnline).length}
+          isFriendsActive={activeTab === 'friends'}
         />
       )}
 
@@ -2144,9 +2504,11 @@ export function App() {
                         ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
                         : activeToast.type === 'missed_call'
                           ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                          : activeToast.type === 'online'
-                            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          : activeToast.type === 'friend'
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+                            : activeToast.type === 'online'
+                              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
               }`}
             >
               {activeToast.type}
@@ -2276,6 +2638,7 @@ export function App() {
             isVisible={activeTab === 'map'}
             onDirectionsModeChange={setIsMapDirectionsActive}
             onNavigationModeChange={setIsMapNavigating}
+            onActivityStatusChange={setFriendActivity}
             onOpenChat={() => setActiveTab('chat')}
             onCallMember={handleStartCall}
             userLocation={userLocation}
@@ -2288,6 +2651,7 @@ export function App() {
             hasActiveTrip={!!activeTrip}
             isKeyboardOpen={isKeyboardOpen}
             groupMembers={groupMembers}
+            liveFriends={friends}
             places={places}
             stops={stops}
             meetingPointSuggestion={activeMeetingPoint}
@@ -2406,6 +2770,25 @@ export function App() {
               setUserLocation({ lat, lng });
               setActiveTab('map');
             }}
+          />
+        )}
+
+        {!showAnalyticsModal && activeTab === 'friends' && (
+          <FriendsPage
+            currentUser={user}
+            friends={friends}
+            incomingRequests={incomingFriendRequests}
+            outgoingRequests={outgoingFriendRequests}
+            userLocation={userLocation}
+            pendingCodePrefill={pendingFriendCodePrefill}
+            onConsumeCodePrefill={() => setPendingFriendCodePrefill(null)}
+            onSendRequest={handleSendFriendRequest}
+            onRespondRequest={handleRespondFriendRequest}
+            onToggleShare={handleToggleFriendShare}
+            onRemoveFriend={handleRemoveFriend}
+            onLocateFriend={handleLocateFriend}
+            onCallFriend={handleCallFriend}
+            onBackToMap={() => setActiveTab(previousTab === 'friends' ? 'map' : previousTab)}
           />
         )}
 
