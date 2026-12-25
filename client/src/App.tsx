@@ -35,7 +35,13 @@ import {
   MemberSelectedRoute
 } from './types';
 import { api, getSocket } from './services/api';
-import { watchAccurateLocation, getAccurateCurrentLocation, getLastKnownLocation } from './utils/gps';
+import {
+  watchAccurateLocation,
+  getAccurateCurrentLocation,
+  getLastKnownLocation,
+  nudgeLocationWatch,
+  setKeepScreenOn
+} from './utils/gps';
 import { getDistanceKm } from './utils/geo';
 import { dispatchBackAction, useBackHandler } from './utils/backNavigation';
 import { geocodeSearch } from './utils/geocode';
@@ -259,8 +265,8 @@ export function App() {
     };
   }, []);
 
-  const liveSyncRef = useRef({ user, userLocation, batteryLevel, activeTrip, userTrips });
-  liveSyncRef.current = { user, userLocation, batteryLevel, activeTrip, userTrips };
+  const liveSyncRef = useRef({ user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips });
+  liveSyncRef.current = { user, userLocation, userSpeed, batteryLevel, activeTrip, userTrips };
   const prevMembersSnapRef = useRef<{ tripId: string; members: TripMember[] } | null>(null);
   const lastNotifRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
   const toastTimerRef = useRef<any>(null);
@@ -544,6 +550,7 @@ export function App() {
     });
 
     let listenerHandle: any = null;
+    let resumeHandle: any = null;
     if (Capacitor.isNativePlatform()) {
       CapacitorApp.getLaunchUrl()
         .then((res) => {
@@ -555,6 +562,15 @@ export function App() {
       })
         .then((h) => {
           listenerHandle = h;
+        })
+        .catch(() => {});
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          nudgeLocationWatch();
+        }
+      })
+        .then((h) => {
+          resumeHandle = h;
         })
         .catch(() => {});
     }
@@ -577,13 +593,21 @@ export function App() {
         .catch(() => {});
     }
 
-    const handleOnline = () => setIsOnline(true);
+    const handleOnline = () => {
+      setIsOnline(true);
+      nudgeLocationWatch();
+      const s = getSocket();
+      if (!s.connected) {
+        s.connect();
+      }
+    };
     const handleOffline = () => setIsOnline(false);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
     return () => {
       listenerHandle?.remove?.();
+      resumeHandle?.remove?.();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -599,19 +623,30 @@ export function App() {
     });
   }, []);
 
+  // Keep screen awake during active Turn-by-Turn Navigation so Android never sleeps/throttles live GPS while driving
+  useEffect(() => {
+    const keepAwake = activeTab === 'map' && isMapNavigating;
+    setKeepScreenOn(keepAwake);
+    return () => {
+      if (keepAwake) setKeepScreenOn(false);
+    };
+  }, [activeTab, isMapNavigating]);
+
   // Broadcast live location to trip room whenever GPS/trip updates (always on)
   useEffect(() => {
     if (!activeTrip || !user || !userLocation) return;
     const socket = getSocket();
-    socket.emit('location-update', {
-      tripId: activeTrip.id,
-      userId: user.id,
-      lat: userLocation.lat,
-      lng: userLocation.lng,
-      speed: userSpeed,
-      batteryLevel,
-      sharingActive: true
-    });
+    if (socket.connected) {
+      socket.emit('location-update', {
+        tripId: activeTrip.id,
+        userId: user.id,
+        lat: userLocation.lat,
+        lng: userLocation.lng,
+        speed: userSpeed,
+        batteryLevel,
+        sharingActive: true
+      });
+    }
   }, [activeTrip?.id, user?.id, userLocation?.lat, userLocation?.lng, userSpeed, batteryLevel]);
 
   // WebSockets real-time sync setup + reconnect + periodic member sync
@@ -621,14 +656,14 @@ export function App() {
 
     const joinRoom = () => {
       socket.emit('join-trip', { tripId: activeTrip.id, userId: user.id, userName: user.name });
-      const { userLocation: curLoc, batteryLevel: curBat } = liveSyncRef.current;
+      const { userLocation: curLoc, userSpeed: curSpeed, batteryLevel: curBat } = liveSyncRef.current;
       if (curLoc) {
         socket.emit('location-update', {
           tripId: activeTrip.id,
           userId: user.id,
           lat: curLoc.lat,
           lng: curLoc.lng,
-          speed: userSpeed,
+          speed: curSpeed,
           batteryLevel: curBat,
           sharingActive: true
         });
@@ -814,6 +849,8 @@ export function App() {
     if (Capacitor.isNativePlatform()) {
       CapacitorApp.addListener('appStateChange', ({ isActive }) => {
         if (isActive) {
+          nudgeLocationWatch();
+          if (!socket.connected) socket.connect();
           joinRoom();
           loadTripDetails(activeTrip.id);
         }

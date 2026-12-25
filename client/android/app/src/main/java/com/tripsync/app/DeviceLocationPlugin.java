@@ -1,19 +1,29 @@
 package com.tripsync.app;
 
+import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -28,6 +38,7 @@ import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.ContextCompat;
 import androidx.core.location.LocationManagerCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -36,7 +47,10 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.android.gms.common.api.ResolvableApiException;
+import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
 import com.google.android.gms.location.LocationServices;
 import com.google.android.gms.location.LocationSettingsRequest;
 import com.google.android.gms.location.Priority;
@@ -63,6 +77,18 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
     private long lastEmitMs = 0L;
     private double lastEmittedDeg = -1.0;
 
+    private FusedLocationProviderClient fusedLocationClient;
+    private LocationCallback fusedLocationCallback;
+    private LocationManager systemLocationManager;
+    private LocationListener hardwareGpsListener;
+    private BroadcastReceiver locationModeReceiver;
+    private boolean receiverRegistered = false;
+    private boolean locationWatchRequested = false;
+    private boolean fusedWatchRegistered = false;
+    private boolean gpsWatchRegistered = false;
+    private long lastHardwareGpsFixMs = 0L;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
     private boolean isSystemLocationEnabled() {
         Context ctx = getContext();
         if (ctx == null) return false;
@@ -80,13 +106,233 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
                     PluginCall call = pendingLocationCall;
                     pendingLocationCall = null;
                     if (call != null) {
+                        boolean enabledNow = isSystemLocationEnabled() || result.getResultCode() == Activity.RESULT_OK;
+                        if (enabledNow && locationWatchRequested) {
+                            reRegisterLocationUpdates();
+                        }
                         JSObject ret = new JSObject();
-                        ret.put("enabled", isSystemLocationEnabled() || result.getResultCode() == Activity.RESULT_OK);
+                        ret.put("enabled", enabledNow);
                         call.resolve(ret);
                     }
                 }
             );
         }
+
+        Context ctx = getContext();
+        if (ctx != null && !receiverRegistered) {
+            locationModeReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (locationWatchRequested && hasAnyLocationPermission()) {
+                        mainHandler.postDelayed(() -> reRegisterLocationUpdates(), 350L);
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(LocationManager.PROVIDERS_CHANGED_ACTION);
+            filter.addAction(LocationManager.MODE_CHANGED_ACTION);
+            try {
+                ContextCompat.registerReceiver(ctx, locationModeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+                receiverRegistered = true;
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private boolean hasAnyLocationPermission() {
+        Context ctx = getContext();
+        if (ctx == null) return false;
+        return ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean isValidCoordinate(double lat, double lng) {
+        return !Double.isNaN(lat) && !Double.isInfinite(lat)
+            && !Double.isNaN(lng) && !Double.isInfinite(lng)
+            && Math.abs(lat) <= 90.0 && Math.abs(lng) <= 180.0
+            && !(lat == 0.0 && lng == 0.0);
+    }
+
+    private void emitLocationFix(Location loc, String sourceTag) {
+        if (loc == null) return;
+        double lat = loc.getLatitude();
+        double lng = loc.getLongitude();
+        if (!isValidCoordinate(lat, lng)) return;
+
+        long nowMs = SystemClock.elapsedRealtime();
+        float acc = loc.hasAccuracy() ? loc.getAccuracy() : 25f;
+        String prov = loc.getProvider() != null ? loc.getProvider() : sourceTag;
+        if (LocationManager.GPS_PROVIDER.equals(prov) || "gps_hw".equals(sourceTag)) {
+            lastHardwareGpsFixMs = nowMs;
+        } else if (acc > 35f && (nowMs - lastHardwareGpsFixMs) < 4000L) {
+            return;
+        }
+
+        JSObject data = new JSObject();
+        data.put("latitude", lat);
+        data.put("longitude", lng);
+        data.put("accuracy", loc.hasAccuracy() ? (double) loc.getAccuracy() : 25.0);
+        data.put("speed", loc.hasSpeed() ? (double) loc.getSpeed() : -1.0);
+        data.put("bearing", loc.hasBearing() ? (double) loc.getBearing() : -1.0);
+        data.put("time", loc.getTime());
+        data.put("provider", prov);
+        notifyListeners("locationFix", data);
+    }
+
+    @SuppressLint("MissingPermission")
+    private synchronized boolean registerLocationUpdates(boolean emitLastKnown) {
+        Context ctx = getContext();
+        if (ctx == null || !hasAnyLocationPermission()) {
+            return false;
+        }
+
+        if (fusedLocationClient == null) {
+            fusedLocationClient = LocationServices.getFusedLocationProviderClient(ctx);
+        }
+        if (fusedLocationCallback == null) {
+            fusedLocationCallback = new LocationCallback() {
+                @Override
+                public void onLocationResult(LocationResult locationResult) {
+                    if (locationResult == null) return;
+                    Location best = locationResult.getLastLocation();
+                    if (best != null) {
+                        emitLocationFix(best, "fused");
+                    }
+                }
+            };
+        }
+
+        if (emitLastKnown && fusedLocationClient != null) {
+            try {
+                fusedLocationClient.getLastLocation().addOnSuccessListener(loc -> {
+                    if (loc != null && Math.abs(System.currentTimeMillis() - loc.getTime()) < 60000L) {
+                        emitLocationFix(loc, "fused_last");
+                    }
+                });
+            } catch (Exception ignored) {}
+        }
+
+        if (!fusedWatchRegistered && fusedLocationClient != null) {
+            try {
+                LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
+                    .setMinUpdateIntervalMillis(500L)
+                    .setMaxUpdateDelayMillis(1000L)
+                    .setMinUpdateDistanceMeters(0f)
+                    .setWaitForAccurateLocation(false)
+                    .build();
+                fusedLocationClient.requestLocationUpdates(req, fusedLocationCallback, Looper.getMainLooper());
+                fusedWatchRegistered = true;
+            } catch (Exception ignored) {}
+        }
+
+        if (systemLocationManager == null) {
+            systemLocationManager = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
+        }
+        if (hardwareGpsListener == null) {
+            hardwareGpsListener = new LocationListener() {
+                @Override
+                public void onLocationChanged(Location location) {
+                    emitLocationFix(location, "gps_hw");
+                }
+
+                @Override
+                public void onProviderEnabled(String provider) {
+                    if (locationWatchRequested && hasAnyLocationPermission()) {
+                        mainHandler.post(() -> registerLocationUpdates(false));
+                    }
+                }
+
+                @Override
+                public void onProviderDisabled(String provider) {}
+
+                @SuppressWarnings("deprecation")
+                @Override
+                public void onStatusChanged(String provider, int status, Bundle extras) {}
+            };
+        }
+
+        if (!gpsWatchRegistered && systemLocationManager != null) {
+            try {
+                if (systemLocationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    systemLocationManager.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        1000L,
+                        0f,
+                        hardwareGpsListener,
+                        Looper.getMainLooper()
+                    );
+                    gpsWatchRegistered = true;
+                }
+            } catch (Exception ignored) {}
+        }
+
+        return fusedWatchRegistered || gpsWatchRegistered;
+    }
+
+    private synchronized void unregisterLocationUpdates() {
+        if (fusedLocationClient != null && fusedLocationCallback != null && fusedWatchRegistered) {
+            try {
+                fusedLocationClient.removeLocationUpdates(fusedLocationCallback);
+            } catch (Exception ignored) {}
+        }
+        fusedWatchRegistered = false;
+
+        if (systemLocationManager != null && hardwareGpsListener != null && gpsWatchRegistered) {
+            try {
+                systemLocationManager.removeUpdates(hardwareGpsListener);
+            } catch (Exception ignored) {}
+        }
+        gpsWatchRegistered = false;
+    }
+
+    private synchronized void reRegisterLocationUpdates() {
+        unregisterLocationUpdates();
+        if (locationWatchRequested && hasAnyLocationPermission()) {
+            registerLocationUpdates(true);
+        }
+    }
+
+    @PluginMethod
+    public void startLocationWatch(PluginCall call) {
+        locationWatchRequested = true;
+        if (!hasAnyLocationPermission()) {
+            JSObject ret = new JSObject();
+            ret.put("started", false);
+            ret.put("reason", "permission");
+            call.resolve(ret);
+            return;
+        }
+        boolean active = registerLocationUpdates(true);
+        JSObject ret = new JSObject();
+        ret.put("started", active);
+        ret.put("locationEnabled", isSystemLocationEnabled());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopLocationWatch(PluginCall call) {
+        locationWatchRequested = false;
+        unregisterLocationUpdates();
+        JSObject ret = new JSObject();
+        ret.put("stopped", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setKeepScreenOn(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(() -> {
+                if (enabled) {
+                    activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
+        }
+        JSObject ret = new JSObject();
+        ret.put("enabled", enabled);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -165,9 +411,13 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
 
     @ActivityCallback
     private void onSettingsReturned(PluginCall call, ActivityResult result) {
+        boolean enabledNow = isSystemLocationEnabled();
+        if (enabledNow && locationWatchRequested) {
+            reRegisterLocationUpdates();
+        }
         if (call != null) {
             JSObject ret = new JSObject();
-            ret.put("enabled", isSystemLocationEnabled());
+            ret.put("enabled", enabledNow);
             call.resolve(ret);
         }
     }
@@ -383,12 +633,23 @@ public class DeviceLocationPlugin extends Plugin implements SensorEventListener 
         if (compassRequested && !compassRegistered) {
             registerCompassSensors();
         }
+        if (locationWatchRequested && hasAnyLocationPermission()) {
+            registerLocationUpdates(true);
+        }
     }
 
     @Override
     protected void handleOnDestroy() {
         compassRequested = false;
         unregisterCompassSensors();
+        locationWatchRequested = false;
+        unregisterLocationUpdates();
+        if (receiverRegistered && locationModeReceiver != null && getContext() != null) {
+            try {
+                getContext().unregisterReceiver(locationModeReceiver);
+            } catch (Exception ignored) {}
+            receiverRegistered = false;
+        }
         super.handleOnDestroy();
     }
 

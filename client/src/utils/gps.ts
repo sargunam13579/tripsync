@@ -1,9 +1,22 @@
 import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 
+interface NativeLocationFix {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  speed: number;
+  bearing: number;
+  time: number;
+  provider?: string;
+}
+
 interface DeviceLocationPlugin {
   isLocationEnabled(): Promise<{ enabled: boolean }>;
   promptEnableLocation(): Promise<{ enabled: boolean }>;
+  startLocationWatch(): Promise<{ started: boolean; reason?: string; locationEnabled?: boolean }>;
+  stopLocationWatch(): Promise<{ stopped: boolean }>;
+  setKeepScreenOn(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
   startCompass(): Promise<{ started: boolean; sensor?: string }>;
   stopCompass(): Promise<{ stopped: boolean }>;
   saveQrImage(options: { dataUrl: string; fileName: string }): Promise<{ saved: boolean; location?: string }>;
@@ -11,9 +24,29 @@ interface DeviceLocationPlugin {
     eventName: 'compassHeading',
     listenerFunc: (data: { heading: number }) => void
   ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'locationFix',
+    listenerFunc: (data: NativeLocationFix) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const DeviceLocation = registerPlugin<DeviceLocationPlugin>('DeviceLocation');
+
+const watchNudgeListeners = new Set<() => void>();
+export function nudgeLocationWatch(): void {
+  watchNudgeListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {}
+  });
+}
+
+export async function setKeepScreenOn(enabled: boolean): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await DeviceLocation.setKeepScreenOn({ enabled });
+  } catch {}
+}
 
 export async function saveQrImageToDevice(dataUrl: string, fileName: string): Promise<{ saved: boolean; location?: string }> {
   if (!Capacitor.isNativePlatform()) {
@@ -117,10 +150,10 @@ class GpsSmoother {
     const mPerDegLng = 111320 * Math.max(0.1, Math.cos((this.lat * Math.PI) / 180));
     const movedM = Math.hypot((rawLat - this.lat) * mPerDegLat, (rawLng - this.lng) * mPerDegLng);
 
-    // Reject obvious wild cell-tower/multipath spikes when we already have a decent fix
+    // Reject obvious wild cell-tower spikes when we already have a decent GPS lock
     const currentAccM = Math.sqrt(this.varianceM2);
-    const isWildAccuracy = accM > 75 && currentAccM < 35 && this.rejectedStreak < 2;
-    const isImpossibleJump = dtSec < 12 && movedM / dtSec > 120 && accM > 20 && this.rejectedStreak < 2;
+    const isWildAccuracy = accM > 140 && currentAccM < 30 && this.rejectedStreak < 2;
+    const isImpossibleJump = dtSec < 12 && movedM / dtSec > 120 && accM > 25 && this.rejectedStreak < 2;
     if (isWildAccuracy || isImpossibleJump) {
       this.rejectedStreak += 1;
       return null;
@@ -128,15 +161,15 @@ class GpsSmoother {
     this.rejectedStreak = 0;
 
     // Stationary dead-band: ignore tiny < 2.5m drift when accuracy is noisy so dot stays rock-steady
-    const isStationary = (speedMs == null || speedMs < 1.1) && movedM < 2.5 && accM > 8;
+    const isStationary = (speedMs == null || speedMs < 1.0) && movedM < 2.5 && accM > 8;
     if (isStationary) {
       this.lastTs = now;
       return { lat: this.lat, lng: this.lng, accuracyM: rawAccuracyM != null ? Math.round(accM) : null };
     }
 
-    // Dynamic process noise Q scales smoothly with speed (m/s)
+    // Dynamic process noise Q scales smoothly with speed (m/s) up to highway velocity
     const speedEst = speedMs != null && Number.isFinite(speedMs) && speedMs > 0.5 ? speedMs : movedM / dtSec;
-    const qMetersPerSec = Math.min(28, Math.max(1.8, speedEst * 1.1));
+    const qMetersPerSec = Math.min(50, Math.max(2.0, speedEst * 1.15));
     this.varianceM2 += qMetersPerSec * qMetersPerSec * dtSec;
 
     const kGain = this.varianceM2 / (this.varianceM2 + accM * accM);
@@ -264,12 +297,14 @@ export async function requestEnableDeviceLocation(): Promise<{
         };
       }
       // 3. THIRD fetch live GPS fix (still return enabled:true if satellite lock takes extra time)
-      try {
-        const fix = await getAccurateCurrentLocation();
-        return { enabled: true, fix };
-      } catch {
-        return { enabled: true };
-      }
+    try {
+      const fix = await getAccurateCurrentLocation();
+      nudgeLocationWatch();
+      return { enabled: true, fix };
+    } catch {
+      nudgeLocationWatch();
+      return { enabled: true };
+    }
     } catch (err: any) {
       return {
         enabled: false,
@@ -280,6 +315,7 @@ export async function requestEnableDeviceLocation(): Promise<{
 
   try {
     const fix = await getAccurateCurrentLocation();
+    nudgeLocationWatch();
     return { enabled: true, fix };
   } catch (err: any) {
     return {
@@ -299,6 +335,7 @@ export async function getAccurateCurrentLocation(): Promise<GeoFix> {
     if (!granted) {
       throw new Error('Location permission denied. Please allow Location access in App Settings.');
     }
+    nudgeLocationWatch();
     const buildFix = (coords: GeolocationCoordinates | any): GeoFix => {
       const fix: GeoFix = {
         lat: coords.latitude,
@@ -365,13 +402,22 @@ export async function getAccurateCurrentLocation(): Promise<GeoFix> {
 
 export function watchAccurateLocation(onFix: (fix: GeoFix) => void): () => void {
   let cancelled = false;
-  let nativeWatchId: string | null = null;
+  let nativeFixListener: PluginListenerHandle | null = null;
+  let fallbackWatchId: string | null = null;
   let webWatchId: number | null = null;
-  let prevLat: number | null = null;
-  let prevLng: number | null = null;
+  let webRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let nativeHealthTimer: ReturnType<typeof setInterval> | null = null;
+  let nativeStarted = false;
+  let lastNativeFixAt = 0;
+
+  let prevHeadingLat: number | null = null;
+  let prevHeadingLng: number | null = null;
+  let prevSpeedPoint: { lat: number; lng: number; ts: number } | null = null;
+  let smoothSpeedKmh = 0;
+  let lastNonZeroSpeedAt = 0;
   const smoother = new GpsSmoother();
 
-  // Instant 0ms first fix from last known location while satellite lock warms up
+  // Instant 0ms cached location while fresh GPS stream warms up
   const cached = getLastKnownLocation();
   if (cached) {
     onFix(cached);
@@ -384,29 +430,78 @@ export function watchAccurateLocation(onFix: (fix: GeoFix) => void): () => void 
     heading?: number | null;
     accuracy?: number | null;
   }) => {
+    const nowMs = Date.now();
     const rawAcc =
       coords.accuracy != null && Number.isFinite(coords.accuracy) && coords.accuracy > 0
         ? coords.accuracy
         : null;
-    const filtered = smoother.process(coords.latitude, coords.longitude, rawAcc, coords.speed);
+    const rawHwSpeedMs =
+      typeof coords.speed === 'number' && Number.isFinite(coords.speed) && coords.speed >= 0
+        ? coords.speed
+        : null;
+
+    const filtered = smoother.process(coords.latitude, coords.longitude, rawAcc, rawHwSpeedMs);
     if (!filtered) return;
 
     let heading: number | null =
       coords.heading != null && Number.isFinite(coords.heading) && coords.heading >= 0 ? coords.heading : null;
 
-    if (heading === null && prevLat !== null && prevLng !== null) {
-      const movedApproxM = Math.hypot(filtered.lat - prevLat, filtered.lng - prevLng) * 111320;
-      if (movedApproxM > 6) {
-        heading = calculateBearing(prevLat, prevLng, filtered.lat, filtered.lng);
+    if (heading === null && prevHeadingLat !== null && prevHeadingLng !== null) {
+      const movedApproxM = Math.hypot(filtered.lat - prevHeadingLat, filtered.lng - prevHeadingLng) * 111320;
+      if (movedApproxM > 5) {
+        heading = calculateBearing(prevHeadingLat, prevHeadingLng, filtered.lat, filtered.lng);
       }
     }
-    prevLat = filtered.lat;
-    prevLng = filtered.lng;
+    prevHeadingLat = filtered.lat;
+    prevHeadingLng = filtered.lng;
+
+    // Derive real driving/walking km/h cleanly: trust hardware Doppler speed when present, else compute displacement/time
+    let instantKmh: number | null = null;
+    if (rawHwSpeedMs !== null && rawHwSpeedMs > 0.35) {
+      instantKmh = rawHwSpeedMs * 3.6;
+      prevSpeedPoint = { lat: filtered.lat, lng: filtered.lng, ts: nowMs };
+    } else if (!prevSpeedPoint) {
+      prevSpeedPoint = { lat: filtered.lat, lng: filtered.lng, ts: nowMs };
+    } else {
+      const dtSec = (nowMs - prevSpeedPoint.ts) / 1000;
+      if (dtSec >= 0.9) {
+        const mPerDegLng = 111320 * Math.max(0.1, Math.cos((prevSpeedPoint.lat * Math.PI) / 180));
+        const distM = Math.hypot(
+          (filtered.lat - prevSpeedPoint.lat) * 111320,
+          (filtered.lng - prevSpeedPoint.lng) * mPerDegLng
+        );
+        const noiseFloorM = Math.max(3.8, Math.min(18, (rawAcc ?? 14) * 0.42));
+        if (dtSec <= 15 && distM > noiseFloorM) {
+          const calcMs = distM / dtSec;
+          if (calcMs <= 72) {
+            instantKmh = calcMs * 3.6;
+          }
+          prevSpeedPoint = { lat: filtered.lat, lng: filtered.lng, ts: nowMs };
+        } else if (rawHwSpeedMs === 0 && dtSec >= 2.2) {
+          instantKmh = 0;
+          prevSpeedPoint = { lat: filtered.lat, lng: filtered.lng, ts: nowMs };
+        } else if (dtSec >= 4.0) {
+          instantKmh = 0;
+          prevSpeedPoint = { lat: filtered.lat, lng: filtered.lng, ts: nowMs };
+        }
+      }
+    }
+
+    if (instantKmh !== null) {
+      if (instantKmh < 1.5) {
+        smoothSpeedKmh = 0;
+      } else {
+        smoothSpeedKmh = smoothSpeedKmh < 1 ? instantKmh : smoothSpeedKmh * 0.35 + instantKmh * 0.65;
+        lastNonZeroSpeedAt = nowMs;
+      }
+    } else if (nowMs - lastNonZeroSpeedAt > 4000) {
+      smoothSpeedKmh = 0;
+    }
 
     const fix: GeoFix = {
       lat: filtered.lat,
       lng: filtered.lng,
-      speedKmh: coords.speed && coords.speed > 0.4 ? Math.round(coords.speed * 3.6) : 0,
+      speedKmh: smoothSpeedKmh >= 2.0 ? Math.round(smoothSpeedKmh) : 0,
       heading,
       accuracyM: filtered.accuracyM,
       isCached: false
@@ -416,42 +511,145 @@ export function watchAccurateLocation(onFix: (fix: GeoFix) => void): () => void 
   };
 
   if (Capacitor.isNativePlatform()) {
-    ensureNativePermission()
-      .then((granted) => {
-        if (!granted || cancelled) return;
-        return Geolocation.watchPosition(
-          { enableHighAccuracy: true, timeout: 10000, maximumAge: 1000 },
-          (pos, err) => {
-            if (cancelled || err || !pos) return;
-            emitFix(pos.coords);
-          }
-        );
-      })
-      .then((id) => {
-        if (typeof id === 'string') {
-          if (cancelled) {
-            Geolocation.clearWatch({ id }).catch(() => {});
-          } else {
-            nativeWatchId = id;
+    let bootPermAttempted = false;
+
+    const startNativeStream = async (allowPermissionPrompt = false) => {
+      if (cancelled) return;
+      try {
+        const res = await DeviceLocation.startLocationWatch();
+        if (res?.started) {
+          nativeStarted = true;
+          return;
+        }
+        if (allowPermissionPrompt && !bootPermAttempted && res?.reason === 'permission') {
+          bootPermAttempted = true;
+          const svc = await DeviceLocation.isLocationEnabled().catch(() => ({ enabled: false }));
+          if (svc?.enabled) {
+            const granted = await ensureNativePermission().catch(() => false);
+            if (granted && !cancelled) {
+              const retryRes = await DeviceLocation.startLocationWatch().catch(() => ({ started: false }));
+              if (retryRes?.started) {
+                nativeStarted = true;
+                return;
+              }
+            }
           }
         }
+      } catch {}
+
+      // Backup Capacitor watchPosition only if permission already granted (never throws silently)
+      try {
+        if (!fallbackWatchId && !cancelled) {
+          const svc = await DeviceLocation.isLocationEnabled().catch(() => ({ enabled: false }));
+          if (!svc?.enabled) return;
+          const perm = await Geolocation.checkPermissions().catch(() => null);
+          if (perm && (perm.location === 'granted' || perm.coarseLocation === 'granted')) {
+            fallbackWatchId = await Geolocation.watchPosition(
+              { enableHighAccuracy: true, timeout: 15000, maximumAge: 1000, interval: 1000, minimumUpdateInterval: 500 },
+              (pos, err) => {
+                if (cancelled) return;
+                if (err || !pos) {
+                  if (fallbackWatchId) {
+                    const oldId = fallbackWatchId;
+                    fallbackWatchId = null;
+                    Geolocation.clearWatch({ id: oldId }).catch(() => {});
+                  }
+                  return;
+                }
+                if (Date.now() - lastNativeFixAt > 2500) {
+                  emitFix(pos.coords);
+                }
+              }
+            );
+          }
+        }
+      } catch {}
+    };
+
+    DeviceLocation.addListener('locationFix', (data) => {
+      if (cancelled || !data) return;
+      lastNativeFixAt = Date.now();
+      emitFix({
+        latitude: data.latitude,
+        longitude: data.longitude,
+        accuracy: data.accuracy,
+        speed: data.speed >= 0 ? data.speed : null,
+        heading: data.bearing >= 0 ? data.bearing : null
+      });
+    })
+      .then((handle) => {
+        if (cancelled) {
+          handle.remove().catch(() => {});
+          return;
+        }
+        nativeFixListener = handle;
+        startNativeStream(true);
       })
       .catch(() => {});
-  } else if ('geolocation' in navigator) {
-    webWatchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        if (cancelled) return;
-        emitFix(pos.coords);
-      },
-      () => {},
-      { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
-    );
+
+    const nudgeRestart = () => startNativeStream(false);
+    watchNudgeListeners.add(nudgeRestart);
+
+    // Self-healing watchdog: re-attaches native stream if GPS/permission was enabled mid-session or stalled
+    nativeHealthTimer = setInterval(() => {
+      if (cancelled) return;
+      if (!nativeStarted || Date.now() - lastNativeFixAt > 8000) {
+        startNativeStream(false);
+      }
+    }, 4500);
+
+    return () => {
+      cancelled = true;
+      watchNudgeListeners.delete(nudgeRestart);
+      if (nativeHealthTimer) {
+        clearInterval(nativeHealthTimer);
+        nativeHealthTimer = null;
+      }
+      if (nativeFixListener) {
+        nativeFixListener.remove().catch(() => {});
+        nativeFixListener = null;
+      }
+      if (nativeStarted) {
+        DeviceLocation.stopLocationWatch().catch(() => {});
+        nativeStarted = false;
+      }
+      if (fallbackWatchId) {
+        Geolocation.clearWatch({ id: fallbackWatchId }).catch(() => {});
+        fallbackWatchId = null;
+      }
+    };
+  }
+
+  if ('geolocation' in navigator) {
+    const startWebWatch = () => {
+      if (cancelled) return;
+      if (webWatchId !== null) {
+        navigator.geolocation.clearWatch(webWatchId);
+        webWatchId = null;
+      }
+      webWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (cancelled) return;
+          emitFix(pos.coords);
+        },
+        () => {
+          if (cancelled || webRetryTimer) return;
+          webRetryTimer = setTimeout(() => {
+            webRetryTimer = null;
+            startWebWatch();
+          }, 2500);
+        },
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
+      );
+    };
+    startWebWatch();
   }
 
   return () => {
     cancelled = true;
-    if (nativeWatchId) {
-      Geolocation.clearWatch({ id: nativeWatchId }).catch(() => {});
+    if (webRetryTimer) {
+      clearTimeout(webRetryTimer);
+      webRetryTimer = null;
     }
     if (webWatchId !== null && 'geolocation' in navigator) {
       navigator.geolocation.clearWatch(webWatchId);

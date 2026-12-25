@@ -1391,6 +1391,7 @@ function MapRecenter({
   searchedLocation,
   recenterTarget,
   compassFollow,
+  locationMode = 'free',
   isNavigating = false,
   activeCanvasW,
   activeCanvasH,
@@ -1400,6 +1401,7 @@ function MapRecenter({
   searchedLocation?: { lat: number; lng: number; name?: string } | null;
   recenterTarget?: { lat: number; lng: number; seq: number } | null;
   compassFollow?: boolean;
+  locationMode?: 'free' | 'centered' | 'compass';
   isNavigating?: boolean;
   activeCanvasW?: number;
   activeCanvasH?: number;
@@ -1462,11 +1464,6 @@ function MapRecenter({
       return;
     }
 
-    if (isNavigating && compassFollow && userLocation) {
-      map.panTo([userLocation.lat, userLocation.lng], { animate: true });
-      return;
-    }
-
     if (searchedLocation) {
       const key = `${searchedLocation.lat},${searchedLocation.lng},${searchedLocation.name}`;
       if (key !== lastSearchKeyRef.current) {
@@ -1474,11 +1471,21 @@ function MapRecenter({
         hasCenteredInitialRef.current = true;
         map.invalidateSize({ animate: false, pan: true });
         map.flyTo([searchedLocation.lat, searchedLocation.lng], 15, { duration: 0.7 });
+        return;
       }
+    }
+
+    if (isNavigating && compassFollow && userLocation) {
+      map.panTo([userLocation.lat, userLocation.lng], { animate: true });
       return;
     }
 
-    if (userLocation && !hasCenteredInitialRef.current) {
+    if (!isNavigating && (locationMode === 'centered' || locationMode === 'compass') && userLocation) {
+      map.panTo([userLocation.lat, userLocation.lng], { animate: true });
+      return;
+    }
+
+    if (!searchedLocation && userLocation && !hasCenteredInitialRef.current) {
       hasCenteredInitialRef.current = true;
       map.invalidateSize({ animate: false, pan: true });
       map.flyTo([userLocation.lat, userLocation.lng], 16, { duration: 0.8 });
@@ -1493,6 +1500,7 @@ function MapRecenter({
     recenterTarget?.lat,
     recenterTarget?.lng,
     compassFollow,
+    locationMode,
     isNavigating,
     map
   ]);
@@ -2107,7 +2115,7 @@ export const MapView: React.FC<MapViewProps> = ({
     if (!userLocation) return;
     setGpsRouteAnchor((prev) => {
       if (!prev) return { lat: userLocation.lat, lng: userLocation.lng };
-      if (!isNavigating && getDistanceKm(prev.lat, prev.lng, userLocation.lat, userLocation.lng) > 0.25) {
+      if (!isNavigating && getDistanceKm(prev.lat, prev.lng, userLocation.lat, userLocation.lng) > 0.05) {
         return { lat: userLocation.lat, lng: userLocation.lng };
       }
       return prev;
@@ -3925,6 +3933,7 @@ export const MapView: React.FC<MapViewProps> = ({
             searchedLocation={searchedLocation}
             recenterTarget={recenterTarget}
             compassFollow={compassFollow}
+            locationMode={locationMode}
             isNavigating={isNavigating}
             activeCanvasW={activeCanvasW}
             activeCanvasH={activeCanvasH}

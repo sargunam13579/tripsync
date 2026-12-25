@@ -95,8 +95,11 @@ export const getSocket = (): Socket => {
     const base = getServerBaseUrl();
     const socketOrigin = base || window.location.origin;
     socket = io(socketOrigin, {
-      reconnectionAttempts: 10,
-      timeout: 10000
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1500,
+      reconnectionDelayMax: 10000,
+      timeout: 20000
     });
   }
   return socket;
