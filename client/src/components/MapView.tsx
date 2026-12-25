@@ -52,8 +52,10 @@ import {
   RoadAlertType,
   SafeCheckInSession,
   CommutePlace,
-  CommuteSlotKey
+  CommuteSlotKey,
+  RideLogRecord
 } from '../types';
+import { extractCityTag } from '../utils/rideAnalyticsStore';
 import {
   CommuteLiveEta,
   CommuteMap,
@@ -1804,6 +1806,7 @@ interface MapViewProps {
   onOpenLiveShare?: () => void;
   safeCheckIn?: SafeCheckInSession | null;
   onOpenSafeRide?: () => void;
+  onRideRecorded?: (record: RideLogRecord) => void;
   onNavMetricsChange?: (metrics: {
     headingDeg: number | null;
     etaMins: number | null;
@@ -1850,6 +1853,7 @@ export const MapView: React.FC<MapViewProps> = ({
   onOpenLiveShare,
   safeCheckIn = null,
   onOpenSafeRide,
+  onRideRecorded,
   onNavMetricsChange,
   onOpenAlarmModal,
   onOpenChat,
@@ -2456,6 +2460,107 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const activeDestination = routeDestination;
   const activeDestinationName = activeDestination?.name;
+
+  const rideTrackerRef = useRef<{
+    active: boolean;
+    startedAtMs: number;
+    lastLat: number | null;
+    lastLng: number | null;
+    distanceKm: number;
+    speedSum: number;
+    speedCount: number;
+    topSpeed: number;
+    destinationName: string;
+    travelMode: MapTravelMode;
+    kind: 'solo' | 'group' | 'commute';
+  }>({
+    active: false,
+    startedAtMs: 0,
+    lastLat: null,
+    lastLng: null,
+    distanceKm: 0,
+    speedSum: 0,
+    speedCount: 0,
+    topSpeed: 0,
+    destinationName: '',
+    travelMode: 'driving',
+    kind: 'solo'
+  });
+
+  // Start / Finish automatic ride odometer tracking whenever Turn-by-Turn navigation starts or ends
+  useEffect(() => {
+    if (isNavigating && activeDestination) {
+      if (!rideTrackerRef.current.active) {
+        const savedCommutes = (Object.values(commutePlaces) as CommutePlace[]).filter(Boolean);
+        const isCommuteDest = savedCommutes.some(
+          (pl) => getDistanceKm(pl.lat, pl.lng, activeDestination.lat, activeDestination.lng) <= 0.35
+        );
+        const rideKind: 'solo' | 'group' | 'commute' = isCommuteDest
+          ? 'commute'
+          : hasActiveTrip && isGroupTripRoute
+            ? 'group'
+            : 'solo';
+        rideTrackerRef.current = {
+          active: true,
+          startedAtMs: Date.now(),
+          lastLat: userLocation?.lat ?? null,
+          lastLng: userLocation?.lng ?? null,
+          distanceKm: 0,
+          speedSum: 0,
+          speedCount: 0,
+          topSpeed: 0,
+          destinationName: activeDestination.name,
+          travelMode,
+          kind: rideKind
+        };
+      }
+      return;
+    }
+
+    const t = rideTrackerRef.current;
+    if (t.active) {
+      t.active = false;
+      const dist = Math.round(t.distanceKm * 100) / 100;
+      if (dist >= 0.05) {
+        const durMins = Math.max(1, Math.round((Date.now() - t.startedAtMs) / 60000));
+        const avgKmh =
+          t.speedCount > 0 ? t.speedSum / t.speedCount : dist / Math.max(0.02, durMins / 60);
+        onRideRecorded?.({
+          id: `ride-${t.startedAtMs}`,
+          kind: t.kind,
+          destinationName: t.destinationName,
+          cityTag: extractCityTag(t.destinationName),
+          travelMode: t.travelMode,
+          distanceKm: Math.round(dist * 10) / 10,
+          durationMins: durMins,
+          avgSpeedKmh: Math.round(avgKmh * 10) / 10,
+          topSpeedKmh: Math.round(t.topSpeed),
+          startedAt: new Date(t.startedAtMs).toISOString(),
+          endedAt: new Date().toISOString()
+        });
+      }
+    }
+  }, [isNavigating]);
+
+  // Accumulate live distance & speed samples during navigation
+  useEffect(() => {
+    const t = rideTrackerRef.current;
+    if (!isNavigating || !t.active || !userLocation) return;
+    if (t.lastLat != null && t.lastLng != null) {
+      const segKm = getDistanceKm(t.lastLat, t.lastLng, userLocation.lat, userLocation.lng);
+      if (segKm >= 0.008 && segKm <= 5) {
+        t.distanceKm += segKm;
+      }
+    }
+    t.lastLat = userLocation.lat;
+    t.lastLng = userLocation.lng;
+    const spd = Number(userSpeed || 0);
+    if (Number.isFinite(spd) && spd >= 2 && spd < 240) {
+      t.speedSum += spd;
+      t.speedCount += 1;
+      if (spd > t.topSpeed) t.topSpeed = spd;
+    }
+  }, [isNavigating, userLocation?.lat, userLocation?.lng, userSpeed]);
   const effectiveOrigin: RoutePoint | null =
     routeOrigin || (userLocation ? { lat: userLocation.lat, lng: userLocation.lng, name: 'Your location' } : null);
   const routeStopsKey = routeStops.map((s) => `${s.lat.toFixed(5)},${s.lng.toFixed(5)}`).join('|');

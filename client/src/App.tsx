@@ -18,6 +18,7 @@ import { LiveShareModal, ActiveLiveShareSession } from './components/LiveShareMo
 import { GarageModal } from './components/GarageModal';
 import { SafeRideModal } from './components/SafeRideModal';
 import { TripPlannerModal } from './components/TripPlannerModal';
+import { TravelPassportModal } from './components/TravelPassportModal';
 import { TripAnalyticsModal } from './components/TripAnalyticsModal';
 import { CallModal, ActiveCallSession } from './components/CallModal';
 import {
@@ -48,9 +49,11 @@ import {
   SafeCheckInSession,
   SafeCheckInAlertEvent,
   TripItineraryItem,
-  TripPackingItem
+  TripPackingItem,
+  RideLogRecord
 } from './types';
 import { getSoloPlannerData, saveSoloPlannerData } from './utils/commuteStore';
+import { computeTravelPassportSummary, deleteRideLog, getRideLogs, saveRideLog } from './utils/rideAnalyticsStore';
 import { api, getSocket, getServerBaseUrl } from './services/api';
 import {
   watchAccurateLocation,
@@ -239,6 +242,8 @@ export function App() {
   const lastSharedRouteKeyRef = useRef<string>('');
   const wasNavigatingRef = useRef<boolean>(false);
   const [tripHistory, setTripHistory] = useState<TripHistoryItem[]>(() => getLocalTripHistory(user.id));
+  const [rideLogs, setRideLogs] = useState<RideLogRecord[]>(() => getRideLogs(user.id));
+  const [isPassportOpen, setIsPassportOpen] = useState(false);
   const [aiChatHistory, setAiChatHistory] = useState<AIChatMessage[]>([
     {
       sender: 'ai',
@@ -2444,6 +2449,19 @@ export function App() {
     wasNavigatingRef.current = isMapNavigating;
   }, [isMapNavigating, activeLiveShare?.autoExpireOnTripEnd, activeTrip, handleStopLiveShare, safeCheckIn, safePromptGraceLeftSec]);
 
+  const passportStats = useMemo(() => {
+    const s = computeTravelPassportSummary(rideLogs, tripHistory, 'all');
+    return { totalKm: s.totalKm, citiesCount: s.uniqueCitiesCount };
+  }, [rideLogs, tripHistory]);
+
+  const handleRideRecorded = useCallback(
+    (record: RideLogRecord) => {
+      const next = saveRideLog(user.id, record);
+      setRideLogs(next);
+    },
+    [user.id]
+  );
+
   const handleFinishTrip = async (tripId: string) => {
     const targetTrip = activeTrip?.id === tripId ? activeTrip : userTrips.find((t) => t.id === tripId);
     if (!targetTrip) return;
@@ -3444,6 +3462,7 @@ export function App() {
             onOpenLiveShare={() => setIsLiveShareModalOpen(true)}
             safeCheckIn={safeCheckIn}
             onOpenSafeRide={() => setIsSafeRideModalOpen(true)}
+            onRideRecorded={handleRideRecorded}
             onNavMetricsChange={handleNavMetricsChange}
             onOpenChat={() => setActiveTab('chat')}
             onCallMember={handleStartCall}
@@ -3523,6 +3542,7 @@ export function App() {
             packingDoneCount={(activeTrip ? tripPacking : soloPlanner.packing).filter((p) => Boolean(p.is_checked)).length}
             packingTotalCount={(activeTrip ? tripPacking : soloPlanner.packing).length}
             onOpenPlanner={() => setIsPlannerOpen(true)}
+            onOpenPassport={() => setIsPassportOpen(true)}
             onOpenSOS={() => {
               setPreviousTab('group');
               setActiveTab('sos');
@@ -3627,6 +3647,8 @@ export function App() {
             preferences={preferences}
             garageAlertCount={garageAlertCount}
             onOpenGarage={() => setShowGarageModal(true)}
+            passportStats={passportStats}
+            onOpenPassport={() => setIsPassportOpen(true)}
             onSaveProfile={handleSaveProfileAndPreferences}
             onBack={() => setActiveTab(previousTab === 'profile' ? 'map' : previousTab)}
           />
@@ -3687,6 +3709,15 @@ export function App() {
         onDeletePacking={handleDeletePacking}
         onLocatePoint={(lat, lng) => handleLocateOnMap(lat, lng)}
         onClose={() => setIsPlannerOpen(false)}
+      />
+
+      <TravelPassportModal
+        isOpen={isPassportOpen}
+        userName={user.name}
+        rideLogs={rideLogs}
+        tripHistory={tripHistory}
+        onDeleteRideLog={(id) => setRideLogs(deleteRideLog(user.id, id))}
+        onClose={() => setIsPassportOpen(false)}
       />
 
       <GarageModal

@@ -27,7 +27,8 @@ import {
   ArrowLeft,
   Download,
   Radio,
-  CalendarDays
+  CalendarDays,
+  Globe2
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera } from '@capacitor/camera';
@@ -307,6 +308,7 @@ interface GroupDashboardProps {
   packingDoneCount?: number;
   packingTotalCount?: number;
   onOpenPlanner?: () => void;
+  onOpenPassport?: () => void;
   onOpenSOS?: () => void;
   onPinPickerOpenChange?: (open: boolean) => void;
 }
@@ -344,6 +346,7 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
   packingDoneCount = 0,
   packingTotalCount = 0,
   onOpenPlanner,
+  onOpenPassport,
   onPinPickerOpenChange
 }) => {
   const [subPage, setSubPage] = useState<'main' | 'create' | 'join' | 'qr'>('main');
@@ -1595,11 +1598,21 @@ export const GroupDashboard: React.FC<GroupDashboardProps> = ({
 
       {/* Finished Trip History */}
       <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h4 className="text-sm font-bold text-white flex items-center gap-2">
             <History className="w-4 h-4 text-emerald-400" />
             <span>Trip History ({tripHistory.length})</span>
           </h4>
+          {onOpenPassport && (
+            <button
+              type="button"
+              onClick={onOpenPassport}
+              className="px-3 py-1 rounded-full bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-[11px] font-extrabold flex items-center gap-1.5 transition-all active:scale-95"
+            >
+              <Globe2 className="w-3.5 h-3.5 text-cyan-300" />
+              <span>Travel Passport</span>
+            </button>
+          )}
         </div>
 
         {tripHistory.length === 0 ? (

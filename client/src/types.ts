@@ -423,3 +423,17 @@ export interface TripPackingItem {
   is_checked: number | boolean;
   created_by?: string;
 }
+
+export interface RideLogRecord {
+  id: string;
+  kind: 'solo' | 'group' | 'commute';
+  destinationName: string;
+  cityTag: string;
+  travelMode: string;
+  distanceKm: number;
+  durationMins: number;
+  avgSpeedKmh: number;
+  topSpeedKmh: number;
+  startedAt: string;
+  endedAt: string;
+}

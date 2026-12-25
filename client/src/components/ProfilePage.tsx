@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Camera, Save, Check, User as UserIcon, Wrench, AlertTriangle, Smartphone } from 'lucide-react';
+import { Camera, Save, Check, User as UserIcon, Wrench, AlertTriangle, Smartphone, Globe2 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { User, UserPreferences } from '../types';
@@ -9,6 +9,8 @@ interface ProfilePageProps {
   preferences: UserPreferences;
   garageAlertCount?: number;
   onOpenGarage?: () => void;
+  passportStats?: { totalKm: number; citiesCount: number };
+  onOpenPassport?: () => void;
   onSaveProfile: (
     profile: { name: string; age: number | null; gender: string; avatar: string; upi_id?: string },
     prefs: UserPreferences
@@ -43,6 +45,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   preferences,
   garageAlertCount = 0,
   onOpenGarage,
+  passportStats,
+  onOpenPassport,
   onSaveProfile
 }) => {
   const [name, setName] = useState(user.name || 'Traveler');
@@ -251,6 +255,30 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 Open
               </span>
             )}
+          </button>
+        )}
+
+        {/* Travel Passport & Monthly KM Analytics Card */}
+        {onOpenPassport && (
+          <button
+            type="button"
+            onClick={onOpenPassport}
+            className="w-full bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-xl transition-all active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center shrink-0">
+                <Globe2 className="w-5 h-5" />
+              </div>
+              <div className="text-left min-w-0">
+                <h3 className="text-sm font-extrabold text-white truncate">Travel Passport &amp; KM Analytics</h3>
+                <p className="text-[11px] text-slate-400 truncate">
+                  Monthly KM driven, avg speed, top places visited &amp; CO₂ saved
+                </p>
+              </div>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-xs font-black text-cyan-300 shrink-0">
+              {passportStats ? `${passportStats.totalKm} km · ${passportStats.citiesCount}` : 'View'}
+            </span>
           </button>
         )}
 
