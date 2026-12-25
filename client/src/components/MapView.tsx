@@ -134,6 +134,74 @@ const createNavArrowIcon = (accentColor = '#2563eb', borderColor = '#1e3a8a') =>
   });
 };
 
+interface ColocatedMemberItem {
+  id: string;
+  isSelf: boolean;
+  name: string;
+  avatar?: string;
+  color: string;
+  lat: number;
+  lng: number;
+  role: string;
+  speed: number;
+  battery: number;
+  isOnline: boolean;
+}
+
+/**
+ * Renders 2..5 teardrop petals fanning out cleanly from exact [lat, lng] center.
+ * When >5 members share a spot, renders 5 petals + a circular "+" badge beside the 5th petal.
+ */
+const createFlowerClusterIcon = (items: ColocatedMemberItem[]) => {
+  const petalCount = Math.min(5, items.length);
+  const hasOverflow = items.length > 5;
+  const stepDeg = 360 / petalCount;
+
+  const petalsHtml = items
+    .slice(0, petalCount)
+    .map((item, idx) => {
+      const angle = idx * stepDeg;
+      const safeId = item.id.replace(/[^a-zA-Z0-9_-]/g, '');
+      const avatarSrc = item.avatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(item.name)}`;
+      return `
+        <div
+          data-petal-id="${safeId}"
+          style="position: absolute; left: 48px; top: 20px; width: 34px; height: 46px; transform-origin: 17px 45px; transform: rotate(${angle}deg); pointer-events: auto; cursor: pointer; filter: drop-shadow(0 3px 6px rgba(0,0,0,0.45));"
+        >
+          <svg viewBox="0 0 34 46" width="34" height="46" style="display: block;">
+            <path d="M17,45 C7,33 2,25 2,16 A15,15 0 1,1 32,16 C32,25 27,33 17,45 Z" fill="${item.color}" stroke="#ffffff" stroke-width="2" />
+          </svg>
+          <img
+            src="${avatarSrc}"
+            style="position: absolute; left: 6px; top: 5px; width: 22px; height: 22px; border-radius: 50%; object-fit: cover; border: 1.5px solid #ffffff; background: #0f172a; transform: rotate(${-angle}deg);"
+          />
+        </div>
+      `;
+    })
+    .join('');
+
+  const plusHtml = hasOverflow
+    ? `<div
+         data-petal-plus="1"
+         title="View all ${items.length} members"
+         style="position: absolute; left: 6px; top: 36px; width: 24px; height: 24px; border-radius: 50%; background: #0f172a; color: #ffffff; border: 2px solid #ffffff; box-shadow: 0 3px 8px rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 900; line-height: 1; pointer-events: auto; cursor: pointer;"
+       >+</div>`
+    : '';
+
+  return L.divIcon({
+    className: 'flower-cluster-marker',
+    html: `
+      <div style="position: relative; width: 130px; height: 130px; transform: rotate(var(--map-counter-rot, 0deg)); transition: var(--map-counter-trans, none); pointer-events: none;">
+        ${petalsHtml}
+        ${plusHtml}
+        <div style="position: absolute; left: 61px; top: 61px; width: 8px; height: 8px; border-radius: 50%; background: #ffffff; border: 1.5px solid #0f172a; box-shadow: 0 1px 4px rgba(0,0,0,0.5); pointer-events: none;"></div>
+      </div>
+    `,
+    iconSize: [130, 130],
+    iconAnchor: [65, 65]
+  });
+};
+
 /** 60fps Gliding Leaflet Marker — smoothly slides between GPS ticks via requestAnimationFrame without React re-renders. */
 function SmoothUserMarker({
   position,
@@ -2088,7 +2156,7 @@ export const MapView: React.FC<MapViewProps> = ({
     [isNavigating, currentUser?.avatar, hasHeadingCone, userAccentColor, userBorderColor]
   );
 
-  // Deterministic color map per group member (shared by BOTH their route branch AND their avatar circle)
+  // Deterministic color map per group member (shared by BOTH their route branch AND their avatar circle/petal)
   const memberColorMap = useMemo(() => {
     const map = new Map<string, string>();
     let cIdx = 0;
@@ -2099,6 +2167,95 @@ export const MapView: React.FC<MapViewProps> = ({
     });
     return map;
   }, [groupMembers, currentUser?.id]);
+
+  // Tracks which specific petal (or '+' all-members list) the user tapped inside a co-located pinwheel cluster
+  const [clusterPopupFocus, setClusterPopupFocus] = useState<{ clusterKey: string; memberId: string | 'all' } | null>(
+    null
+  );
+
+  // Cluster colocated members (< 22m apart) into single circles (1 person) or 2..5 teardrop petals (+ '+' if >5)
+  const markerClusters = useMemo(() => {
+    const people: ColocatedMemberItem[] = [];
+    if (userLocation) {
+      const selfMember = groupMembers.find((m) => m.id === currentUser?.id);
+      people.push({
+        id: currentUser?.id || 'you',
+        isSelf: true,
+        name: currentUser?.name || 'You',
+        avatar: currentUser?.avatar,
+        color: userAccentColor,
+        lat: userLocation.lat,
+        lng: userLocation.lng,
+        role: selfMember?.role || 'member',
+        speed: userSpeed,
+        battery: batteryLevel,
+        isOnline: true
+      });
+    }
+
+    if (hasActiveTrip) {
+      groupMembers.forEach((m) => {
+        if (m.lat == null || m.lng == null) return;
+        if (userLocation && m.id === currentUser?.id) return;
+        people.push({
+          id: m.id,
+          isSelf: false,
+          name: m.name,
+          avatar: m.avatar,
+          color: memberColorMap.get(m.id) || MEMBER_ROUTE_COLORS[0],
+          lat: m.lat,
+          lng: m.lng,
+          role: m.role,
+          speed: m.speed ?? 0,
+          battery: m.battery_level ?? 95,
+          isOnline: Boolean(m.is_online)
+        });
+      });
+    }
+
+    const visited = new Array(people.length).fill(false);
+    const clusters: { key: string; lat: number; lng: number; containsSelf: boolean; items: ColocatedMemberItem[] }[] = [];
+
+    for (let i = 0; i < people.length; i++) {
+      if (visited[i]) continue;
+      visited[i] = true;
+      const queue = [i];
+      const group: ColocatedMemberItem[] = [];
+
+      while (queue.length > 0) {
+        const idx = queue.shift()!;
+        const p = people[idx];
+        group.push(p);
+        for (let j = 0; j < people.length; j++) {
+          if (visited[j]) continue;
+          const q = people[j];
+          if (getDistanceKm(p.lat, p.lng, q.lat, q.lng) * 1000 <= 22) {
+            visited[j] = true;
+            queue.push(j);
+          }
+        }
+      }
+
+      group.sort((a, b) => (a.isSelf === b.isSelf ? 0 : a.isSelf ? -1 : 1));
+      const selfItem = group.find((it) => it.isSelf);
+      const anchorLat = selfItem
+        ? selfItem.lat
+        : group.reduce((s, it) => s + it.lat, 0) / group.length;
+      const anchorLng = selfItem
+        ? selfItem.lng
+        : group.reduce((s, it) => s + it.lng, 0) / group.length;
+
+      clusters.push({
+        key: group.map((it) => it.id).join('|'),
+        lat: anchorLat,
+        lng: anchorLng,
+        containsSelf: Boolean(selfItem),
+        items: group
+      });
+    }
+
+    return clusters;
+  }, [userLocation, hasActiveTrip, groupMembers, currentUser?.id, currentUser?.name, currentUser?.avatar, userAccentColor, userSpeed, batteryLevel, memberColorMap]);
 
   // Compute branch-merged Group Trip route tree (each friend clips where their route joins an ahead friend or YOUR Violet trunk)
   const memberRouteBranches = useMemo(() => {
@@ -3808,101 +3965,204 @@ export const MapView: React.FC<MapViewProps> = ({
             </Marker>
           )}
 
-          {/* Current User Accuracy Halo + Road-Snapped 60fps Gliding Location Marker */}
-          {userLocation && (() => {
+          {/* Co-located User & Group Members: Single Circle (1), 2..5 Teardrop Petals (2-5), or 5 Petals + '+' (6+) */}
+          {markerClusters.map((cluster) => {
             const isSnappedToRoute =
+              cluster.containsSelf &&
               isNavigating &&
               activeRouteProjection != null &&
               activeRouteProjection.distanceM <= 35;
-            const displayPos: [number, number] = isSnappedToRoute
-              ? activeRouteProjection.projectedPoint
-              : [userLocation.lat, userLocation.lng];
-            const arrowHeadingDeg =
-              effectiveHeading != null && Number.isFinite(effectiveHeading)
-                ? isHeadingUpActive
-                  ? rawBearing
-                  : effectiveHeading
-                : null;
+            const anchorPos: [number, number] =
+              cluster.containsSelf && isSnappedToRoute && activeRouteProjection
+                ? activeRouteProjection.projectedPoint
+                : [cluster.lat, cluster.lng];
+
             const accRadius =
-              userAccuracy != null && Number.isFinite(userAccuracy) && userAccuracy > 10
+              cluster.containsSelf && userAccuracy != null && Number.isFinite(userAccuracy) && userAccuracy > 10
                 ? Math.min(250, userAccuracy)
                 : 0;
-            const popupHtml = `
-              <div style="padding: 4px; color: #0f172a; font-family: sans-serif;">
-                <strong style="font-size: 13px; display: block;">📍 Your Live Location</strong>
-                <div style="font-size: 11px; font-family: monospace; color: #334155; margin-top: 2px;">
-                  Lat: ${userLocation.lat.toFixed(5)}, Lng: ${userLocation.lng.toFixed(5)}
-                </div>
-                <div style="font-size: 11.5px; color: #475569; margin-top: 2px;">
-                  Speed: ${userSpeed} km/h • Battery: ${batteryLevel}%${
-                    userAccuracy != null ? ` • ±${userAccuracy}m` : ''
-                  }${
-                    effectiveHeading != null
-                      ? ` • ${Math.round(effectiveHeading)}° (${formatCompassDirection(effectiveHeading)})`
-                      : ''
-                  }
-                </div>
-              </div>
-            `;
 
-            return (
-              <>
-                {accRadius > 0 && (
-                  <Circle
-                    center={displayPos}
-                    radius={accRadius}
-                    pathOptions={{
-                      color: isGroupViolet ? '#7c3aed' : '#2563eb',
-                      weight: 1.2,
-                      opacity: 0.42,
-                      fillColor: isGroupViolet ? '#a78bfa' : '#38bdf8',
-                      fillOpacity: 0.14
-                    }}
-                    interactive={false}
-                  />
-                )}
-                <SmoothUserMarker
-                  position={displayPos}
-                  icon={currentUserMarkerIcon}
-                  headingDeg={arrowHeadingDeg}
-                  popupContent={popupHtml}
+            const accuracyCircleEl =
+              accRadius > 0 ? (
+                <Circle
+                  key={`acc-${cluster.key}`}
+                  center={anchorPos}
+                  radius={accRadius}
+                  pathOptions={{
+                    color: isGroupViolet ? '#7c3aed' : '#2563eb',
+                    weight: 1.2,
+                    opacity: 0.42,
+                    fillColor: isGroupViolet ? '#a78bfa' : '#38bdf8',
+                    fillOpacity: 0.14
+                  }}
+                  interactive={false}
                 />
-              </>
-            );
-          })()}
+              ) : null;
 
-          {/* Live Group Members Markers (each circle matches its exact route branch color) */}
-          {hasActiveTrip &&
-            groupMembers
-              .filter((m) => m.lat != null && m.lng != null && (!userLocation || m.id !== currentUser?.id))
-              .map((m) => {
-                const memberRingColor = memberColorMap.get(m.id) || '#10b981';
+            // Case 1: Single member alone at this spot -> normal circle (or gliding nav arrow for self)
+            if (cluster.items.length === 1) {
+              const single = cluster.items[0];
+              if (single.isSelf) {
+                const arrowHeadingDeg =
+                  effectiveHeading != null && Number.isFinite(effectiveHeading)
+                    ? isHeadingUpActive
+                      ? rawBearing
+                      : effectiveHeading
+                    : null;
+                const popupHtml = `
+                  <div style="padding: 4px; color: #0f172a; font-family: sans-serif;">
+                    <strong style="font-size: 13px; display: block;">📍 Your Live Location</strong>
+                    <div style="font-size: 11px; font-family: monospace; color: #334155; margin-top: 2px;">
+                      Lat: ${single.lat.toFixed(5)}, Lng: ${single.lng.toFixed(5)}
+                    </div>
+                    <div style="font-size: 11.5px; color: #475569; margin-top: 2px;">
+                      Speed: ${single.speed} km/h • Battery: ${single.battery}%${
+                        userAccuracy != null ? ` • ±${userAccuracy}m` : ''
+                      }${
+                        effectiveHeading != null
+                          ? ` • ${Math.round(effectiveHeading)}° (${formatCompassDirection(effectiveHeading)})`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                `;
                 return (
+                  <React.Fragment key={`self-${cluster.key}`}>
+                    {accuracyCircleEl}
+                    <SmoothUserMarker
+                      position={anchorPos}
+                      icon={currentUserMarkerIcon}
+                      headingDeg={arrowHeadingDeg}
+                      popupContent={popupHtml}
+                    />
+                  </React.Fragment>
+                );
+              }
+
+              return (
                 <Marker
-                  key={m.id}
-                  position={[m.lat!, m.lng!]}
-                  icon={createUserIcon(m.name, m.avatar, false, memberRingColor)}
+                  key={`member-${single.id}`}
+                  position={anchorPos}
+                  icon={createUserIcon(single.name, single.avatar, false, single.color)}
                 >
                   <Popup>
                     <div className="p-1 text-slate-900 font-sans space-y-0.5">
                       <strong className="text-sm flex items-center gap-1">
-                        👤 {m.name}{' '}
+                        👤 {single.name}{' '}
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
-                          {m.role}
+                          {single.role}
                         </span>
                       </strong>
                       <p className="text-[11px] font-mono text-slate-700">
-                        Lat: {m.lat!.toFixed(5)}, Lng: {m.lng!.toFixed(5)}
+                        Lat: {single.lat.toFixed(5)}, Lng: {single.lng.toFixed(5)}
                       </p>
                       <p className="text-xs text-slate-600">
-                        Speed: {m.speed ?? 0} km/h • Battery: {m.battery_level ?? 95}% •{' '}
-                        {m.is_online ? '🟢 Online' : '🔴 Offline'}
+                        Speed: {single.speed} km/h • Battery: {single.battery}% •{' '}
+                        {single.isOnline ? '🟢 Online' : '🔴 Offline'}
                       </p>
                     </div>
                   </Popup>
                 </Marker>
-                );
-              })}
+              );
+            }
+
+            // Case 2: 2..5 (or 5+ with '+') co-located members -> Flower Teardrop Pinwheel Marker
+            const activeFocus =
+              clusterPopupFocus && clusterPopupFocus.clusterKey === cluster.key ? clusterPopupFocus.memberId : 'all';
+            const focusedMember =
+              activeFocus !== 'all' ? cluster.items.find((it) => it.id === activeFocus) || null : null;
+
+            return (
+              <React.Fragment key={`cluster-${cluster.key}`}>
+                {accuracyCircleEl}
+                <Marker
+                  position={anchorPos}
+                  icon={createFlowerClusterIcon(cluster.items)}
+                  zIndexOffset={cluster.containsSelf ? 920 : 450}
+                  eventHandlers={{
+                    click: (e) => {
+                      const targetEl = e.originalEvent?.target as HTMLElement | null;
+                      const plusHit = targetEl?.closest?.('[data-petal-plus]');
+                      if (plusHit) {
+                        setClusterPopupFocus({ clusterKey: cluster.key, memberId: 'all' });
+                        return;
+                      }
+                      const petalHit = targetEl?.closest?.('[data-petal-id]') as HTMLElement | null;
+                      const safeId = petalHit?.getAttribute?.('data-petal-id');
+                      if (safeId) {
+                        const match = cluster.items.find((it) => it.id.replace(/[^a-zA-Z0-9_-]/g, '') === safeId);
+                        if (match) {
+                          setClusterPopupFocus({ clusterKey: cluster.key, memberId: match.id });
+                          return;
+                        }
+                      }
+                      setClusterPopupFocus({ clusterKey: cluster.key, memberId: 'all' });
+                    }
+                  }}
+                >
+                  <Popup>
+                    {focusedMember ? (
+                      <div className="p-1 text-slate-900 font-sans space-y-1 min-w-[180px]">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0 border border-slate-300"
+                            style={{ backgroundColor: focusedMember.color }}
+                          />
+                          <strong className="text-sm truncate">
+                            {focusedMember.isSelf ? `${focusedMember.name} (You)` : focusedMember.name}
+                          </strong>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
+                            {focusedMember.role}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-700">
+                          Lat: {focusedMember.lat.toFixed(5)}, Lng: {focusedMember.lng.toFixed(5)}
+                        </p>
+                        <p className="text-xs text-slate-600">
+                          Speed: {focusedMember.speed} km/h • Battery: {focusedMember.battery}% •{' '}
+                          {focusedMember.isOnline ? '🟢 Online' : '🔴 Offline'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setClusterPopupFocus({ clusterKey: cluster.key, memberId: 'all' })}
+                          className="text-[11px] font-bold text-indigo-600 hover:underline pt-0.5 block"
+                        >
+                          See all {cluster.items.length} members here →
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="p-1 text-slate-900 font-sans space-y-1.5 min-w-[205px] max-h-52 overflow-y-auto">
+                        <strong className="text-xs uppercase tracking-wider text-slate-600 block">
+                          {cluster.items.length} Members at this spot
+                        </strong>
+                        {cluster.items.map((it) => (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => setClusterPopupFocus({ clusterKey: cluster.key, memberId: it.id })}
+                            className="w-full text-left flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-slate-100 transition-colors"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: it.color }}
+                              />
+                              <span className="text-xs font-bold text-slate-900 truncate">
+                                {it.isSelf ? `${it.name} (You)` : it.name}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-semibold text-slate-600 shrink-0">
+                              {it.isOnline ? '🟢' : '🔴'} {it.speed} km/h
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </Popup>
+                </Marker>
+              </React.Fragment>
+            );
+          })}
 
           {/* Meeting Point Marker */}
           {hasActiveTrip && meetingPointSuggestion && (
