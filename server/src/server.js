@@ -15,6 +15,7 @@ const sosRoutes = require('./routes/sos');
 const analyticsRoutes = require('./routes/analytics');
 const friendRoutes = require('./routes/friends');
 const liveShareRoutes = require('./routes/liveShare');
+const roadAlertRoutes = require('./routes/roadAlerts');
 const { renderLiveTrackHtml } = require('./services/liveShareService');
 const setupSockets = require('./sockets/socketHandler');
 
@@ -44,6 +45,7 @@ app.use('/api/sos', sosRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/friends', friendRoutes);
 app.use('/api/live-share', liveShareRoutes);
+app.use('/api/road-alerts', roadAlertRoutes);
 
 // Standalone zero-install mobile browser Live Tracking Page
 app.get('/track/:token', (req, res) => {

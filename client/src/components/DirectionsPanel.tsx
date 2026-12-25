@@ -8,6 +8,7 @@ import {
   Bike,
   Car,
   Clock,
+  CloudRain,
   Flag,
   Footprints,
   Fuel,
@@ -38,7 +39,12 @@ import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { useBackHandler } from '../utils/backNavigation';
 import { useSmoothBottomSheet } from '../utils/useSmoothBottomSheet';
 import { estimateFuelCost, getFuelPrefs, saveFuelPrefs, FuelPrefs } from '../utils/fuelEstimator';
-import { fetchPointWeather, RouteWeather } from '../utils/weather';
+import {
+  fetchPointWeather,
+  fetchRouteWeatherCheckpoints,
+  RouteWeather,
+  RouteWeatherCheckpoint
+} from '../utils/weather';
 
 export interface RoutePoint {
   id?: string;
@@ -163,6 +169,7 @@ interface DirectionsPanelProps {
   onStartNavigation: () => void;
   onFocusStep: (lat: number, lng: number) => void;
   onUpdateUserLocation?: (loc: { lat: number; lng: number }) => void;
+  onRouteWeatherPointsChange?: (points: RouteWeatherCheckpoint[]) => void;
 }
 
 const MODE_TABS: { id: MapTravelMode; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -201,7 +208,8 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   onRemoveStop,
   onStartNavigation,
   onFocusStep,
-  onUpdateUserLocation
+  onUpdateUserLocation,
+  onRouteWeatherPointsChange
 }) => {
   const [showSteps, setShowSteps] = useState(false);
   const [stepsMaxHeight, setStepsMaxHeight] = useState<number>(() =>
@@ -209,9 +217,11 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   );
   const [showModeDropdown, setShowModeDropdown] = useState(false);
   const [showFuelCalc, setShowFuelCalc] = useState(false);
+  const [showRouteWeather, setShowRouteWeather] = useState(false);
   const [fuelPrefs, setFuelPrefs] = useState<FuelPrefs>(() => getFuelPrefs());
   const [ridersCount, setRidersCount] = useState<number>(() => Math.max(1, groupMemberCount));
   const [destWeather, setDestWeather] = useState<RouteWeather | null>(null);
+  const [routeWeatherPoints, setRouteWeatherPoints] = useState<RouteWeatherCheckpoint[]>([]);
   const [searchTarget, setSearchTarget] = useState<'origin' | 'destination' | 'add_stop' | null>(null);
   const [searchText, setSearchText] = useState('');
   const [searchResults, setSearchResults] = useState<GeocodeCandidate[]>([]);
@@ -268,7 +278,8 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
   );
   useBackHandler(isActive && showModeDropdown, () => setShowModeDropdown(false), 87);
   useBackHandler(isActive && showSteps, () => setShowSteps(false), 80);
-  useBackHandler(isActive && showFuelCalc, () => setShowFuelCalc(false), 79);
+  useBackHandler(isActive && showRouteWeather, () => setShowRouteWeather(false), 79);
+  useBackHandler(isActive && showFuelCalc, () => setShowFuelCalc(false), 78);
 
   useEffect(() => {
     setRidersCount(Math.max(1, groupMemberCount));
@@ -284,6 +295,29 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
       cancelled = true;
     };
   }, [destination.lat, destination.lng]);
+
+  const activeRouteWeatherKey =
+    activeRoute && activeRoute.coords.length >= 2
+      ? `${activeRoute.index}:${activeRoute.distanceKm}:${activeRoute.coords[0][0].toFixed(3)},${activeRoute.coords[activeRoute.coords.length - 1][0].toFixed(3)}`
+      : '';
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeRoute || activeRoute.coords.length < 2) {
+      setRouteWeatherPoints([]);
+      onRouteWeatherPointsChange?.([]);
+      return;
+    }
+    fetchRouteWeatherCheckpoints(activeRoute.coords, activeRoute.distanceKm).then((pts) => {
+      if (!cancelled) {
+        setRouteWeatherPoints(pts);
+        onRouteWeatherPointsChange?.(pts);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRouteWeatherKey]);
 
   useEffect(() => {
     if (!showModeDropdown) return;
@@ -631,12 +665,13 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
           )}
           </div>
 
-          {/* Live Destination Weather & Fuel Cost Estimator Pills */}
+          {/* Live Destination Weather, 25/50km Route Checkpoints & Fuel Cost Pills */}
           {(() => {
             const fuelEst = activeRoute
               ? estimateFuelCost(activeRoute.distanceKm, travelMode, fuelPrefs, ridersCount)
               : null;
-            if (!destWeather && !fuelEst) return null;
+            if (!destWeather && !fuelEst && routeWeatherPoints.length === 0) return null;
+            const hazardPoints = routeWeatherPoints.filter((pt) => pt.weather.isHazardWeather);
             const currentMileage =
               travelMode === 'two_wheeler' ? fuelPrefs.bikeMileageKmL : fuelPrefs.carMileageKmL;
             return (
@@ -645,21 +680,54 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
                   {destWeather && (
                     <div
                       className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap flex items-center gap-1 shrink-0 ${
-                        destWeather.isRainAlert
+                        destWeather.isHazardWeather
                           ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
                           : 'bg-sky-500/15 border-sky-400/40 text-sky-200'
                       }`}
                     >
                       <span>{destWeather.emoji}</span>
                       <span>{destWeather.tempC}°C</span>
-                      <span>{destWeather.isRainAlert ? `Rain Alert • ${destWeather.rainProbPct}%` : destWeather.label}</span>
+                      <span>
+                        {destWeather.isRainAlert
+                          ? `Rain ${destWeather.rainProbPct}%`
+                          : destWeather.isFogAlert
+                            ? 'Fog Alert'
+                            : destWeather.label}
+                      </span>
                     </div>
+                  )}
+
+                  {routeWeatherPoints.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRouteWeather((v) => !v);
+                        setShowFuelCalc(false);
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap flex items-center gap-1 shrink-0 transition-all ${
+                        showRouteWeather
+                          ? 'bg-indigo-600/35 border-indigo-400 text-white'
+                          : hazardPoints.length > 0
+                            ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                            : 'bg-slate-800/90 border-slate-700 text-cyan-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      <CloudRain className="w-3 h-3" />
+                      <span>
+                        {hazardPoints.length > 0
+                          ? `${hazardPoints[0].weather.emoji} ${hazardPoints.length} Weather Alert${hazardPoints.length > 1 ? 's' : ''} (${hazardPoints[0].label})`
+                          : `Route Weather (${routeWeatherPoints.length} pts)`}
+                      </span>
+                    </button>
                   )}
 
                   {fuelEst && (
                     <button
                       type="button"
-                      onClick={() => setShowFuelCalc((v) => !v)}
+                      onClick={() => {
+                        setShowFuelCalc((v) => !v);
+                        setShowRouteWeather(false);
+                      }}
                       className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap flex items-center gap-1 shrink-0 transition-all ${
                         showFuelCalc
                           ? 'bg-emerald-600/30 border-emerald-400 text-emerald-200'
@@ -672,6 +740,36 @@ export const DirectionsPanel: React.FC<DirectionsPanelProps> = ({
                     </button>
                   )}
                 </div>
+
+                {showRouteWeather && routeWeatherPoints.length > 0 && (
+                  <div className="flex items-stretch gap-2 overflow-x-auto no-scrollbar pb-1">
+                    {routeWeatherPoints.map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => onFocusStep(pt.lat, pt.lng)}
+                        className={`min-w-[112px] p-2 rounded-xl border text-left shrink-0 transition-all active:scale-95 ${
+                          pt.weather.isHazardWeather
+                            ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
+                            : 'bg-slate-800/85 border-slate-700/80 text-slate-200 hover:border-cyan-500/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-black uppercase text-cyan-300 truncate">{pt.label}</span>
+                          <span className="text-sm">{pt.weather.emoji}</span>
+                        </div>
+                        <div className="text-xs font-extrabold text-white mt-0.5">{pt.weather.tempC}°C · {pt.weather.label}</div>
+                        <div className="text-[10px] text-slate-300">
+                          {pt.weather.isRainAlert
+                            ? `Rain ${pt.weather.rainProbPct}%`
+                            : pt.weather.isFogAlert
+                              ? 'Low visibility fog'
+                              : `Wind ${pt.weather.windKmh} km/h`}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {showFuelCalc && fuelEst && (
                   <div className="bg-slate-800/80 border border-slate-700/80 rounded-2xl p-2.5 space-y-2">

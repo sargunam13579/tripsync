@@ -26,7 +26,8 @@ import {
   BellRing,
   Radio,
   Car,
-  Footprints
+  Footprints,
+  AlertTriangle
 } from 'lucide-react';
 import {
   Place,
@@ -42,8 +43,12 @@ import {
   LocationAlarm,
   FriendZone,
   ParkedVehicleSpot,
-  BreadcrumbTrailState
+  BreadcrumbTrailState,
+  RoadAlert,
+  RoadAlertType
 } from '../types';
+import { RouteWeatherCheckpoint } from '../utils/weather';
+import { ROAD_ALERT_META, RoadAlertModal } from './RoadAlertModal';
 import { formatRadiusLabel } from '../utils/alarmStore';
 import {
   computeBacktrackTarget,
@@ -73,7 +78,7 @@ import {
 } from '../utils/placeHelpers';
 import { isVoiceSearchSupported, startVoiceSearch } from '../utils/voiceSearch';
 import { getDistanceKm } from '../utils/geo';
-import { api } from '../services/api';
+import { api, getSocket } from '../services/api';
 import { createCachedOsmTileLayer } from '../utils/offlineTiles';
 import {
   getCachedViewportLabels,
@@ -691,6 +696,36 @@ const createPitStopIcon = (type: PitStopType) => {
     `,
     iconSize: [40, 40],
     iconAnchor: [20, 20]
+  });
+};
+
+const createRoadAlertIcon = (type: RoadAlertType) => {
+  const meta = ROAD_ALERT_META[type] || ROAD_ALERT_META.traffic;
+  return L.divIcon({
+    className: 'waze-road-alert-marker',
+    html: `
+      <div style="width:32px;height:32px;border-radius:50%;background:${meta.colorHex};border:2.5px solid #ffffff;box-shadow:0 4px 14px rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;font-size:15px;">
+        ${meta.emoji}
+      </div>
+    `,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16]
+  });
+};
+
+const createRouteWeatherIcon = (pt: RouteWeatherCheckpoint) => {
+  const borderColor = pt.weather.isHazardWeather ? '#f59e0b' : '#38bdf8';
+  const bg = pt.weather.isHazardWeather ? '#451a03' : '#0f172a';
+  return L.divIcon({
+    className: 'route-weather-checkpoint-marker',
+    html: `
+      <div style="display:flex;align-items:center;gap:4px;background:${bg};color:#ffffff;border:2px solid ${borderColor};border-radius:999px;padding:2px 8px;font-size:10.5px;font-weight:800;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,0.5);">
+        <span>${pt.weather.emoji}</span>
+        <span>${pt.label} · ${pt.weather.tempC}°</span>
+      </div>
+    `,
+    iconSize: [110, 24],
+    iconAnchor: [55, 12]
   });
 };
 
@@ -1831,6 +1866,115 @@ export const MapView: React.FC<MapViewProps> = ({
     lat: number;
     lng: number;
   } | null>(null);
+  const [roadAlerts, setRoadAlerts] = useState<RoadAlert[]>([]);
+  const [roadAlertModalState, setRoadAlertModalState] = useState<{
+    open: boolean;
+    alert: RoadAlert | null;
+  }>({ open: false, alert: null });
+  const [isSubmittingRoadAlert, setIsSubmittingRoadAlert] = useState(false);
+  const [routeWeatherPoints, setRouteWeatherPoints] = useState<RouteWeatherCheckpoint[]>([]);
+  const announcedRoadAlertIdsRef = useRef<Set<string>>(new Set());
+
+  // Fetch & realtime sync Waze-style crowdsourced road alerts
+  useEffect(() => {
+    let disposed = false;
+    const loadAlerts = async () => {
+      try {
+        const res = await api.get('/road-alerts', {
+          params: userLocation
+            ? { lat: userLocation.lat, lng: userLocation.lng, radiusKm: 180 }
+            : {}
+        });
+        if (!disposed && Array.isArray(res.data?.alerts)) {
+          setRoadAlerts(res.data.alerts);
+        }
+      } catch {}
+    };
+    loadAlerts();
+    const timer = setInterval(loadAlerts, 180000);
+
+    const socket = getSocket();
+    const onCreated = (alertObj: RoadAlert) => {
+      if (!alertObj?.id) return;
+      setRoadAlerts((prev) => {
+        const filtered = prev.filter((a) => a.id !== alertObj.id);
+        return [alertObj, ...filtered].slice(0, 150);
+      });
+    };
+    const onUpdated = (alertObj: RoadAlert) => {
+      if (!alertObj?.id) return;
+      setRoadAlerts((prev) => prev.map((a) => (a.id === alertObj.id ? alertObj : a)));
+      setRoadAlertModalState((prev) =>
+        prev.alert?.id === alertObj.id ? { ...prev, alert: alertObj } : prev
+      );
+    };
+    const onRemoved = (payload: { id?: string }) => {
+      if (!payload?.id) return;
+      setRoadAlerts((prev) => prev.filter((a) => a.id !== payload.id));
+      setRoadAlertModalState((prev) =>
+        prev.alert?.id === payload.id ? { open: false, alert: null } : prev
+      );
+    };
+
+    socket.on('road-alert-created', onCreated);
+    socket.on('road-alert-updated', onUpdated);
+    socket.on('road-alert-removed', onRemoved);
+
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+      socket.off('road-alert-created', onCreated);
+      socket.off('road-alert-updated', onUpdated);
+      socket.off('road-alert-removed', onRemoved);
+    };
+  }, [Boolean(userLocation)]);
+
+  const handlePublishRoadAlert = async (type: RoadAlertType, note: string) => {
+    const targetPt = userLocation || (viewportCenter ? { lat: viewportCenter.lat, lng: viewportCenter.lng } : null);
+    if (!targetPt) return;
+    setIsSubmittingRoadAlert(true);
+    try {
+      const res = await api.post('/road-alerts', {
+        type,
+        lat: targetPt.lat,
+        lng: targetPt.lng,
+        reporterId: currentUser?.id || 'rider',
+        reporterName: currentUser?.name || 'Rider',
+        note
+      });
+      if (res.data?.alert) {
+        announcedRoadAlertIdsRef.current.add(res.data.alert.id);
+        setRoadAlerts((prev) => [res.data.alert, ...prev.filter((a) => a.id !== res.data.alert.id)]);
+      }
+      setRoadAlertModalState({ open: false, alert: null });
+      showRouteNotice(`${ROAD_ALERT_META[type].emoji} Road alert shared with riders`);
+    } catch {
+      alert('Could not publish road alert. Check internet connection.');
+    } finally {
+      setIsSubmittingRoadAlert(false);
+    }
+  };
+
+  const handleVoteRoadAlert = async (alertId: string, action: 'confirm' | 'clear') => {
+    setIsSubmittingRoadAlert(true);
+    try {
+      const res = await api.post(`/road-alerts/${alertId}/vote`, {
+        action,
+        userId: currentUser?.id || 'rider'
+      });
+      if (res.data?.removed) {
+        setRoadAlerts((prev) => prev.filter((a) => a.id !== alertId));
+        setRoadAlertModalState({ open: false, alert: null });
+      } else if (res.data?.alert) {
+        setRoadAlerts((prev) => prev.map((a) => (a.id === alertId ? res.data.alert : a)));
+        setRoadAlertModalState({ open: false, alert: null });
+      }
+    } catch {
+      alert('Failed to update alert status.');
+    } finally {
+      setIsSubmittingRoadAlert(false);
+    }
+  };
 
   useEffect(() => {
     setParkedSpot(getParkedSpot(storageUserId));
@@ -2309,6 +2453,7 @@ export const MapView: React.FC<MapViewProps> = ({
     setModeEtas({});
     setRouteAlertMessage(null);
     setRouteNoticeMessage(null);
+    setRouteWeatherPoints([]);
     rerouteOriginRef.current = null;
     isReroutingRef.current = false;
   };
@@ -3399,16 +3544,46 @@ export const MapView: React.FC<MapViewProps> = ({
         setRerouteSeq((s) => s + 1);
       }
     }
+
+    // 3) Waze-Style Live Voice Warning for Approaching Crowdsourced Road Alerts (40m..650m ahead on route)
+    if (roadAlerts.length > 0) {
+      const nowTs = Date.now();
+      for (const a of roadAlerts) {
+        if (announcedRoadAlertIdsRef.current.has(a.id)) continue;
+        if (new Date(a.expiresAt).getTime() <= nowTs) continue;
+        const distM = getDistanceKm(userLocation.lat, userLocation.lng, a.lat, a.lng) * 1000;
+        if (distM < 40 || distM > 650) continue;
+
+        let isAhead = true;
+        if (routePoints.length >= 2) {
+          const alertProj = projectPointOntoPolyline(a.lat, a.lng, routePoints);
+          if (!alertProj || alertProj.distanceM > 180) continue;
+          if (activeRouteProjection && alertProj.segmentIdx + 1 < activeRouteProjection.segmentIdx) {
+            isAhead = false;
+          }
+        }
+        if (!isAhead) continue;
+
+        announcedRoadAlertIdsRef.current.add(a.id);
+        const roundedM = Math.max(50, Math.round(distM / 50) * 50);
+        const meta = ROAD_ALERT_META[a.type] || ROAD_ALERT_META.traffic;
+        showRouteNotice(`${meta.emoji} ${meta.label} ~${roundedM}m ahead`);
+        speakPrompt(`Warning: ${meta.voiceWord} ${roundedM} meters ahead.`);
+        break;
+      }
+    }
   }, [
     isNavigating,
     userLocation?.lat,
     userLocation?.lng,
     activeRoute,
     activeRouteProjection?.distanceM,
+    activeRouteProjection?.segmentIdx,
     allRoutes,
     selectedRouteIdx,
     currentStepIdx,
-    routeAlertMessage
+    routeAlertMessage,
+    roadAlerts
   ]);
 
   const speakPrompt = (text: string) => {
@@ -3732,6 +3907,7 @@ export const MapView: React.FC<MapViewProps> = ({
               : undefined
           }
           onOpenLiveShare={onOpenLiveShare}
+          onOpenRoadAlert={() => setRoadAlertModalState({ open: true, alert: null })}
           onSendPitStop={onSendPitStop}
           onOpenChat={() => onOpenChat?.()}
           onToggleCompass={() => setCompassFollow((v) => !v)}
@@ -4070,6 +4246,20 @@ export const MapView: React.FC<MapViewProps> = ({
                 : 'bottom-6'
           } right-3 z-20 flex flex-col gap-2.5 items-center transition-all`}
         >
+          {/* Waze-Style Report Road Hazard Circle */}
+          <button
+            type="button"
+            onClick={() => setRoadAlertModalState({ open: true, alert: null })}
+            className="w-11 h-11 rounded-full bg-white hover:bg-amber-50 text-amber-600 shadow-2xl border border-slate-200 flex items-center justify-center transition-all duration-200 active:scale-90 relative"
+            title="Report Road Alert (Accident, Police, Traffic, Waterlogging)"
+            aria-label="Report Road Hazard"
+          >
+            <AlertTriangle className="w-5 h-5" />
+            {roadAlerts.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-amber-500 border-2 border-white" />
+            )}
+          </button>
+
           {/* Dedicated 1-Tap Vehicle Parking & Offline Breadcrumb Trail Button */}
           {!isDirectionsMode && (
             <button
@@ -4248,6 +4438,7 @@ export const MapView: React.FC<MapViewProps> = ({
           onStartNavigation={handleToggleNavigation}
           onFocusStep={(lat, lng) => setRecenterTarget({ lat, lng, seq: Date.now() })}
           onUpdateUserLocation={onUpdateUserLocation}
+          onRouteWeatherPointsChange={setRouteWeatherPoints}
         />
       )}
 
@@ -4989,6 +5180,39 @@ export const MapView: React.FC<MapViewProps> = ({
               />
             ))}
 
+          {/* Crowdsourced Live Road Alerts (Waze Style) */}
+          {roadAlerts.map((alertItem) => (
+            <Marker
+              key={`rdalert-${alertItem.id}`}
+              position={[alertItem.lat, alertItem.lng]}
+              icon={createRoadAlertIcon(alertItem.type)}
+              zIndexOffset={450}
+              eventHandlers={{
+                click: (e) => {
+                  L.DomEvent.stopPropagation(e);
+                  setRoadAlertModalState({ open: true, alert: alertItem });
+                }
+              }}
+            />
+          ))}
+
+          {/* Route Weather Checkpoints (25km / 50km along planned route) */}
+          {(isDirectionsMode || isNavigating) &&
+            routeWeatherPoints.map((pt) => (
+              <Marker
+                key={pt.id}
+                position={[pt.lat, pt.lng]}
+                icon={createRouteWeatherIcon(pt)}
+                zIndexOffset={360}
+                eventHandlers={{
+                  click: (e) => {
+                    L.DomEvent.stopPropagation(e);
+                    setRecenterTarget({ lat: pt.lat, lng: pt.lng, seq: Date.now() });
+                  }
+                }}
+              />
+            ))}
+
           {/* Parked Vehicle Pin Marker */}
           {parkedSpot && (
             <Marker
@@ -5397,6 +5621,16 @@ export const MapView: React.FC<MapViewProps> = ({
           }
         }}
         onClose={() => setParkingModalState((prev) => ({ ...prev, open: false }))}
+      />
+
+      <RoadAlertModal
+        isOpen={roadAlertModalState.open}
+        selectedAlert={roadAlertModalState.alert}
+        hasLocation={Boolean(userLocation || viewportCenter)}
+        isSubmitting={isSubmittingRoadAlert}
+        onReportAlert={handlePublishRoadAlert}
+        onVoteAlert={handleVoteRoadAlert}
+        onClose={() => setRoadAlertModalState({ open: false, alert: null })}
       />
     </div>
   );

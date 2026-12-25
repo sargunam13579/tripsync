@@ -322,3 +322,19 @@ export interface BreadcrumbTrailState {
   startedAt: string;
   points: BreadcrumbPoint[];
 }
+
+export type RoadAlertType = 'accident' | 'police' | 'traffic' | 'waterlogging' | 'closed';
+
+export interface RoadAlert {
+  id: string;
+  type: RoadAlertType;
+  lat: number;
+  lng: number;
+  reporterId: string;
+  reporterName: string;
+  note: string;
+  upvotes: number;
+  clearedVotes: number;
+  createdAt: string;
+  expiresAt: string;
+}

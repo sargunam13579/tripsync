@@ -329,10 +329,25 @@ function initSchema() {
       last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS road_alerts (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      reporter_id TEXT NOT NULL,
+      reporter_name TEXT DEFAULT 'Rider',
+      note TEXT DEFAULT '',
+      upvotes INTEGER DEFAULT 1,
+      cleared_votes INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      expires_at DATETIME NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_trip_code ON trips(trip_code);
     CREATE INDEX IF NOT EXISTS idx_friend_links_req ON friend_links(requester_id, status);
     CREATE INDEX IF NOT EXISTS idx_friend_links_rec ON friend_links(recipient_id, status);
     CREATE INDEX IF NOT EXISTS idx_live_share_user ON live_share_links(user_id, is_active);
+    CREATE INDEX IF NOT EXISTS idx_road_alerts_active ON road_alerts(expires_at, lat, lng);
     CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
     CREATE INDEX IF NOT EXISTS idx_stops_trip ON trip_stops(trip_id);
     CREATE INDEX IF NOT EXISTS idx_trip_history_user ON trip_history(user_id, finished_at);
